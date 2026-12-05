@@ -15,6 +15,7 @@ import {
   setHtmlReviewThreadStatus,
   updateHtmlReview,
 } from "./html-review.js";
+import { servableProjectFile } from "./project-files.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bridgePath = path.resolve(__dirname, "../bridge/html-artifact-bridge.js");
@@ -288,23 +289,9 @@ export function registerHtmlArtifactRoutes(
     const rest = (req.params as { rest?: string[] | string }).rest;
     const relativePath = Array.isArray(rest) ? rest.join("/") : (rest ?? "");
     const absolutePath = projectDir
-      ? path.resolve(projectDir, relativePath)
+      ? servableProjectFile(projectDir, relativePath)
       : null;
-    const insideRoot =
-      !!projectDir &&
-      !!absolutePath &&
-      !path.relative(projectDir, absolutePath).startsWith("..") &&
-      !path.isAbsolute(path.relative(projectDir, absolutePath));
-
-    // Artifacts may live in dot-directories such as `.context/`, but never
-    // serve a dotfile itself (`.env`, `.npmrc`).
-    if (
-      !insideRoot ||
-      !absolutePath ||
-      path.basename(absolutePath).startsWith(".") ||
-      !fs.existsSync(absolutePath) ||
-      !fs.statSync(absolutePath).isFile()
-    ) {
+    if (!absolutePath) {
       res.status(404).type("text/plain").send("Not found");
       return;
     }

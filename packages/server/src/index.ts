@@ -13,6 +13,7 @@ import {
   registerHtmlArtifactRoutes,
   rejectOpaqueOriginRequests,
 } from "./html-artifact.js";
+import { servableProjectFile } from "./project-files.js";
 import {
   addHtmlReviewThread,
   HtmlReviewFileError,
@@ -1274,17 +1275,11 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
     const relativePath =
       typeof req.query.path === "string" ? req.query.path : "";
-    const absolutePath = ensureProjectPath(projectDir, relativePath);
-
-    // Projects and assets often live in dot-directories (`~/.claude/plans`,
-    // `.context/`, `.roughdraft-assets/`), so allow dot segments in the path,
-    // but never serve a dotfile itself (`.env`, `.npmrc`).
-    if (
-      !absolutePath ||
-      path.basename(absolutePath).startsWith(".") ||
-      !fs.existsSync(absolutePath) ||
-      !fs.statSync(absolutePath).isFile()
-    ) {
+    const absolutePath = servableProjectFile(
+      projectDir,
+      relativePath.replace(/^\.?\//, ""),
+    );
+    if (!absolutePath) {
       res.status(404).json({ error: "File not found" });
       return;
     }
