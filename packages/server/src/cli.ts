@@ -854,7 +854,7 @@ function printHelp(log: (message: string) => void) {
   log("");
   log("Commands:");
   log(
-    "  open <path>        Open a Markdown file or HTML artifact and wait for Done Reviewing",
+    "  open <path>        Open a Markdown or HTML file and wait for the review to finish",
   );
   log("  start              Start or reuse the background server");
   log("  status             Show server status");
@@ -898,7 +898,7 @@ function printCommandHelp(
     );
     log("");
     log(
-      "Opens one Markdown file or HTML artifact and waits for Done Reviewing. Starts Roughdraft if needed.",
+      "Opens one Markdown or HTML file and waits for the review to finish. Starts Roughdraft if needed.",
     );
     log(
       "In HTML, you can pin comments to parts of the page. See `roughdraft help html`.",
@@ -988,9 +988,7 @@ function printCommandHelp(
     log("Usage:");
     log("  roughdraft watch <path> [--json] [--timeout <seconds>]");
     log("");
-    log(
-      "Waits until Roughdraft receives Done Reviewing for one Markdown file or HTML artifact.",
-    );
+    log("Waits for the reviewer to finish a Markdown or HTML review.");
     log("");
     log("Flags:");
     log("  --json                    Print machine-readable output");
@@ -1067,7 +1065,7 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  report.html.roughdraft.json, next to the artifact. Roughdraft never");
   log("  edits the .html file, so you can rewrite the artifact freely.");
   log("");
-  log("What you get after Done Reviewing:");
+  log("When the review is complete:");
   log("  The waiting `roughdraft open` command prints the open threads.");
   log('    c1  <button> "Export CSV"');
   log("        selector: #toolbar > button:nth-of-type(2)");
@@ -1076,9 +1074,9 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  With --json, each event has `feedback`: a list of open comments with");
   log("  `element` = { selector, tag, text, html, rect, viewport, point }.");
   log("  `element` is null for a comment on the whole page.");
-  log("  `viewport.width` is the width the reviewer saw the page at.");
-  log("  Roughdraft shows artifacts at desktop, tablet and phone widths, so a");
-  log("  comment made at 390px is about the phone layout.");
+  log(
+    "  Use `viewport.width` to see the page at the same width as the reviewer.",
+  );
   log("");
   log("Acting on a comment:");
   log("  Find the element by selector, check it against tag/text/html, change");

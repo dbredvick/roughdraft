@@ -157,7 +157,7 @@ test.describe("HTML artifact review", () => {
 
     await page.getByTestId("review-handoff-button").click();
     await expect(page.getByTestId("review-handoff-status")).toContainText(
-      "Your agent is now working",
+      "Roughdraft sent your review.",
     );
 
     const payload = await watch;

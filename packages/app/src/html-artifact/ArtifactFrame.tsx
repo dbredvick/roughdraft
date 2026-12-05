@@ -329,7 +329,7 @@ function CommentComposer({
           className="mb-2 flex items-center gap-1.5 text-[11px] leading-4 text-stone-500 dark:text-slate-400"
         >
           <EyeOff className="size-3.5 shrink-0" />
-          Not shown at this width.
+          The pin isn’t visible right now.
         </div>
       )}
       <Textarea
