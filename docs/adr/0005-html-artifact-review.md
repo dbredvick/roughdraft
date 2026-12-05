@@ -63,10 +63,14 @@ ADR 0002 is unchanged for Markdown. This decision applies only to `.html`/`.htm`
 
 The stored anchor is never rewritten when the page changes; finding the element is recomputed each time the artifact renders:
 
-1. If the selector finds an element with the same tag and the same text, that is it.
+While the element a pin was resolved to stays in the document, the pin stays on that node through reflows, width changes and DOM changes elsewhere; the node itself is the strongest evidence there is. Only when it has been removed or replaced is the anchor resolved again:
+
+1. If the selector finds an element with the same tag and the same text, that is it. An element with no text (an icon button, an image) also has to match the captured `html`, since nothing else tells it apart from whatever now sits at that position.
 2. Otherwise, if exactly one element with that tag has exactly that text, the element moved there.
 3. Otherwise, if the selector is stable (an id or a stable attribute, not a structural path) and still names exactly one element with the same tag, keep it: its text was probably edited, often because the comment asked for that.
 4. Otherwise the comment has lost its anchor. A structural selector whose text no longer matches proves nothing: remove "Export" from a row of buttons and its old position now holds "Delete". Showing the comment as detached is better than silently moving it to another element.
+
+An element that is still on the page but not laid out (`display: none`) is reported as hidden rather than lost. That is the normal state of a comment made at another frame width: the reviewer can switch the frame between desktop (1280px), tablet (820px) and phone (390px) widths, and a phone-only menu does not exist on the desktop layout. The card says which width the comment was made at whenever it differs from the width the frame is rendered at now (in pixels, since any difference can cross one of the artifact's own breakpoints). Clicking it restores that exact width; when the window is too narrow for it, the note says how much fits instead. A comment being written keeps its text and its composer if a width change hides its element. The handoff already carries `viewport`; the terminal output prints its width.
 
 A comment that lost its anchor stays in the rail with a warning that the element is no longer on the page, has no pin, and is still handed to the agent with everything that was captured. Only the reviewer resolving or deleting it removes it from the agent's feedback.
 

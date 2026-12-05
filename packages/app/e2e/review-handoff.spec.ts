@@ -52,7 +52,7 @@ test.describe("review handoff", () => {
     await page.getByTestId("review-handoff-button").click();
 
     await expect(page.getByTestId("review-handoff-status")).toContainText(
-      "Your agent is now working",
+      "Roughdraft sent your review.",
     );
 
     await expect
