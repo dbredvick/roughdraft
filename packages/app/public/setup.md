@@ -122,7 +122,9 @@ When you write an HTML artifact and want the user's feedback on it, open it the 
 roughdraft open "/absolute/path/to/report.html"
 ```
 
-When the user finishes the review with **I'm done** or **Approve**, the command prints the open threads. Use the tag, visible text, and CSS selector to find the part of the page each thread refers to.
+If you're running from the fork's checkout, use its `roughdraft-dev-<worktree>` command in these examples.
+
+After the user clicks **I'm done** (or **Approve** if they made no changes), the command prints the open threads. Use the tag, visible text, and CSS selector to find the part of the page each thread refers to.
 
 The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. Use `anchor.viewport.width` to reproduce the frame width the user saw when they pinned the comment. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
 

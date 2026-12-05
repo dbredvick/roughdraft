@@ -174,17 +174,17 @@ report/
 
 Open the report, dashboard, or mockup your agent built and pin feedback to the part of the page you want it to change.
 
-```bash
-roughdraft open /absolute/path/to/report.html
-```
+HTML review is available in this fork. Run `pnpm setup` from your checkout. If the checkout is named `roughdraft`, use this command to open a file.
 
-If you're running from a checkout, use its `roughdraft-dev-<worktree>` command.
+```bash
+roughdraft-dev-roughdraft open /absolute/path/to/report.html
+```
 
 - Roughdraft renders the page with its CSS and scripts in a sandboxed frame.
 - Choose **Comment** (or press `C`), then select the part of the page you want to comment on. The numbered pin follows it as you scroll or resize. Select a pin to reply, resolve, or delete the thread.
 - Use **Desktop**, **Tablet**, or **Mobile** to review the page at up to 1280px, 820px, or 390px. When a comment was made at a different width, its card shows that width. Click the note to restore it if it fits in your window.
 - Comments stay in `report.html.roughdraft.json` when the agent rewrites the HTML. If Roughdraft can't find a match for a pin, the thread stays in the comment list and goes back to the agent with the rest of the open feedback.
-- Finish with **I'm done** or **Approve**. The waiting `roughdraft open` command prints the open threads.
+- When you're ready to send feedback, click **I'm done** (or **Approve** if you made no changes). The waiting command prints the open threads.
 
 ```text
 c1  <button> "Choose Pro"
@@ -193,7 +193,7 @@ c1  <button> "Choose Pro"
     user: Make this the primary action
 ```
 
-The `--json` flag and the MCP watch tool return an event with a `feedback` list. Each thread's `element` includes `selector`, `tag`, `text`, `html`, `rect`, `viewport`, and `point`. A whole-page comment has an `element` of `null`. Pass the HTML file path to the MCP tools to read, reply to, or resolve comments. Run `roughdraft help html` for examples. [See the design in ADR 0005](docs/adr/0005-html-artifact-review.md).
+With `--json` or the MCP watch tool, look for `feedback` on the `review.completed` event in `events`. Each thread's `element` includes `selector`, `tag`, `text`, `html`, `rect`, `viewport`, and `point`. A whole-page comment has an `element` of `null`. Pass the HTML file path to the MCP tools to read, reply to, or resolve comments. Run `roughdraft-dev-roughdraft help html` for examples. [See the design in ADR 0005](docs/adr/0005-html-artifact-review.md).
 
 ## Agent setup
 If you want your local agent to remember the Roughdraft workflow, ask it to read the live setup prompt:
