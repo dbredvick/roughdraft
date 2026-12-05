@@ -135,10 +135,7 @@ export function readHtmlReview(artifactPath: string): HtmlReviewFile {
   return parseHtmlReview(parsed, artifactPath, reviewPath);
 }
 
-function writeHtmlReview(
-  artifactPath: string,
-  review: HtmlReviewFile,
-): void {
+function writeHtmlReview(artifactPath: string, review: HtmlReviewFile): void {
   const reviewPath = htmlReviewPathFor(artifactPath);
   // Write-then-rename so a reader (or a crash) never sees a torn file.
   const tempPath = `${reviewPath}.${process.pid}.${Date.now()}.tmp`;
@@ -229,10 +226,7 @@ function parseThread(value: unknown, where: string): HtmlReviewThread {
  * is produced inside the artifact frame, where artifact scripts run, so it is
  * untrusted: clamp sizes and require the shapes we rely on.
  */
-function normalizeAnchor(
-  value: unknown,
-  where = "anchor",
-): HtmlElementAnchor {
+function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
   if (!isRecord(value)) {
     throw new HtmlReviewFileError(`${where} must be an object.`);
   }

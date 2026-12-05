@@ -66,10 +66,7 @@ function decodeRoot(encoded: string): string | null {
   }
 }
 
-function artifactFrameUrl(
-  projectDir: string,
-  relativePath: string,
-): string {
+function artifactFrameUrl(projectDir: string, relativePath: string): string {
   const encodedPath = relativePath
     .split(/[\\/]/)
     .filter(Boolean)
@@ -117,9 +114,7 @@ function versionOf(filePath: string): string {
   }
 }
 
-function htmlArtifactPayload(
-  target: ArtifactTarget,
-): HtmlArtifactPayload {
+function htmlArtifactPayload(target: ArtifactTarget): HtmlArtifactPayload {
   const html = fs.readFileSync(target.absolutePath, "utf8");
   return {
     path: target.relativePath,
