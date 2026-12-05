@@ -360,8 +360,8 @@ function MadeAtWidth({
         className={className}
       >
         <MoveHorizontal className="size-3.5 shrink-0" />
-        Made at {width}px wide, only {Math.floor(availableWidth ?? 0)}px fits
-        here
+        Made at {width}px wide. This window fits up to{" "}
+        {Math.floor(availableWidth ?? 0)}px.
       </div>
     );
   }

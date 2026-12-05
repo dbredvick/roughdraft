@@ -271,7 +271,7 @@ describe("HtmlArtifactWorkspace", () => {
     const tooWide = byTestId(container, "html-artifact-thread-c2-made-at");
     expect(tooWide?.tagName).toBe("DIV");
     expect(tooWide?.textContent).toBe(
-      "Made at 1280px wide, only 998px fits here",
+      "Made at 1280px wide. This window fits up to 998px.",
     );
     expect(
       byTestId(container, "html-artifact-thread-c1-hidden"),

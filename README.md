@@ -182,7 +182,7 @@ roughdraft-dev-roughdraft open /absolute/path/to/report.html
 
 - Roughdraft renders the page with its CSS and scripts in a sandboxed frame.
 - Choose **Comment** (or press `C`), then select the part of the page you want to comment on. The numbered pin follows it as you scroll or resize. Select a pin to reply, resolve, or delete the thread.
-- Use **Desktop**, **Tablet**, or **Mobile** to review the page at up to 1280px, 820px, or 390px. When a comment was made at a different width, its card shows that width. Click the note to restore it if it fits in your window.
+- In a wide window, use **Desktop** (1280px), **Tablet** (820px), or **Mobile** (390px) to try different layouts. The preview shrinks to fit your window. If a comment was made at a different width, its card shows the original width. Click that width to restore it if there’s room.
 - Comments stay in `report.html.roughdraft.json` when the agent rewrites the HTML. If Roughdraft can't find a match for a pin, the thread stays in the comment list and goes back to the agent with the rest of the open feedback.
 - When you're ready to send feedback, click **I'm done** (or **Approve** if you made no changes). The waiting command prints the open threads.
 
