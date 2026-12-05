@@ -376,6 +376,7 @@ test.describe("homepage workflow storyboard", () => {
     await expect(page.getByTestId("homepage-workflow-heading")).toHaveText(
       "How it works",
     );
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
     const mobileSceneTexts = await storyboard
       .getByTestId("homepage-workflow-scene")
@@ -391,6 +392,7 @@ test.describe("homepage workflow storyboard", () => {
     const stickyVisual = storyboard.getByTestId(
       "homepage-workflow-sticky-visual",
     );
+    const popup = storyboard.getByTestId("homepage-workflow-popup");
     await expect(stickyVisual).toBeVisible();
     const scenes = storyboard.getByTestId("homepage-workflow-scene");
 
@@ -478,7 +480,8 @@ test.describe("homepage workflow storyboard", () => {
     }> = [];
     for (const index of [1, 2, 3, 4, 5]) {
       const targetStage = String(index + 1);
-      await scenes.nth(index).evaluate((element) => {
+      const scene = scenes.nth(index);
+      await scene.evaluate((element) => {
         const sticky = document.querySelector(
           '[data-testid="homepage-workflow-sticky-visual"]',
         );
@@ -495,10 +498,11 @@ test.describe("homepage workflow storyboard", () => {
           ),
         );
         window.scrollTo({
-          top:
+          top: Math.ceil(
             element.getBoundingClientRect().top +
-            window.scrollY -
-            activationLine,
+              window.scrollY -
+              activationLine,
+          ),
         });
       });
 
@@ -509,14 +513,22 @@ test.describe("homepage workflow storyboard", () => {
         "data-mobile-workflow-visible",
         "true",
       );
+      if (index >= 2) {
+        await expect(popup).toHaveAttribute("data-popup-visible", "true");
+        await popup.evaluate(async (element) => {
+          await Promise.all(
+            element.getAnimations().map((animation) => animation.finished),
+          );
+        });
+      }
 
       stageLayouts.push(
-        await scenes.nth(index).evaluate((element, stage) => {
+        await scene.evaluate((element, stage) => {
           const sticky = document.querySelector(
             '[data-testid="homepage-workflow-sticky-visual"]',
           );
           const sceneCopy = element.querySelector(
-            ".homepage-workflow-scene-copy",
+            '[data-testid="homepage-workflow-scene-copy"]',
           );
           const documentTitle = document.querySelector(
             '[data-testid="homepage-workflow-document-title"]',
@@ -528,14 +540,15 @@ test.describe("homepage workflow storyboard", () => {
             '[data-testid="homepage-workflow-document-workspace"]',
           );
           const popupHeader = document.querySelector(
-            ".homepage-workflow-popup .homepage-workflow-panel-header",
+            '[data-testid="homepage-workflow-popup-header"]',
           );
           if (
             !sticky ||
             !sceneCopy ||
             !documentTitle ||
             !documentScale ||
-            !documentWorkspace
+            !documentWorkspace ||
+            !popupHeader
           ) {
             throw new Error(
               "Expected sticky visual, scene copy, and document preview",
@@ -547,13 +560,11 @@ test.describe("homepage workflow storyboard", () => {
           const scaleRect = documentScale.getBoundingClientRect();
           const titleRect = documentTitle.getBoundingClientRect();
           const workspaceRect = documentWorkspace.getBoundingClientRect();
-          const popupHeaderRect = popupHeader?.getBoundingClientRect() ?? null;
-          const headerHitTarget = popupHeaderRect
-            ? document.elementFromPoint(
-                popupHeaderRect.left + popupHeaderRect.width / 2,
-                popupHeaderRect.top + popupHeaderRect.height / 2,
-              )
-            : null;
+          const popupHeaderRect = popupHeader.getBoundingClientRect();
+          const headerHitTarget = document.elementFromPoint(
+            popupHeaderRect.left + popupHeaderRect.width / 2,
+            popupHeaderRect.top + popupHeaderRect.height / 2,
+          );
           return {
             copyBottom: copyRect.bottom,
             copyTop: copyRect.top,
@@ -562,14 +573,11 @@ test.describe("homepage workflow storyboard", () => {
             documentTitleBottom: stage >= 3 ? titleRect.bottom : null,
             documentTitleTop: stage >= 3 ? titleRect.top : null,
             popupHeaderIsPaintedAboveDock:
-              stage >= 3 && popupHeaderRect
+              stage >= 3
                 ? popupHeaderRect.top < stickyRect.top &&
-                  headerHitTarget?.closest(
-                    ".homepage-workflow-popup .homepage-workflow-panel-header",
-                  ) !== null
+                  popupHeader.contains(headerHitTarget)
                 : null,
-            popupHeaderTop:
-              stage >= 3 && popupHeaderRect ? popupHeaderRect.top : null,
+            popupHeaderTop: stage >= 3 ? popupHeaderRect.top : null,
             stage,
             stickyBottom: stickyRect.bottom,
             stickyTop: stickyRect.top,
