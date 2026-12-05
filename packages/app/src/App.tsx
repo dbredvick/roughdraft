@@ -1613,7 +1613,7 @@ export function App() {
           !requestedPathState.documentPath
         ) {
           setActiveDocumentPath(null);
-          setLoadError("Roughdraft opens one .md or .html file at a time.");
+          setLoadError("Open one Markdown or HTML file at a time.");
           setLoading(false);
           return;
         }

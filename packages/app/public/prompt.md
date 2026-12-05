@@ -12,7 +12,7 @@ When you write or modify a Markdown file and want the user to review or comment 
 roughdraft open "/absolute/path/to/file.md"
 ```
 
-Roughdraft opens one file at a time: a Markdown file, or a single-file HTML artifact (a report, dashboard or mockup you wrote as `.html`).
+Roughdraft opens one Markdown or HTML file at a time.
 
 When you write an HTML artifact and want the user's feedback on it, open it the same way:
 
@@ -20,13 +20,17 @@ When you write an HTML artifact and want the user's feedback on it, open it the 
 roughdraft open "/absolute/path/to/report.html"
 ```
 
-The user sees the page as it really renders and pins comments to elements of it. When Roughdraft exits, the command output lists each open comment with the element it is on: tag, visible text and a CSS selector. The full review is in `report.html.roughdraft.json` next to the artifact; each thread's `anchor` also has the element's opening HTML (useful for finding it in your source) and its position on the page. An `anchor` of `null` is a comment on the whole page. Change the artifact, then reply by adding `{ "id": "r1", "body": "...", "by": "AI", "at": "<ISO timestamp>" }` to that thread's `replies` (an `rN` id above `lastIds.reply` and every reply id in the file; the MCP tools `roughdraft_reply_to_comment` and `roughdraft_mark_resolved` pick ids for you) or set its `"status": "resolved"`, and open the artifact again. You can rewrite the `.html` freely; Roughdraft never edits it, and comments whose element disappeared are kept and shown to the user as no longer on the page. Use `roughdraft help html` for details.
+After the user clicks **Done Reviewing**, the command prints the open threads. Use the tag, visible text, and CSS selector to find the part of the page each thread refers to.
+
+The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
+
+After making changes, use `roughdraft_reply_to_comment` and `roughdraft_mark_resolved` with the HTML file path, then open the artifact again. If you're editing the review file directly, run `roughdraft help html` for the reply fields and ID rules.
 
 If Roughdraft is not running, `roughdraft open` will start it automatically.
 
 After `roughdraft open` opens the document, leave the command running. Do not interrupt, kill, background, detach, or treat the waiting process as cleanup. The wait is intentional: Roughdraft will exit the command after the user clicks Done Reviewing, and that exit is your signal to resume.
 
-After the user finishes reviewing in Roughdraft, read the Markdown file from disk and respond to any CriticMarkup comments or suggested changes. If the user left questions or comments in the document, reply inline in the Markdown file using Roughdraft-flavored CriticMarkup, save it, and open the file in Roughdraft again so the user can continue reviewing.
+For Markdown reviews, read the file from disk after **Done Reviewing** and respond to any CriticMarkup comments or suggested changes. If the user left questions or comments in the document, reply inline in the Markdown file using Roughdraft-flavored CriticMarkup, save it, and open the file in Roughdraft again so the user can continue reviewing.
 
 Use Roughdraft-flavored CriticMarkup when reading or writing inline review feedback in Markdown. The base markers are:
 

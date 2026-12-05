@@ -80,7 +80,7 @@ export function ArtifactCommentRail({
         >
           {resolvedThreads.length > 0
             ? "Everything here is resolved."
-            : "Press C, or click Comment, then click any part of the page to pin a comment to it."}
+            : "Choose Comment or press C, then select a part of the page."}
         </p>
       ) : (
         openThreads.map(renderThread)
@@ -196,10 +196,7 @@ function ThreadCard({
           className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[11.5px] leading-4 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
         >
           <AlertTriangle className="mt-px size-3.5 shrink-0" />
-          <span>
-            This element isn't on the page anymore. The comment is kept, and the
-            agent still gets it.
-          </span>
+          <span>Couldn't find where this comment was pinned.</span>
         </div>
       ) : null}
       <div className="mt-2 space-y-2.5">

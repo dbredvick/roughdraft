@@ -1083,7 +1083,7 @@ describe("cli", () => {
     expect(test.logs).toEqual(
       expect.arrayContaining([
         `Review completed for ${artifactPath}.`,
-        "Open comments (1), each pinned to an element of the page:",
+        "Open comments (1):",
         'c1  <button> "Export CSV"',
         "    selector: #export",
         "    user: Make this the primary action",
@@ -1292,7 +1292,7 @@ describe("cli", () => {
     expect(exitCode).toBe(1);
     expect(test.getSpawnCount()).toBe(0);
     expect(test.errors).toContain(
-      `Roughdraft can only open .md or .html files: ${projectDir}`,
+      `Roughdraft can only open Markdown (.md) or HTML (.html, .htm) files: ${projectDir}`,
     );
     expect(test.getLastOpenedUrl()).toBeNull();
   });
@@ -1915,7 +1915,9 @@ describe("runCli open in remote mode", () => {
 
     expect(exitCode).toBe(1);
     expect(fetchCalls).toBe(0);
-    expect(errors.join("\n")).toContain("can only open .md or .html files");
+    expect(errors.join("\n")).toContain(
+      "Roughdraft can only open Markdown (.md) or HTML (.html, .htm) files",
+    );
   });
 
   it("registers a session, opens the viewer URL, and writes save events to disk", {

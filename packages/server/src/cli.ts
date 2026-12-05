@@ -845,7 +845,7 @@ async function printUpdateNoticeIfAvailable(deps: CliDependencies) {
 
 function printHelp(log: (message: string) => void) {
   log(
-    "Roughdraft is a local review app for Markdown files and HTML artifacts in AI-assisted workflows.",
+    "Roughdraft lets you review local Markdown and HTML files with your AI agent.",
   );
   log("");
   log("Usage:");
@@ -864,7 +864,7 @@ function printHelp(log: (message: string) => void) {
   log("  doctor [path]      Diagnose setup or validate Markdown");
   log("  help agent         Print the agent setup prompt");
   log("  help criticmarkup  Show CriticMarkup examples");
-  log("  help html          How HTML artifact comments reach the agent");
+  log("  help html          Explain HTML review and feedback");
   log("  agent-setup        Print the agent setup prompt");
   log("  criticmarkup       Show CriticMarkup examples");
   log("");
@@ -901,7 +901,7 @@ function printCommandHelp(
       "Opens one Markdown file or HTML artifact and waits for Done Reviewing. Starts Roughdraft if needed.",
     );
     log(
-      "HTML artifacts render as they really look; comments pin to page elements. See `roughdraft help html`.",
+      "In HTML, you can pin comments to parts of the page. See `roughdraft help html`.",
     );
     log("");
     log("Flags:");
@@ -1060,22 +1060,15 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("HTML artifacts:");
   log("  roughdraft open /absolute/path/to/report.html");
   log("");
-  log(
-    "  The page renders as it really looks, with its own CSS and scripts, in an",
-  );
-  log(
-    "  isolated frame that cannot reach Roughdraft or your files. The reviewer",
-  );
-  log("  points at an element and leaves a comment pinned to it.");
+  log("  Roughdraft renders the page with its CSS and scripts in a sandboxed");
+  log("  frame. Choose Comment or press C, then select where to leave a pin.");
   log("");
   log("Where the comments live:");
   log("  report.html.roughdraft.json, next to the artifact. Roughdraft never");
   log("  edits the .html file, so you can rewrite the artifact freely.");
   log("");
   log("What you get after Done Reviewing:");
-  log(
-    "  `roughdraft open` prints each open comment with the element it is on:",
-  );
+  log("  The waiting `roughdraft open` command prints the open threads.");
   log('    c1  <button> "Export CSV"');
   log("        selector: #toolbar > button:nth-of-type(2)");
   log("        user: Make this the primary action");
@@ -1095,10 +1088,8 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log('  "status": "resolved". Reply ids look like r1, r2: use one above');
   log("  `lastIds.reply` and every reply id already in the file.");
   log("");
-  log(
-    "  If you rewrite the page so an element disappears, its comment is kept",
-  );
-  log("  and shown to the reviewer as no longer attached to the page.");
+  log("  If Roughdraft can't match a pin after a rewrite, the thread stays in");
+  log("  the review file and in the comment list.");
 }
 
 function printCriticMarkupHelp(log: (message: string) => void) {
@@ -1493,14 +1484,14 @@ function resolveTargetPath(inputPath: string): ResolvedTargetPath {
     const stat = fs.statSync(resolvedPath);
     if (stat.isDirectory()) {
       throw new Error(
-        `Roughdraft can only open .md or .html files: ${resolvedPath}`,
+        `Roughdraft can only open Markdown (.md) or HTML (.html, .htm) files: ${resolvedPath}`,
       );
     }
 
     if (stat.isFile()) {
       if (!isReviewableFilePath(resolvedPath)) {
         throw new Error(
-          `Roughdraft can only open .md or .html files: ${resolvedPath}`,
+          `Roughdraft can only open Markdown (.md) or HTML (.html, .htm) files: ${resolvedPath}`,
         );
       }
 
@@ -2249,7 +2240,7 @@ async function runWatch(
     deps.log("");
     deps.log(
       feedback.length > 0
-        ? `Open comments (${feedback.length}), each pinned to an element of the page:`
+        ? `Open comments (${feedback.length}):`
         : "No open comments.",
     );
     for (const line of formatHtmlFeedbackForTerminal(feedback)) {

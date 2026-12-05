@@ -1,5 +1,5 @@
 # Roughdraft
-A local-first markdown editor and viewer for working with AI.
+A local app for editing Markdown and reviewing HTML with your AI agent.
 
 {==Open one markdown file on your machine. Review it, comment on it, and suggest edits.==}{>>What does this mean?<<}{id="c3" by="user" at="2026-04-30T20:18:51.163Z"}{>>It means Roughdraft works with a normal local Markdown file: you open one .md file from your computer, read it in the app, leave inline comments, and propose edits that are saved back into the Markdown using CriticMarkup.<<}{id="c4" by="AI" at="2026-04-30T20:19:39.000Z" re="c3"}{>>cjool<<}{id="c5" by="user" at="2026-05-07T20:38:25.621Z" re="c4"}
 
@@ -20,7 +20,7 @@ Roughdraft is a local-first markdown editor and viewer that runs on your compute
 
 Its job is to make markdown files easy to open, read, edit, review, and discuss with your AI agent without moving them into a proprietary format or a hosted app.
 
-Roughdraft opens a single markdown file directly for CriticMarkup comments and suggested changes.
+Open a Markdown file for CriticMarkup comments and suggested changes, or open an HTML artifact to pin comments to the page.
 ## How it works
 - **Local-first markdown editor** — Open normal `.md` files from your machine and edit them directly
   
@@ -162,24 +162,28 @@ my-essay/
 
 Roughdraft reads and writes the markdown file directly.
 
-HTML artifacts keep their comments in a JSON file next to them (see [HTML artifacts](#html-artifacts)):
+Roughdraft saves HTML review comments in a JSON file beside the artifact.
 
 ```
 report/
   report.html                   # The artifact; Roughdraft never writes it
   report.html.roughdraft.json   # Comments pinned to elements of the page
 ```
+
 ## HTML artifacts
-Roughdraft can also open a single-file HTML artifact, the kind of report, dashboard or mockup an agent writes, and let you comment on parts of the page the way Vercel preview comments work.
+
+Open the report, dashboard, or mockup your agent built and pin feedback to the part of the page you want it to change.
 
 ```bash
 roughdraft open /absolute/path/to/report.html
 ```
 
-- The page renders as it really looks, with its own CSS and scripts, inside a sandboxed frame that cannot reach Roughdraft or your files.
-- Press `C` (or click **Comment**), hover to see which element you're on, click it, and write a comment. A numbered pin stays on that element as the page scrolls or resizes. Reply, resolve or delete from the rail.
-- Comments are saved to `report.html.roughdraft.json` beside the artifact, so the agent can rewrite the `.html` freely. If a rewrite removes the element a comment was on, the comment stays in the rail, marked as no longer on the page, and is still sent to the agent.
-- **Done Reviewing** hands the open comments to the agent the same way it does for Markdown. `roughdraft open` prints each one with the element it is on:
+If you're running from a checkout, use its `roughdraft-dev-<worktree>` command.
+
+- Roughdraft renders the page with its CSS and scripts in a sandboxed frame.
+- Choose **Comment** (or press `C`), then select the part of the page you want to comment on. The numbered pin follows it as you scroll or resize. Select a pin to reply, resolve, or delete the thread.
+- Comments stay in `report.html.roughdraft.json` when the agent rewrites the HTML. If Roughdraft can't find a match for a pin, the thread stays in the comment list and goes back to the agent with the rest of the open feedback.
+- When you click **Done Reviewing**, the waiting `roughdraft open` command prints the open threads.
 
 ```text
 c1  <button> "Choose Pro"
@@ -187,7 +191,8 @@ c1  <button> "Choose Pro"
     user: Make this the primary action
 ```
 
-With `--json` (and from the MCP watch tool) the event carries `feedback`: each open comment with `element` = `{ selector, tag, text, html, rect, viewport, point }`, or `null` for a comment on the whole page. The MCP tools read, reply to and resolve these comments when given the `.html` path. Run `roughdraft help html` for the details and [ADR 0005](docs/adr/0005-html-artifact-review.md) for the design.
+The `--json` flag and the MCP watch tool return an event with a `feedback` list. Each thread's `element` includes `selector`, `tag`, `text`, `html`, `rect`, `viewport`, and `point`. A whole-page comment has an `element` of `null`. Pass the HTML file path to the MCP tools to read, reply to, or resolve comments. Run `roughdraft help html` for examples. [See the design in ADR 0005](docs/adr/0005-html-artifact-review.md).
+
 ## Agent setup
 If you want your local agent to remember the Roughdraft workflow, ask it to read the live setup prompt:
 
@@ -214,7 +219,7 @@ mcp                Start the experimental stdio MCP server
 doctor [path]      Diagnose setup or validate Markdown
 help agent         Print the agent setup prompt
 help criticmarkup  Show CriticMarkup examples
-help html          How HTML artifact comments reach the agent
+help html          Explain HTML review and feedback
 agent-setup        Print the agent setup prompt
 criticmarkup       Show CriticMarkup examples
 ```

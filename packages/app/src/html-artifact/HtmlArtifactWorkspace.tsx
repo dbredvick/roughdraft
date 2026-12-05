@@ -434,8 +434,7 @@ export function HtmlArtifactWorkspace({
           className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[8px] border border-[#DFDFDC] bg-white px-3 py-2 text-xs text-stone-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
         >
           <span className="min-w-0 flex-1">
-            This page isn't {filenameLabel}. Comments stay with {filenameLabel},
-            so commenting is paused here.
+            Commenting is paused on this page.
           </span>
           <Button
             type="button"
