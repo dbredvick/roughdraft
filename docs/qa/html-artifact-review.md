@@ -29,11 +29,20 @@ Self-contained reports and pages with sibling images are usable for review. The 
 
 Follow-up screenshots, browser observations and CLI receipts are in `~/.factory/runs/f1510fbb/design/review-followup/evidence/` on the QA machine. The first run's screenshots are in `~/.factory/runs/f1510fbb/screenshots/`.
 
+## PR #7 upgrade check
+
+I reopened the same Austin Christmas Light Co draft and v1 sidecar used in the PR #7 failure. The photo rendered on both builds. Commit `c31b0e9` showed the thread as detached because its saved markup stopped at 1,000 characters and the sidecar predated fingerprints. The rebuilt work branch put Comment 1 back on the first warm-white roofline photo after reload. The width note restored the original 466 px frame, and clicking the pin in a 375 px browser viewport opened the same thread in the comments sheet.
+
+With the review open, I swapped the first two figures on disk. The first photo changed, the legacy pin detached, and the rail kept the thread. **I'm done** showed **Sent** and the waiting worktree CLI received the comment, its original image selector and the 466 px capture width. Restoring the original bytes brought the pin back. SHA-256 matched the original for both the HTML and its sidecar after the run. The stdio MCP read returned the same saved feedback.
+
+Legacy pins with truncated markup can recover when their saved position and a unique prefix match. The old sidecar has too little information to distinguish a single replacement at that position with the same saved prefix. New pins on long, textless elements compare full-markup fingerprints. In `~/.factory/runs/f1510fbb/qa-evidence/`, compare `editorial-pr7-detached.jpg`, `editorial-fixed-pin.jpg`, and `editorial-fixed-detached-after-reorder.jpg`. The CLI receipt is `editorial-fixed-cli.log`. This follow-up used the editorial artifact and the browser suite. The other real-artifact results above are from the earlier QA pass.
+
 ## Checks
 
-- `pnpm check` passed lint, selector checks, 427 unit and integration tests, and the build after rebasing onto the fork's `origin/main`.
-- `pnpm test:e2e packages/app/e2e/html-artifact-review.spec.ts --workers=1` passed all eight Chrome cases, including sidecar reload with distinguishing markup and collapse and reopen with ID-backed and plain-text anchors.
-- `pnpm test:smoke --workers=1` passed all 13 cases on the dedicated run. The pre-existing Markdown rail-animation case failed on both runs that overlapped with other checks.
+- `pnpm check` passed lint, selector checks, 430 unit and integration tests, and the build after merging fork main at `5631119`.
+- `pnpm test:e2e packages/app/e2e/html-artifact-review.spec.ts --workers=1` passed 10 Chromium cases, including upgrade from a v1 sidecar, disclosure collapse and reopen, and desktop and phone frame widths.
+- `pnpm test:smoke --workers=1` passed 14 cases, including Markdown save and handoff.
+- The app and server Vitest coverage runs passed their configured thresholds.
 
 ## Try it locally
 

@@ -291,7 +291,11 @@
     if (!scope) return null;
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
     const html = anchor.html;
-    if (!text && !anchor.markupFingerprint && html?.length === MAX_HTML_LENGTH) {
+    if (
+      !text &&
+      !anchor.markupFingerprint &&
+      html?.length === MAX_HTML_LENGTH
+    ) {
       // Older sidecars only had a prefix for long markup. Use it at the
       // saved position if no other element in the original scope shares it.
       const element = elementBySelector(anchor.selector, tag);
