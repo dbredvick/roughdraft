@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   addHtmlReviewReply,
@@ -82,6 +84,7 @@ describe("html review sidecar", () => {
       format: "roughdraft-html-review",
       version: 1,
       artifact: "report.html",
+      lastIds: { thread: 1, reply: 1 },
       threads: [
         {
           id: "c1",
@@ -127,19 +130,102 @@ describe("html review sidecar", () => {
     expect(review.threads[0]?.status).toBe("open");
   });
 
-  it("never reuses an id after a thread is deleted", () => {
+  it("retires the ids of a deleted thread, even the newest one", () => {
     let review = emptyHtmlReview(artifactPath);
     for (const body of ["one", "two"]) {
       review = addHtmlReviewThread(review, { body, anchor: null }).review;
     }
-    review = deleteHtmlReviewThread(review, "c1").review;
+    review = addHtmlReviewReply(review, { parentId: "c2", body: "re" }).review;
+    // c2 and its reply r1 were handed to the agent, then the reviewer deleted it.
+    review = deleteHtmlReviewThread(review, "c2").review;
     review = addHtmlReviewThread(review, {
       body: "three",
       anchor: null,
     }).review;
+    review = addHtmlReviewReply(review, { parentId: "c3", body: "re" }).review;
 
-    expect(review.threads.map((thread) => thread.id)).toEqual(["c2", "c3"]);
+    expect(review.threads.map((thread) => thread.id)).toEqual(["c1", "c3"]);
+    expect(review.threads[1]?.replies.map((reply) => reply.id)).toEqual(["r2"]);
+    expect(() =>
+      addHtmlReviewReply(review, { parentId: "c2", body: "late reply" }),
+    ).toThrow(/No comment with id "c2"/);
   });
+
+  it("issues ids above ones an agent wrote into the file by hand", () => {
+    fs.writeFileSync(
+      htmlReviewPathFor(artifactPath),
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        artifact: "report.html",
+        threads: [
+          {
+            id: "c7",
+            body: "hand written",
+            anchor: null,
+            replies: [{ id: "r4", body: "by hand" }],
+          },
+        ],
+      }),
+    );
+    const thread = updateHtmlReview(artifactPath, (review) =>
+      addHtmlReviewThread(review, { body: "next", anchor: null }),
+    );
+    const reply = updateHtmlReview(artifactPath, (review) =>
+      addHtmlReviewReply(review, { parentId: "c7", body: "next" }),
+    );
+    expect([thread.id, reply.id]).toEqual(["c8", "r5"]);
+  });
+
+  it("keeps every change when separate processes write at the same time", async () => {
+    // The Roughdraft server and an agent's MCP process are separate writers.
+    const writers = 4;
+    const commentsEach = 15;
+    const modulePath = fileURLToPath(
+      new URL("./html-review.ts", import.meta.url),
+    );
+    const script = `
+      const { addHtmlReviewThread, updateHtmlReview } = await import(${JSON.stringify(pathToFileURL(modulePath).href)});
+      for (let i = 0; i < ${commentsEach}; i += 1) {
+        updateHtmlReview(process.argv[1], (review) =>
+          addHtmlReviewThread(review, { body: "from " + process.pid, anchor: null }));
+      }`;
+    const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+    await Promise.all(
+      Array.from(
+        { length: writers },
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const child = spawn(
+              process.execPath,
+              [
+                "--import",
+                "tsx",
+                "--input-type=module",
+                "-e",
+                script,
+                artifactPath,
+              ],
+              { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"] },
+            );
+            let stderr = "";
+            child.stderr.on("data", (chunk) => {
+              stderr += chunk;
+            });
+            child.on("exit", (code) =>
+              code === 0 ? resolve() : reject(new Error(stderr)),
+            );
+          }),
+      ),
+    );
+
+    const ids = readHtmlReview(artifactPath).threads.map((thread) => thread.id);
+    expect(ids).toHaveLength(writers * commentsEach);
+    expect(new Set(ids).size).toBe(writers * commentsEach);
+    expect(fs.existsSync(`${htmlReviewPathFor(artifactPath)}.lock`)).toBe(
+      false,
+    );
+  }, 30_000);
 
   it("refuses to overwrite a sidecar it cannot read", () => {
     fs.writeFileSync(htmlReviewPathFor(artifactPath), "{ not json");

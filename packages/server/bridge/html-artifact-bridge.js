@@ -176,25 +176,35 @@
     };
   }
 
+  // A selector built from an id or a stable attribute names the element
+  // itself; a structural path (`body > main > button:nth-of-type(2)`) only
+  // names a position, which some other element can take over after a rewrite.
+  function isStableSelector(selector) {
+    return !selector.includes(" > ");
+  }
+
   // Finds the element an anchor was captured from, in the page as it is now.
-  // The selector wins when it still lands on the same kind of element with the
-  // same text. If the text no longer matches there, an element of the same tag
-  // with exactly that text elsewhere is a better match (the element moved).
-  // Otherwise the selector's element is kept even if its text changed, since
-  // changing the text is often what the comment asked for. No match at all
-  // means the comment lost its anchor.
+  // 1. The selector lands on the same kind of element with the same text.
+  // 2. Exactly one element of that tag has exactly that text: it moved there.
+  // 3. A stable selector (id or attribute) still names exactly one element of
+  //    that tag: keep it even though its text changed, since changing the text
+  //    is often what the comment asked for.
+  // A structural selector whose text no longer matches proves nothing (delete
+  // "Export" from a row of buttons and its position now holds "Delete"), so
+  // without one of the matches above the comment has lost its anchor.
   function resolveAnchor(anchor) {
     if (!anchor || typeof anchor.selector !== "string") return null;
     const tag = String(anchor.tag || "").toLowerCase();
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
 
-    let bySelector = null;
+    let matches = [];
     try {
-      bySelector = document.querySelector(anchor.selector);
+      matches = Array.from(document.querySelectorAll(anchor.selector));
     } catch {}
-    if (bySelector && tag && bySelector.tagName.toLowerCase() !== tag) {
-      bySelector = null;
-    }
+    const bySelector =
+      matches[0] && (!tag || matches[0].tagName.toLowerCase() === tag)
+        ? matches[0]
+        : null;
     if (bySelector && (!text || elementText(bySelector) === text)) {
       return bySelector;
     }
@@ -206,7 +216,14 @@
       if (sameText.length === 1) return sameText[0];
     }
 
-    return bySelector;
+    if (
+      bySelector &&
+      matches.length === 1 &&
+      isStableSelector(anchor.selector)
+    ) {
+      return bySelector;
+    }
+    return null;
   }
 
   Object.defineProperty(window, "__roughdraftArtifactBridge", {
@@ -338,6 +355,32 @@
     );
   }
 
+  // Review is bound to this one document. A link to another page opens in a
+  // new tab instead of replacing the artifact inside Roughdraft's frame.
+  window.addEventListener(
+    "click",
+    (event) => {
+      if (commenting || event.defaultPrevented) return;
+      const link =
+        event.target instanceof Element
+          ? event.target.closest("a[href]")
+          : null;
+      if (!link || (link.target && link.target !== "_self")) return;
+      const destination = new URL(link.href, location.href);
+      const here = new URL(location.href);
+      destination.hash = "";
+      here.hash = "";
+      if (destination.href === here.href) return;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    },
+    true,
+  );
+
+  // Tell Roughdraft before anything replaces this document (a script
+  // navigation, a form post), so it stops treating the frame as the artifact.
+  window.addEventListener("pagehide", () => post({ type: "leaving" }));
+
   window.addEventListener(
     "keydown",
     (event) => {
@@ -398,7 +441,7 @@
   });
 
   function announceReady() {
-    post({ type: "ready", title: document.title });
+    post({ type: "ready", title: document.title, path: location.pathname });
     scheduleReport();
   }
 

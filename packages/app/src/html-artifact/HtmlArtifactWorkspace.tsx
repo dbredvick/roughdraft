@@ -1,6 +1,12 @@
-import { AlertTriangle, MessageSquarePlus } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  MessageSquarePlus,
+  MessagesSquare,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
+import { Sheet, SheetContent, SheetTitle } from "../components/ui/sheet";
 import { cn } from "../lib/utils";
 import { ReviewHandoffControl } from "../ReviewHandoffControl";
 import type { CompleteReviewOptions, StorageBackend } from "../storage";
@@ -19,6 +25,43 @@ import {
 } from "./html-artifact-api";
 
 const DRAFT_TRACKING_ID = "__draft";
+// Below this the rail moves into a sheet so the artifact keeps the width.
+const WIDE_LAYOUT_QUERY = "(min-width: 768px)";
+// How long a newly loaded document has to announce itself before Roughdraft
+// concludes the frame left the artifact for a page without the bridge.
+const FRAME_ANNOUNCE_TIMEOUT_MS = 1_000;
+
+/**
+ * Whether the frame is showing the artifact under review. "elsewhere" means
+ * the artifact navigated itself to another page; review pauses until the
+ * reviewer goes back, so nothing is pinned or saved against the wrong page.
+ */
+type FrameLocation = "loading" | "artifact" | "elsewhere";
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : true,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
+
+function samePath(left: string, right: string): boolean {
+  try {
+    return decodeURIComponent(left) === decodeURIComponent(right);
+  } catch {
+    return left === right;
+  }
+}
 
 interface HtmlArtifactWorkspaceProps {
   backend: StorageBackend;
@@ -50,8 +93,15 @@ export function HtmlArtifactWorkspace({
   const [review, setReview] = useState<HtmlReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
-  const [frameReady, setFrameReady] = useState(false);
-  const [commenting, setCommenting] = useState(false);
+  const [frameLocation, setFrameLocation] = useState<FrameLocation>("loading");
+  const frameLocationRef = useRef<FrameLocation>("loading");
+  frameLocationRef.current = frameLocation;
+  const frameReady = frameLocation === "artifact";
+  const [commentingRequested, setCommenting] = useState(false);
+  const commenting = commentingRequested && frameLocation !== "elsewhere";
+  const isWide = useMediaQuery(WIDE_LAYOUT_QUERY);
+  const [railSheetOpen, setRailSheetOpen] = useState(false);
+  const [draftNudge, setDraftNudge] = useState(0);
   const [hoverRect, setHoverRect] = useState<FrameRect | null>(null);
   const [positions, setPositions] = useState<Map<string, AnchorPosition>>(
     () => new Map(),
@@ -98,7 +148,7 @@ export function HtmlArtifactWorkspace({
         setReview(next.review);
         setError(null);
         if (reloadFrame) {
-          setFrameReady(false);
+          setFrameLocation("loading");
           setFrameKey((key) => key + 1);
         }
       } catch (loadError) {
@@ -121,6 +171,17 @@ export function HtmlArtifactWorkspace({
     };
   }, [client]);
 
+  const expectedFramePath = artifact
+    ? new URL(artifact.frameUrl, window.location.origin).pathname
+    : null;
+
+  const leaveArtifact = useCallback((next: FrameLocation) => {
+    setFrameLocation(next);
+    setHoverRect(null);
+    setDraft(null);
+    setPositions(new Map());
+  }, []);
+
   // Everything the bridge says arrives here. Only messages from our own frame
   // are considered, and parseFrameMessage drops anything malformed.
   useEffect(() => {
@@ -134,14 +195,30 @@ export function HtmlArtifactWorkspace({
       const message = parseFrameMessage(event.data);
       if (!message) return;
 
+      if (message.type === "ready") {
+        if (expectedFramePath && samePath(message.path, expectedFramePath)) {
+          setFrameLocation("artifact");
+        } else {
+          leaveArtifact("elsewhere");
+        }
+        return;
+      }
+      if (message.type === "leaving") {
+        leaveArtifact("loading");
+        return;
+      }
+      // Nothing from a page other than the artifact is pinned or saved.
+      if (frameLocationRef.current !== "artifact") return;
+
       switch (message.type) {
-        case "ready":
-          setFrameReady(true);
-          return;
         case "hover":
           setHoverRect(message.rect);
           return;
         case "pick":
+          if (draft) {
+            setDraftNudge((count) => count + 1);
+            return;
+          }
           setDraft({ anchor: message.anchor });
           setSelectedThreadId(null);
           setPositions((current) =>
@@ -165,7 +242,20 @@ export function HtmlArtifactWorkspace({
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [draft]);
+  }, [draft, expectedFramePath, leaveArtifact]);
+
+  // A document without the bridge (another site, a file) never announces
+  // itself; treat the frame as having left the artifact.
+  const handleFrameLoad = useCallback(() => {
+    window.setTimeout(() => {
+      if (frameLocationRef.current === "loading") leaveArtifact("elsewhere");
+    }, FRAME_ANNOUNCE_TIMEOUT_MS);
+  }, [leaveArtifact]);
+
+  const returnToArtifact = useCallback(() => {
+    setFrameLocation("loading");
+    setFrameKey((key) => key + 1);
+  }, []);
 
   useEffect(() => {
     if (!frameReady) return;
@@ -217,12 +307,39 @@ export function HtmlArtifactWorkspace({
     postToFrame(frameRef.current, { type: "reveal", id: threadId });
   }, []);
 
+  // On a narrow window the rail lives in a sheet; a pin opens it there.
+  const handleSelectPin = useCallback(
+    (threadId: string) => {
+      handleSelectThread(threadId);
+      if (!isWide) setRailSheetOpen(true);
+    },
+    [handleSelectThread, isWide],
+  );
+
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) =>
       backend.completeReview
         ? backend.completeReview(relativePath, options)
         : { delivered: false },
     [backend, relativePath],
+  );
+
+  const rail = (
+    <ArtifactCommentRail
+      threads={threads}
+      positions={positions}
+      frameReady={frameReady}
+      selectedThreadId={selectedThreadId}
+      onSelectThread={handleSelectThread}
+      onHoverThread={setHoveredThreadId}
+      onReply={(threadId, body) =>
+        runAction(() => client.reply(threadId, body))
+      }
+      onSetResolved={(threadId, resolved) =>
+        runAction(() => client.setResolved(threadId, resolved))
+      }
+      onDelete={(threadId) => runAction(() => client.deleteThread(threadId))}
+    />
   );
 
   if (!artifact || !review) {
@@ -258,8 +375,10 @@ export function HtmlArtifactWorkspace({
           data-testid="html-artifact-comment-toggle"
           aria-pressed={commenting}
           aria-keyshortcuts="C"
+          aria-label={commenting ? "Commenting" : "Comment"}
+          disabled={frameLocation === "elsewhere"}
           className={cn(
-            "h-9 gap-1.5 rounded-[7px] px-3 text-sm font-semibold",
+            "h-9 gap-1.5 rounded-[7px] px-2.5 text-sm font-semibold md:px-3",
             commenting
               ? "bg-[#2B2420] text-white hover:bg-[#3a322b] hover:text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
               : "bg-[#E8E3DB] text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
@@ -267,11 +386,27 @@ export function HtmlArtifactWorkspace({
           onClick={() => setCommenting((current) => !current)}
         >
           <MessageSquarePlus className="size-4" />
-          {commenting ? "Commenting" : "Comment"}
-          <kbd className="ml-0.5 rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70">
+          <span className="hidden md:inline">
+            {commenting ? "Commenting" : "Comment"}
+          </span>
+          <kbd className="ml-0.5 hidden rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70 md:inline">
             C
           </kbd>
         </Button>
+        {isWide ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="html-artifact-rail-open"
+            aria-label={`Comments (${openThreads.length})`}
+            className="h-9 gap-1.5 rounded-[7px] bg-[#E8E3DB] px-2.5 text-sm font-semibold text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            onClick={() => setRailSheetOpen(true)}
+          >
+            <MessagesSquare className="size-4" />
+            {openThreads.length}
+          </Button>
+        )}
         <ReviewHandoffControl
           documentPath={relativePath}
           backend={backend}
@@ -292,6 +427,29 @@ export function HtmlArtifactWorkspace({
           {error}
         </div>
       ) : null}
+      {frameLocation === "elsewhere" ? (
+        <div
+          data-testid="html-artifact-away"
+          role="status"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[8px] border border-[#DFDFDC] bg-white px-3 py-2 text-xs text-stone-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+        >
+          <span className="min-w-0 flex-1">
+            This page isn't {filenameLabel}. Comments stay with {filenameLabel},
+            so commenting is paused here.
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="html-artifact-away-return"
+            className="h-7 gap-1 rounded-[6px] bg-[#E8E3DB] px-2 text-xs font-semibold text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-700 dark:text-slate-100"
+            onClick={returnToArtifact}
+          >
+            <ArrowLeft className="size-3.5" />
+            Back to {filenameLabel}
+          </Button>
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1 gap-4">
         <div className="min-w-0 flex-1">
           <ArtifactFrame
@@ -307,7 +465,9 @@ export function HtmlArtifactWorkspace({
             highlightedThreadId={hoveredThreadId ?? selectedThreadId}
             draft={draft}
             draftPosition={positions.get(DRAFT_TRACKING_ID)}
-            onSelectThread={handleSelectThread}
+            draftNudge={draftNudge}
+            onFrameLoad={handleFrameLoad}
+            onSelectThread={handleSelectPin}
             onHoverThread={setHoveredThreadId}
             onSubmitDraft={async (body) => {
               if (!draft) return;
@@ -322,26 +482,20 @@ export function HtmlArtifactWorkspace({
             onCancelDraft={() => setDraft(null)}
           />
         </div>
-        <div className="flex w-[19rem] shrink-0 flex-col">
-          <ArtifactCommentRail
-            threads={threads}
-            positions={positions}
-            frameReady={frameReady}
-            selectedThreadId={selectedThreadId}
-            onSelectThread={handleSelectThread}
-            onHoverThread={setHoveredThreadId}
-            onReply={(threadId, body) =>
-              runAction(() => client.reply(threadId, body))
-            }
-            onSetResolved={(threadId, resolved) =>
-              runAction(() => client.setResolved(threadId, resolved))
-            }
-            onDelete={(threadId) =>
-              runAction(() => client.deleteThread(threadId))
-            }
-          />
-        </div>
+        {isWide ? (
+          <div className="flex w-[19rem] shrink-0 flex-col">{rail}</div>
+        ) : null}
       </div>
+      {isWide ? null : (
+        <Sheet open={railSheetOpen} onOpenChange={setRailSheetOpen}>
+          <SheetContent data-testid="html-artifact-rail-sheet">
+            <SheetTitle className="px-4 pt-4 pb-3">
+              Comments on {filenameLabel}
+            </SheetTitle>
+            <div className="flex min-h-0 flex-1 flex-col px-3">{rail}</div>
+          </SheetContent>
+        </Sheet>
+      )}
     </div>
   );
 }

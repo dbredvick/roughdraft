@@ -233,6 +233,97 @@ test.describe("HTML artifact review", () => {
     expect(readReview(projectDir, "pricing.html").threads).toHaveLength(1);
   });
 
+  test("works in a phone-width window: full-width artifact, comments in a sheet", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 740 });
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "pricing.html",
+      dashboardFixture,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await expect(frame.getByTestId("artifact-status")).toContainText("monthly");
+
+    const stage = await page.getByTestId("html-artifact-stage").boundingBox();
+    expect(stage?.width).toBeGreaterThan(320);
+    await expect(page.getByTestId("html-artifact-rail")).toBeHidden();
+
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await frame.getByTestId("artifact-status").click();
+    const composer = page.getByTestId("html-artifact-composer");
+    await expect(composer).toBeVisible();
+    const box = await composer.boundingBox();
+    expect(box?.x).toBeGreaterThanOrEqual(0);
+    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(375);
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Shorter, please");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+
+    await page.getByTestId("html-artifact-pin-c1").click();
+    await expect(page.getByTestId("html-artifact-rail-sheet")).toBeVisible();
+    await page
+      .getByTestId("html-artifact-thread-c1-reply-input")
+      .fill("Like 'Monthly prices'");
+    await page.getByTestId("html-artifact-thread-c1-reply-submit").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Like 'Monthly prices'",
+    );
+    expect(
+      readReview(projectDir, "pricing.html").threads[0].replies,
+    ).toHaveLength(1);
+  });
+
+  test("keeps review on the opened artifact when the page links or navigates elsewhere", async ({
+    page,
+  }) => {
+    writeProjectFile(
+      projectDir,
+      "appendix.html",
+      '<!doctype html><title>Appendix</title><h1 data-testid="appendix-heading">Appendix</h1>',
+    );
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "report.html",
+      `<!doctype html><title>Report</title>
+<h1 data-testid="report-heading">Report</h1>
+<a data-testid="report-link" href="appendix.html">Appendix</a>
+<button data-testid="report-jump" onclick="location.href='appendix.html'">Jump</button>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await expect(frame.getByTestId("report-heading")).toBeVisible();
+
+    // A link to another document opens beside Roughdraft, not inside it.
+    const popup = page.waitForEvent("popup");
+    await frame.getByTestId("report-link").click();
+    await expect((await popup).getByTestId("appendix-heading")).toBeVisible();
+    await expect(frame.getByTestId("report-heading")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-away")).toBeHidden();
+
+    // A script navigation can't be redirected; review pauses instead.
+    await frame.getByTestId("report-jump").click();
+    await expect(page.getByTestId("html-artifact-away")).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-comment-toggle"),
+    ).toBeDisabled();
+
+    await page.getByTestId("html-artifact-away-return").click();
+    await expect(frame.getByTestId("report-heading")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-away")).toBeHidden();
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await frame.getByTestId("report-heading").click();
+    await page.getByTestId("html-artifact-composer-input").fill("Bigger title");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    expect(readReview(projectDir, "report.html").threads[0].anchor.text).toBe(
+      "Report",
+    );
+    expect(readReview(projectDir, "appendix.html")).toBeNull();
+  });
+
   test("runs artifact scripts without letting them reach Roughdraft or local files", async ({
     page,
   }) => {

@@ -1092,7 +1092,8 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log(
     "  the sidecar: add { id, body, by, at } to the thread's `replies`, or set",
   );
-  log('  "status": "resolved". Reply ids look like r1, r2.');
+  log('  "status": "resolved". Reply ids look like r1, r2: use one above');
+  log("  `lastIds.reply` and every reply id already in the file.");
   log("");
   log(
     "  If you rewrite the page so an element disappears, its comment is kept",

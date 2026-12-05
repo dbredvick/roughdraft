@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HtmlArtifactWorkspace } from "../src/html-artifact/HtmlArtifactWorkspace";
 import type { StorageBackend } from "../src/storage";
 
+const ARTIFACT_READY = {
+  type: "ready",
+  title: "Pricing",
+  path: "/api/html-artifact/frame/x/pricing.html",
+};
+
 const anchor = {
   selector: "#cta",
   tag: "button",
@@ -156,7 +162,7 @@ describe("HtmlArtifactWorkspace", () => {
 
   it("turns a pick into a saved, pinned comment", async () => {
     const frame = await render();
-    await fromFrame(frame, { type: "ready", title: "Pricing" });
+    await fromFrame(frame, ARTIFACT_READY);
     await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
 
     const input = byTestId(
@@ -214,7 +220,7 @@ describe("HtmlArtifactWorkspace", () => {
     const frame = await render();
     expect(byTestId(container, "html-artifact-thread-c1-detached")).toBeNull();
 
-    await fromFrame(frame, { type: "ready", title: "Pricing" });
+    await fromFrame(frame, ARTIFACT_READY);
     await fromFrame(frame, {
       type: "anchors",
       positions: [{ id: "c1", status: "detached" }],
@@ -227,5 +233,92 @@ describe("HtmlArtifactWorkspace", () => {
       byTestId(container, "html-artifact-thread-c1")?.textContent,
     ).toContain("Too wordy");
     expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
+  });
+
+  it("keeps the draft's target when the reviewer clicks another element", async () => {
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
+    await fromFrame(frame, {
+      type: "pick",
+      anchor: { ...anchor, selector: "#delete", text: "Delete" },
+      rect: anchor.rect,
+    });
+
+    const composer = byTestId(container, "html-artifact-composer");
+    expect(composer?.textContent).toContain("Choose Pro");
+    expect(composer?.textContent).not.toContain("Delete");
+    expect(composer?.getAttribute("data-nudged")).toBe("true");
+  });
+
+  it("pauses review when the frame shows a page other than the artifact", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Too wordy",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "c1", status: "anchored", rect: anchor.rect }],
+    });
+    expect(byTestId(container, "html-artifact-pin-c1")).not.toBeNull();
+
+    // The artifact followed a link to a sibling page.
+    await fromFrame(frame, { type: "leaving" });
+    await fromFrame(frame, {
+      ...ARTIFACT_READY,
+      path: "/api/html-artifact/frame/x/other.html",
+    });
+    await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
+
+    expect(byTestId(container, "html-artifact-away")).not.toBeNull();
+    expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
+    expect(byTestId(container, "html-artifact-composer")).toBeNull();
+    expect(
+      (byTestId(container, "html-artifact-comment-toggle") as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    // Not called detached: the element is on the artifact, which isn't shown.
+    expect(byTestId(container, "html-artifact-thread-c1-detached")).toBeNull();
+  });
+
+  it("gives a narrow window's width to the artifact and puts comments in a sheet", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Too wordy",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render();
+
+    expect(byTestId(container, "html-artifact-rail")).toBeNull();
+    const open = byTestId(container, "html-artifact-rail-open");
+    expect(open?.textContent).toContain("1");
+    await act(async () => {
+      (open as HTMLButtonElement).click();
+    });
+    await act(async () => {});
+    expect(
+      document.querySelector('[data-testid="html-artifact-thread-c1"]'),
+    ).not.toBeNull();
   });
 });

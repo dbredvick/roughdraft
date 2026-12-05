@@ -20,7 +20,38 @@ import { type HtmlReviewThread, threadNumber } from "./html-artifact-api";
 const ARTIFACT_FRAME_SANDBOX =
   "allow-scripts allow-forms allow-modals allow-popups allow-downloads";
 
-const COMPOSER_WIDTH = 288;
+const COMPOSER_MAX_WIDTH = 288;
+const COMPOSER_HEIGHT = 176;
+
+/**
+ * Beside the pin when the frame has room, otherwise (narrow windows) a full
+ * width card just below the pin, or above it near the bottom of the frame.
+ */
+function composerPlacement(
+  point: { x: number; y: number },
+  frame: { width: number; height: number },
+) {
+  const width = Math.min(COMPOSER_MAX_WIDTH, Math.max(0, frame.width - 16));
+  const fitsRight = point.x + 32 + width + 8 <= frame.width;
+  const fitsLeft = point.x - width - 8 >= 8;
+  let left: number;
+  let top: number;
+  if (fitsRight || fitsLeft) {
+    left = fitsRight ? point.x + 32 : point.x - width - 8;
+    top = point.y - 24;
+  } else {
+    left = (frame.width - width) / 2;
+    top =
+      point.y + 12 + COMPOSER_HEIGHT <= frame.height
+        ? point.y + 12
+        : point.y - 30 - COMPOSER_HEIGHT;
+  }
+  top = Math.min(
+    Math.max(8, top),
+    Math.max(8, frame.height - COMPOSER_HEIGHT - 8),
+  );
+  return { left, top, width };
+}
 
 export interface CommentDraft {
   anchor: ElementAnchor;
@@ -39,6 +70,9 @@ interface ArtifactFrameProps {
   highlightedThreadId: string | null;
   draft: CommentDraft | null;
   draftPosition: AnchorPosition | undefined;
+  /** Bumped when the reviewer clicks elsewhere while a draft is open. */
+  draftNudge: number;
+  onFrameLoad: () => void;
   onSelectThread: (threadId: string) => void;
   onHoverThread: (threadId: string | null) => void;
   onSubmitDraft: (body: string) => Promise<void>;
@@ -63,6 +97,8 @@ export function ArtifactFrame({
   highlightedThreadId,
   draft,
   draftPosition,
+  draftNudge,
+  onFrameLoad,
   onSelectThread,
   onHoverThread,
   onSubmitDraft,
@@ -114,6 +150,7 @@ export function ArtifactFrame({
         src={frameUrl}
         sandbox={ARTIFACT_FRAME_SANDBOX}
         referrerPolicy="no-referrer"
+        onLoad={onFrameLoad}
         className="block h-full w-full border-0 bg-white"
       />
       <div
@@ -180,16 +217,8 @@ export function ArtifactFrame({
             />
             <CommentComposer
               anchor={draft.anchor}
-              left={Math.max(
-                8,
-                draftPoint.x + COMPOSER_WIDTH + 40 > overlaySize.width
-                  ? draftPoint.x - COMPOSER_WIDTH - 8
-                  : draftPoint.x + 32,
-              )}
-              top={Math.min(
-                Math.max(8, draftPoint.y - 24),
-                Math.max(8, overlaySize.height - 180),
-              )}
+              placement={composerPlacement(draftPoint, overlaySize)}
+              nudge={draftNudge}
               onSubmit={onSubmitDraft}
               onCancel={onCancelDraft}
             />
@@ -202,20 +231,32 @@ export function ArtifactFrame({
 
 function CommentComposer({
   anchor,
-  left,
-  top,
+  placement,
+  nudge,
   onSubmit,
   onCancel,
 }: {
   anchor: ElementAnchor;
-  left: number;
-  top: number;
+  placement: { left: number; top: number; width: number };
+  nudge: number;
   onSubmit: (body: string) => Promise<void>;
   onCancel: () => void;
 }) {
   const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [nudged, setNudged] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const trimmed = body.trim();
+
+  // The target stays fixed while a comment is being written. A click on
+  // another element brings the reviewer back here to finish or cancel.
+  useEffect(() => {
+    if (nudge === 0) return;
+    inputRef.current?.focus();
+    setNudged(true);
+    const timer = window.setTimeout(() => setNudged(false), 700);
+    return () => window.clearTimeout(timer);
+  }, [nudge]);
 
   const submit = async () => {
     if (!trimmed || submitting) return;
@@ -243,8 +284,13 @@ function CommentComposer({
   return (
     <form
       data-testid="html-artifact-composer"
-      className="pointer-events-auto absolute rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]"
-      style={{ left, top, width: COMPOSER_WIDTH }}
+      data-nudged={nudged || undefined}
+      className={cn(
+        "pointer-events-auto absolute rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] transition-shadow duration-200 dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]",
+        nudged &&
+          "shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(57,47,38,0.22)] dark:shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(0,0,0,0.5)]",
+      )}
+      style={placement}
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -253,6 +299,7 @@ function CommentComposer({
       <ElementChip anchor={anchor} className="mb-2" />
       <Textarea
         data-testid="html-artifact-composer-input"
+        ref={inputRef}
         autoFocus
         value={body}
         rows={3}

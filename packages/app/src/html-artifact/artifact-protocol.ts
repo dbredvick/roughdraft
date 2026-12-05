@@ -37,7 +37,8 @@ export type AnchorPosition =
   | { id: string; status: "detached" };
 
 export type FrameMessage =
-  | { type: "ready"; title: string }
+  | { type: "ready"; title: string; path: string }
+  | { type: "leaving" }
   | { type: "hover"; rect: FrameRect | null; tag: string | null }
   | { type: "pick"; anchor: ElementAnchor; rect: FrameRect }
   | { type: "anchors"; positions: AnchorPosition[] }
@@ -123,7 +124,13 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
 
   switch (data.type) {
     case "ready":
-      return { type: "ready", title: text(data.title, 300) };
+      return {
+        type: "ready",
+        title: text(data.title, 300),
+        path: text(data.path, 4_000),
+      };
+    case "leaving":
+      return { type: "leaving" };
     case "hover":
       return {
         type: "hover",

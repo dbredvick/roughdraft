@@ -102,6 +102,34 @@ describe("artifact bridge", () => {
     ).toBe("Q1 pricing proposal");
   });
 
+  it("detaches rather than slide a comment onto the element that took its position", () => {
+    bridge = loadPage(
+      `<div class="row"><button>Export</button><button>Delete</button></div>`,
+    );
+    const exportAnchor = {
+      selector: "body > div > button:nth-of-type(1)",
+      tag: "button",
+      text: "Export",
+    };
+    expect(bridge.resolveAnchor(exportAnchor)?.textContent).toBe("Export");
+
+    // The agent removes Export; Delete now sits at its old position.
+    document.body.innerHTML = `<div class="row"><button>Delete</button></div>`;
+    expect(bridge.resolveAnchor(exportAnchor)).toBeNull();
+  });
+
+  it("does not trust an id the rewrite made ambiguous", () => {
+    bridge = loadPage(`<h1 id="title">Q1 pricing</h1>`);
+    document.body.innerHTML = `<h1 id="title">Q2</h1><h1 id="title">Q3</h1>`;
+    expect(
+      bridge.resolveAnchor({
+        selector: "#title",
+        tag: "h1",
+        text: "Q1 pricing",
+      }),
+    ).toBeNull();
+  });
+
   it("reports a lost anchor instead of guessing", () => {
     bridge = loadPage(`<p>One</p><p>Two</p>`);
     expect(

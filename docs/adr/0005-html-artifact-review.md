@@ -19,6 +19,7 @@ Three questions shape the design: where comments live, what happens to a comment
   "format": "roughdraft-html-review",
   "version": 1,
   "artifact": "report.html",
+  "lastIds": { "thread": 1, "reply": 1 },
   "threads": [
     {
       "id": "c1",
@@ -46,8 +47,8 @@ Three questions shape the design: where comments live, what happens to a comment
 - A thread is a root comment plus its replies. Replies are nested, so a reply cannot outlive or lose its thread. Resolution is a property of the thread (`status`, plus `resolvedAt`, `resolvedBy`, optional `resolution`).
 - `anchor` is what the browser saw when the comment was made: a CSS selector (an id or stable attribute when there is one, otherwise a structural path rooted at the nearest unique id or `<body>`), the element's tag, its visible text (first 500 characters), its opening HTML (first 1,000 characters), its box in page coordinates, the viewport size, and where inside the box the reviewer clicked. Selector, tag and text are for finding the element; html is for grepping the source; rect and viewport say where on the page it was.
 - `anchor: null` is a comment on the whole page. The overall comment from Done Reviewing is stored this way.
-- Ids are `c1, c2…` for threads and `r1, r2…` for replies, never reused after a delete.
-- Writes are read-modify-write with an atomic rename. A sidecar Roughdraft cannot parse is reported, never overwritten.
+- Ids are `c1, c2…` for threads and `r1, r2…` for replies. `lastIds` records the highest of each ever issued, so deleting a thread (even the newest) retires its ids: an agent acting on an id it was handed earlier can never reach an unrelated, newer thread. New ids also go above any id an agent wrote into the file by hand.
+- Every change is one read-modify-rename done under a lock file (`report.html.roughdraft.json.lock`, created exclusively, removed when done; one older than 10 seconds is treated as left by a crashed writer). The Roughdraft server and an agent's MCP process are separate writers, and without the lock one could silently drop the other's comment, reply or resolution. The atomic rename means readers always see a complete file. A sidecar Roughdraft cannot parse is reported, never overwritten.
 
 Why a sidecar and not markup inside the HTML, given ADR 0002 prefers no sidecar files:
 
@@ -64,8 +65,8 @@ The stored anchor is never rewritten when the page changes; finding the element 
 
 1. If the selector finds an element with the same tag and the same text, that is it.
 2. Otherwise, if exactly one element with that tag has exactly that text, the element moved there.
-3. Otherwise, if the selector finds an element with the same tag, keep it (its text was probably edited, often because the comment asked for that).
-4. Otherwise the comment has lost its anchor.
+3. Otherwise, if the selector is stable (an id or a stable attribute, not a structural path) and still names exactly one element with the same tag, keep it: its text was probably edited, often because the comment asked for that.
+4. Otherwise the comment has lost its anchor. A structural selector whose text no longer matches proves nothing: remove "Export" from a row of buttons and its old position now holds "Delete". Showing the comment as detached is better than silently moving it to another element.
 
 A comment that lost its anchor stays in the rail with a warning that the element is no longer on the page, has no pin, and is still handed to the agent with everything that was captured. Only the reviewer resolving or deleting it removes it from the agent's feedback.
 
@@ -84,6 +85,8 @@ Element picking, the hover highlight and pin positions cross that boundary by `p
 
 Artifact scripts share the bridge's realm and can forge its messages. Roughdraft only accepts messages whose `source` is its own frame window, validates every field, and never sends comment text into the frame. A forged message can at most misplace a highlight or open a composer the reviewer did not ask for; nothing is saved unless the reviewer types and submits.
 
+Review is bound to the document that was opened. The bridge opens links to other documents in a new tab instead of in the frame, and reports which page it loaded and when it is about to leave. If the frame ends up on any other page anyway (a script navigation, a form post, a page without the bridge), Roughdraft pauses review: comment mode turns off, pins and highlights clear, picks are ignored, and a banner offers to go back. A comment can therefore never be saved against the wrong page.
+
 Because opaque-origin documents throw on `localStorage`, the bridge gives artifacts an in-memory stand-in so pages that remember a theme or tab still load.
 
 How this is tested:
@@ -99,7 +102,7 @@ Done Reviewing on an artifact emits the same `review.completed` event through `r
 
 - Agents get a second, simpler feedback format: plain JSON instead of CriticMarkup. Setup docs and `roughdraft help html` describe it.
 - Moving or renaming an artifact leaves its sidecar behind unless both move together.
-- Concurrent writers (the app and an MCP tool in another process) are last-writer-wins on the sidecar. Each write is small and atomic, so the window is milliseconds; for a one-person local tool this is acceptable.
+- The lock serializes writers on one machine through the filesystem. It is not designed for sidecars on network filesystems with weak exclusive-create semantics.
 - Artifacts cannot read sibling files with `fetch`, load sibling ES modules or fonts (all CORS requests from an opaque origin), or use real `localStorage`. Inline code, classic scripts, stylesheets, images and anything from a CDN work. Single-file artifacts, the common case, are unaffected.
 - HTML artifacts need the local server. Remote document mode (`ROUGHDRAFT_HOST`) refuses them with a clear message.
 

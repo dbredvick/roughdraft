@@ -67,6 +67,12 @@ export interface HtmlReviewFile {
   format: typeof HTML_REVIEW_FORMAT;
   version: typeof HTML_REVIEW_VERSION;
   artifact: string;
+  /**
+   * Highest thread (cN) and reply (rN) numbers ever issued. Kept apart from the
+   * live threads so a deleted id is retired for good: an agent acting on an
+   * id it was handed earlier can never hit an unrelated, newer thread.
+   */
+  lastIds: { thread: number; reply: number };
   threads: HtmlReviewThread[];
 }
 
@@ -108,6 +114,7 @@ export function emptyHtmlReview(artifactPath: string): HtmlReviewFile {
     format: HTML_REVIEW_FORMAT,
     version: HTML_REVIEW_VERSION,
     artifact: path.basename(artifactPath),
+    lastIds: { thread: 0, reply: 0 },
     threads: [],
   };
 }
@@ -143,13 +150,62 @@ function writeHtmlReview(artifactPath: string, review: HtmlReviewFile): void {
   fs.renameSync(tempPath, reviewPath);
 }
 
+/**
+ * The only way the sidecar is changed. The Roughdraft server and an agent's
+ * MCP process can both write it, so the whole read-modify-rename runs under
+ * a lock file: each writer sees the other's last change and nothing is lost.
+ */
 export function updateHtmlReview<T>(
   artifactPath: string,
   update: (review: HtmlReviewFile) => { review: HtmlReviewFile; result: T },
 ): T {
-  const { review, result } = update(readHtmlReview(artifactPath));
-  writeHtmlReview(artifactPath, review);
-  return result;
+  return withReviewLock(htmlReviewPathFor(artifactPath), () => {
+    const { review, result } = update(readHtmlReview(artifactPath));
+    writeHtmlReview(artifactPath, review);
+    return result;
+  });
+}
+
+const LOCK_WAIT_MS = 5_000;
+// A writer holds the lock for a few milliseconds. One older than this
+// belonged to a process that died mid-write.
+const LOCK_STALE_MS = 10_000;
+const lockSleeper = new Int32Array(new SharedArrayBuffer(4));
+
+function withReviewLock<T>(reviewPath: string, run: () => T): T {
+  const lockPath = `${reviewPath}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  while (true) {
+    try {
+      fs.closeSync(fs.openSync(lockPath, "wx"));
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (isStaleLock(lockPath)) {
+        fs.rmSync(lockPath, { force: true });
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new HtmlReviewFileError(
+          `Another process is still writing ${reviewPath}. Try again in a moment.`,
+        );
+      }
+      Atomics.wait(lockSleeper, 0, 0, 5);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+  }
+}
+
+function isStaleLock(lockPath: string): boolean {
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
 }
 
 function parseHtmlReview(
@@ -168,6 +224,7 @@ function parseHtmlReview(
     );
   }
   const threads = Array.isArray(value.threads) ? value.threads : [];
+  const lastIds = isRecord(value.lastIds) ? value.lastIds : {};
 
   return {
     format: HTML_REVIEW_FORMAT,
@@ -176,6 +233,10 @@ function parseHtmlReview(
       typeof value.artifact === "string"
         ? value.artifact
         : path.basename(artifactPath),
+    lastIds: {
+      thread: Math.max(0, Math.floor(finiteNumber(lastIds.thread))),
+      reply: Math.max(0, Math.floor(finiteNumber(lastIds.reply))),
+    },
     threads: threads.map((thread, index) =>
       parseThread(thread, `${reviewPath} threads[${index}]`),
     ),
@@ -289,24 +350,34 @@ function normalizeAuthor(value: unknown, fallback: string): string {
     : fallback;
 }
 
-function nextId(ids: string[], prefix: "c" | "r"): string {
+/**
+ * Next number for a cN/rN id: above every id ever issued (`lastIssued`) and
+ * above any id an agent wrote into the file by hand.
+ */
+function nextIdNumber(
+  ids: string[],
+  prefix: "c" | "r",
+  lastIssued: number,
+): number {
   const pattern = new RegExp(`^${prefix}(\\d+)$`);
   const highest = ids.reduce((max, id) => {
     const match = id.match(pattern);
     return match ? Math.max(max, Number(match[1])) : max;
-  }, 0);
-  return `${prefix}${highest + 1}`;
+  }, lastIssued);
+  return highest + 1;
 }
 
 export function addHtmlReviewThread(
   review: HtmlReviewFile,
   input: { body: unknown; anchor: unknown; by?: unknown; at?: string },
 ): { review: HtmlReviewFile; result: HtmlReviewThread } {
+  const number = nextIdNumber(
+    review.threads.map((thread) => thread.id),
+    "c",
+    review.lastIds.thread,
+  );
   const thread: HtmlReviewThread = {
-    id: nextId(
-      review.threads.map((thread) => thread.id),
-      "c",
-    ),
+    id: `c${number}`,
     body: normalizeCommentBody(input.body),
     by: normalizeAuthor(input.by, "user"),
     at: input.at ?? new Date().toISOString(),
@@ -318,7 +389,11 @@ export function addHtmlReviewThread(
     replies: [],
   };
   return {
-    review: { ...review, threads: [...review.threads, thread] },
+    review: {
+      ...review,
+      lastIds: { ...review.lastIds, thread: number },
+      threads: [...review.threads, thread],
+    },
     result: thread,
   };
 }
@@ -351,20 +426,23 @@ export function addHtmlReviewReply(
 ): { review: HtmlReviewFile; result: HtmlReviewReply } {
   const index = findThreadIndex(review, input.parentId);
   const thread = review.threads[index] as HtmlReviewThread;
+  const number = nextIdNumber(
+    review.threads.flatMap((item) => item.replies.map((reply) => reply.id)),
+    "r",
+    review.lastIds.reply,
+  );
   const reply: HtmlReviewReply = {
-    id: nextId(
-      review.threads.flatMap((item) => item.replies.map((reply) => reply.id)),
-      "r",
-    ),
+    id: `r${number}`,
     body: normalizeCommentBody(input.body),
     by: normalizeAuthor(input.by, "user"),
     at: input.at ?? new Date().toISOString(),
   };
   return {
-    review: replaceThread(review, index, {
-      ...thread,
-      replies: [...thread.replies, reply],
-    }),
+    review: replaceThread(
+      { ...review, lastIds: { ...review.lastIds, reply: number } },
+      index,
+      { ...thread, replies: [...thread.replies, reply] },
+    ),
     result: reply,
   };
 }
