@@ -392,6 +392,7 @@ test.describe("homepage workflow storyboard", () => {
     const stickyVisual = storyboard.getByTestId(
       "homepage-workflow-sticky-visual",
     );
+    const terminal = storyboard.getByTestId("homepage-workflow-terminal");
     const popup = storyboard.getByTestId("homepage-workflow-popup");
     await expect(stickyVisual).toBeVisible();
     const scenes = storyboard.getByTestId("homepage-workflow-scene");
@@ -473,62 +474,89 @@ test.describe("homepage workflow storyboard", () => {
       documentTitleTop: number | null;
       popupHeaderIsPaintedAboveDock: boolean | null;
       popupHeaderTop: number | null;
+      previewClearance: number | null;
       stage: number;
       stickyBottom: number;
       stickyTop: number;
       viewportHeight: number;
     }> = [];
-    for (const index of [1, 2, 3, 4, 5]) {
+    for (const index of [0, 1, 2, 3, 4, 5]) {
       const targetStage = String(index + 1);
       const scene = scenes.nth(index);
-      await scene.evaluate((element) => {
+      await scene.evaluate(async (element, stage) => {
         const sticky = document.querySelector(
           '[data-testid="homepage-workflow-sticky-visual"]',
         );
-        if (!sticky) {
-          throw new Error("Expected sticky visual");
+        const copy = element.querySelector(
+          '[data-testid="homepage-workflow-scene-copy"]',
+        );
+        const terminal = sticky?.querySelector(
+          '[data-testid="homepage-workflow-terminal"]',
+        );
+        const popup = sticky?.querySelector(
+          '[data-testid="homepage-workflow-popup"]',
+        );
+        if (!sticky || !copy || !terminal || !popup) {
+          throw new Error("Expected sticky visual, scene copy, and preview");
         }
 
-        const stickyRect = sticky.getBoundingClientRect();
-        const activationLine = Math.max(
-          0,
-          Math.ceil(
-            stickyRect.top -
-              Math.min(stickyRect.height + 32, window.innerHeight * 0.35),
-          ),
-        );
+        const settleScroll = () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+        const previewTop =
+          Number(stage) >= 3
+            ? popup.getBoundingClientRect().top
+            : sticky.getBoundingClientRect().top;
+        const initialClearance = stage === "1" ? 16 : 0;
         window.scrollTo({
           top: Math.ceil(
-            element.getBoundingClientRect().top +
-              window.scrollY -
-              activationLine,
+            window.scrollY +
+              copy.getBoundingClientRect().bottom -
+              previewTop +
+              initialClearance,
           ),
         });
-      });
+        await settleScroll();
 
-      await expect(
-        storyboard.getByTestId("homepage-workflow-terminal"),
-      ).toHaveAttribute("data-homepage-workflow-terminal-stage", targetStage);
-      await expect(stickyVisual).toHaveAttribute(
-        "data-mobile-workflow-visible",
-        "true",
-      );
-      if (index >= 2) {
-        await expect(popup).toHaveAttribute("data-popup-visible", "true");
-        await popup.evaluate(async (element) => {
-          await Promise.all(
-            element.getAnimations().map((animation) => animation.finished),
-          );
-        });
-      }
+        // Measure near the stage change while the entire scene copy is on screen.
+        while (
+          terminal.getAttribute("data-homepage-workflow-terminal-stage") !==
+            stage &&
+          copy.getBoundingClientRect().top >= 0
+        ) {
+          const previousScroll = window.scrollY;
+          window.scrollBy(0, 8);
+          await settleScroll();
+          if (window.scrollY === previousScroll) break;
+        }
+      }, targetStage);
+
+      await Promise.all([
+        expect(terminal).toHaveAttribute(
+          "data-homepage-workflow-terminal-stage",
+          targetStage,
+        ),
+        expect(stickyVisual).toHaveAttribute(
+          "data-mobile-workflow-visible",
+          "true",
+        ),
+        expect(popup).toHaveAttribute("data-popup-visible", String(index >= 2)),
+      ]);
 
       stageLayouts.push(
-        await scene.evaluate((element, stage) => {
+        await scene.evaluate(async (element, stage) => {
           const sticky = document.querySelector(
             '[data-testid="homepage-workflow-sticky-visual"]',
           );
           const sceneCopy = element.querySelector(
             '[data-testid="homepage-workflow-scene-copy"]',
+          );
+          const terminal = sticky?.querySelector(
+            '[data-testid="homepage-workflow-terminal"]',
+          );
+          const popup = sticky?.querySelector(
+            '[data-testid="homepage-workflow-popup"]',
           );
           const documentTitle = document.querySelector(
             '[data-testid="homepage-workflow-document-title"]',
@@ -545,6 +573,8 @@ test.describe("homepage workflow storyboard", () => {
           if (
             !sticky ||
             !sceneCopy ||
+            !terminal ||
+            !popup ||
             !documentTitle ||
             !documentScale ||
             !documentWorkspace ||
@@ -555,8 +585,30 @@ test.describe("homepage workflow storyboard", () => {
             );
           }
 
+          await Promise.all(
+            [...sticky.getAnimations(), ...popup.getAnimations()].map(
+              (animation) => animation.finished,
+            ),
+          );
           const stickyRect = sticky.getBoundingClientRect();
           const copyRect = sceneCopy.getBoundingClientRect();
+          const overlappingPreviews = (
+            popup.getAttribute("data-popup-visible") === "true"
+              ? [terminal, popup]
+              : [terminal]
+          )
+            .map((preview) => preview.getBoundingClientRect())
+            .filter(
+              (rect) =>
+                rect.left < copyRect.right && rect.right > copyRect.left,
+            );
+          const previewClearance = overlappingPreviews.length
+            ? Math.min(
+                ...overlappingPreviews.map(
+                  (rect) => rect.top - copyRect.bottom,
+                ),
+              )
+            : null;
           const scaleRect = documentScale.getBoundingClientRect();
           const titleRect = documentTitle.getBoundingClientRect();
           const workspaceRect = documentWorkspace.getBoundingClientRect();
@@ -578,6 +630,7 @@ test.describe("homepage workflow storyboard", () => {
                   popupHeader.contains(headerHitTarget)
                 : null,
             popupHeaderTop: stage >= 3 ? popupHeaderRect.top : null,
+            previewClearance,
             stage,
             stickyBottom: stickyRect.bottom,
             stickyTop: stickyRect.top,
@@ -587,11 +640,20 @@ test.describe("homepage workflow storyboard", () => {
       );
     }
 
+    logE2eEvent("homepage.workflow-storyboard.mobile-preview-clearance", {
+      stageLayouts,
+    });
+
     for (const stageLayout of stageLayouts) {
       expect(stageLayout.copyTop).toBeGreaterThanOrEqual(0);
-      expect(stageLayout.copyBottom).toBeLessThanOrEqual(
-        stageLayout.stickyTop - 8,
-      );
+      if (stageLayout.previewClearance !== null) {
+        expect
+          .soft(
+            stageLayout.previewClearance,
+            `Stage ${stageLayout.stage} preview should clear the scene copy`,
+          )
+          .toBeGreaterThanOrEqual(8);
+      }
       expect(stageLayout.stickyBottom).toBeLessThanOrEqual(
         stageLayout.viewportHeight,
       );
@@ -633,7 +695,7 @@ test.describe("homepage workflow storyboard", () => {
     );
 
     await testInfo.attach("homepage-workflow-storyboard-mobile", {
-      body: await storyboard.screenshot(),
+      body: await page.screenshot(),
       contentType: "image/png",
     });
 
