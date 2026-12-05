@@ -846,7 +846,7 @@ async function printUpdateNoticeIfAvailable(deps: CliDependencies) {
 function printHelp(log: (message: string) => void) {
   log(
     "Roughdraft is a local review app for Markdown files and HTML artifacts in AI-assisted workflows.",
-  )
+  );
   log("");
   log("Usage:");
   log("  roughdraft [flags] <command> [args]");
@@ -1073,7 +1073,9 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  edits the .html file, so you can rewrite the artifact freely.");
   log("");
   log("What you get after Done Reviewing:");
-  log("  `roughdraft open` prints each open comment with the element it is on:");
+  log(
+    "  `roughdraft open` prints each open comment with the element it is on:",
+  );
   log('    c1  <button> "Export CSV"');
   log("        selector: #toolbar > button:nth-of-type(2)");
   log("        user: Make this the primary action");
@@ -1084,11 +1086,17 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("Acting on a comment:");
   log("  Find the element by selector, check it against tag/text/html, change");
   log("  the artifact, then reply or resolve with the MCP tools");
-  log("  (roughdraft_reply_to_comment, roughdraft_mark_resolved) or by editing");
-  log("  the sidecar: add { id, body, by, at } to the thread's `replies`, or set");
+  log(
+    "  (roughdraft_reply_to_comment, roughdraft_mark_resolved) or by editing",
+  );
+  log(
+    "  the sidecar: add { id, body, by, at } to the thread's `replies`, or set",
+  );
   log('  "status": "resolved". Reply ids look like r1, r2.');
   log("");
-  log("  If you rewrite the page so an element disappears, its comment is kept");
+  log(
+    "  If you rewrite the page so an element disappears, its comment is kept",
+  );
   log("  and shown to the reviewer as no longer attached to the page.");
 }
 
@@ -2248,7 +2256,9 @@ async function runWatch(
     }
     if (htmlEvent.reviewPath) {
       deps.log("");
-      deps.log(`Full review, including element details: ${htmlEvent.reviewPath}`);
+      deps.log(
+        `Full review, including element details: ${htmlEvent.reviewPath}`,
+      );
     }
   }
   return 0;

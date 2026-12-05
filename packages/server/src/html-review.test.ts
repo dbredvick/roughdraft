@@ -133,8 +133,10 @@ describe("html review sidecar", () => {
       review = addHtmlReviewThread(review, { body, anchor: null }).review;
     }
     review = deleteHtmlReviewThread(review, "c1").review;
-    review = addHtmlReviewThread(review, { body: "three", anchor: null })
-      .review;
+    review = addHtmlReviewThread(review, {
+      body: "three",
+      anchor: null,
+    }).review;
 
     expect(review.threads.map((thread) => thread.id)).toEqual(["c2", "c3"]);
   });

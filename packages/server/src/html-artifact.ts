@@ -117,7 +117,9 @@ function versionOf(filePath: string): string {
   }
 }
 
-export function htmlArtifactPayload(target: ArtifactTarget): HtmlArtifactPayload {
+export function htmlArtifactPayload(
+  target: ArtifactTarget,
+): HtmlArtifactPayload {
   const html = fs.readFileSync(target.absolutePath, "utf8");
   return {
     path: target.relativePath,

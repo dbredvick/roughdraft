@@ -162,7 +162,10 @@ describe("mcp", () => {
       expect.objectContaining({
         id: "c1",
         body: "Make this the primary action",
-        element: expect.objectContaining({ selector: "#export", tag: "button" }),
+        element: expect.objectContaining({
+          selector: "#export",
+          tag: "button",
+        }),
       }),
     ]);
 

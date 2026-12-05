@@ -1,0 +1,347 @@
+import { AlertTriangle, MessageSquarePlus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "../components/ui/button";
+import { cn } from "../lib/utils";
+import { ReviewHandoffControl } from "../ReviewHandoffControl";
+import type { CompleteReviewOptions, StorageBackend } from "../storage";
+import { ArtifactCommentRail } from "./ArtifactCommentRail";
+import { ArtifactFrame, type CommentDraft } from "./ArtifactFrame";
+import {
+  type AnchorPosition,
+  type FrameRect,
+  parseFrameMessage,
+  postToFrame,
+} from "./artifact-protocol";
+import {
+  createHtmlArtifactClient,
+  type HtmlArtifact,
+  type HtmlReview,
+} from "./html-artifact-api";
+
+const DRAFT_TRACKING_ID = "__draft";
+
+interface HtmlArtifactWorkspaceProps {
+  backend: StorageBackend;
+  projectPath: string;
+  relativePath: string;
+  filenameLabel: string;
+}
+
+function isTypingTarget(target: EventTarget | null) {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      !!target.closest("input, textarea, select, [contenteditable='true']"))
+  );
+}
+
+export function HtmlArtifactWorkspace({
+  backend,
+  projectPath,
+  relativePath,
+  filenameLabel,
+}: HtmlArtifactWorkspaceProps) {
+  const client = useMemo(
+    () => createHtmlArtifactClient(projectPath, relativePath),
+    [projectPath, relativePath],
+  );
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [artifact, setArtifact] = useState<HtmlArtifact | null>(null);
+  const [review, setReview] = useState<HtmlReview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [frameKey, setFrameKey] = useState(0);
+  const [frameReady, setFrameReady] = useState(false);
+  const [commenting, setCommenting] = useState(false);
+  const [hoverRect, setHoverRect] = useState<FrameRect | null>(null);
+  const [positions, setPositions] = useState<Map<string, AnchorPosition>>(
+    () => new Map(),
+  );
+  const [draft, setDraft] = useState<CommentDraft | null>(null);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
+  const [changedSinceOpen, setChangedSinceOpen] = useState(false);
+
+  const threads = review?.threads ?? [];
+  const openThreads = useMemo(
+    () => threads.filter((thread) => thread.status === "open"),
+    [threads],
+  );
+
+  const runAction = useCallback(
+    async (action: () => Promise<{ review: HtmlReview }>) => {
+      try {
+        const result = await action();
+        setReview(result.review);
+        setChangedSinceOpen(true);
+        setError(null);
+      } catch (actionError) {
+        setError(
+          actionError instanceof Error
+            ? actionError.message
+            : "Roughdraft could not save that change.",
+        );
+        throw actionError;
+      }
+    },
+    [],
+  );
+
+  // Initial load, then follow the files on disk: the agent may rewrite the
+  // artifact (reload the frame, re-anchor pins) or reply in the sidecar.
+  useEffect(() => {
+    let cancelled = false;
+    const load = async (reloadFrame: boolean) => {
+      try {
+        const next = await client.load();
+        if (cancelled) return;
+        setArtifact(next);
+        setReview(next.review);
+        setError(null);
+        if (reloadFrame) {
+          setFrameReady(false);
+          setFrameKey((key) => key + 1);
+        }
+      } catch (loadError) {
+        if (cancelled) return;
+        setError(
+          loadError instanceof Error
+            ? loadError.message
+            : "Could not open that HTML file.",
+        );
+      }
+    };
+    void load(false);
+    const stopWatching = client.watch((change) => {
+      if (change.kind === "artifact" && !change.exists) return;
+      void load(change.kind === "artifact");
+    });
+    return () => {
+      cancelled = true;
+      stopWatching();
+    };
+  }, [client]);
+
+  // Everything the bridge says arrives here. Only messages from our own frame
+  // are considered, and parseFrameMessage drops anything malformed.
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (
+        !frameRef.current ||
+        event.source !== frameRef.current.contentWindow
+      ) {
+        return;
+      }
+      const message = parseFrameMessage(event.data);
+      if (!message) return;
+
+      switch (message.type) {
+        case "ready":
+          setFrameReady(true);
+          return;
+        case "hover":
+          setHoverRect(message.rect);
+          return;
+        case "pick":
+          setDraft({ anchor: message.anchor });
+          setSelectedThreadId(null);
+          setPositions((current) =>
+            new Map(current).set(DRAFT_TRACKING_ID, {
+              id: DRAFT_TRACKING_ID,
+              status: "anchored",
+              rect: message.rect,
+            }),
+          );
+          return;
+        case "anchors":
+          setPositions(
+            new Map(message.positions.map((item) => [item.id, item])),
+          );
+          return;
+        case "escape":
+          if (draft) setDraft(null);
+          else setCommenting(false);
+          return;
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, [draft]);
+
+  useEffect(() => {
+    if (!frameReady) return;
+    postToFrame(frameRef.current, { type: "set-mode", commenting });
+    if (!commenting) setHoverRect(null);
+  }, [commenting, frameReady]);
+
+  useEffect(() => {
+    if (!frameReady) return;
+    const tracked = openThreads.flatMap((thread) =>
+      thread.anchor ? [{ id: thread.id, anchor: thread.anchor }] : [],
+    );
+    if (draft) tracked.push({ id: DRAFT_TRACKING_ID, anchor: draft.anchor });
+    postToFrame(frameRef.current, {
+      type: "track",
+      anchors: tracked.map(({ id, anchor }) => ({
+        id,
+        anchor: {
+          selector: anchor.selector,
+          tag: anchor.tag,
+          text: anchor.text,
+        },
+      })),
+    });
+  }, [draft, frameReady, openThreads]);
+
+  // C toggles comment mode, Escape leaves it: the Vercel preview comments
+  // muscle memory. Keys typed inside the artifact stay with the artifact.
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) {
+        return;
+      }
+      if (event.key === "c" || event.key === "C") {
+        event.preventDefault();
+        setCommenting((current) => !current);
+      } else if (event.key === "Escape") {
+        if (draft) setDraft(null);
+        else setCommenting(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [draft]);
+
+  const handleSelectThread = useCallback((threadId: string) => {
+    setSelectedThreadId(threadId);
+    setDraft(null);
+    postToFrame(frameRef.current, { type: "reveal", id: threadId });
+  }, []);
+
+  const handleCompleteReview = useCallback(
+    async (options?: CompleteReviewOptions) =>
+      backend.completeReview
+        ? backend.completeReview(relativePath, options)
+        : { delivered: false },
+    [backend, relativePath],
+  );
+
+  if (!artifact || !review) {
+    return (
+      <div
+        data-testid="html-artifact-workspace"
+        className="flex h-full items-center justify-center text-sm text-stone-500 dark:text-slate-400"
+      >
+        {error ? <span data-testid="html-artifact-error">{error}</span> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="html-artifact-workspace"
+      className="flex h-full min-h-0 flex-col gap-3 px-4 pt-3 pb-4 sm:px-6"
+    >
+      <header className="flex min-h-9 items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <div
+            data-testid="html-artifact-filename"
+            className="truncate text-[0.8rem] font-medium tracking-[0.01em] text-stone-400 dark:text-slate-400"
+            title={artifact.reviewPath}
+          >
+            {filenameLabel}
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          data-testid="html-artifact-comment-toggle"
+          aria-pressed={commenting}
+          aria-keyshortcuts="C"
+          className={cn(
+            "h-9 gap-1.5 rounded-[7px] px-3 text-sm font-semibold",
+            commenting
+              ? "bg-[#2B2420] text-white hover:bg-[#3a322b] hover:text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+              : "bg-[#E8E3DB] text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
+          )}
+          onClick={() => setCommenting((current) => !current)}
+        >
+          <MessageSquarePlus className="size-4" />
+          {commenting ? "Commenting" : "Comment"}
+          <kbd className="ml-0.5 rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70">
+            C
+          </kbd>
+        </Button>
+        <ReviewHandoffControl
+          documentPath={relativePath}
+          backend={backend}
+          resetKey={relativePath}
+          saveState="saved"
+          documentDiskChangeState="clean"
+          documentChangedSinceOpen={changedSinceOpen}
+          onCompleteReview={handleCompleteReview}
+        />
+      </header>
+      {error ? (
+        <div
+          data-testid="html-artifact-error"
+          role="status"
+          className="flex items-center gap-2 rounded-[8px] border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+        >
+          <AlertTriangle className="size-4 shrink-0" />
+          {error}
+        </div>
+      ) : null}
+      <div className="flex min-h-0 flex-1 gap-4">
+        <div className="min-w-0 flex-1">
+          <ArtifactFrame
+            frameUrl={artifact.frameUrl}
+            frameKey={frameKey}
+            title={artifact.title}
+            frameRef={frameRef}
+            commenting={commenting}
+            hoverRect={hoverRect}
+            positions={positions}
+            openThreads={openThreads}
+            selectedThreadId={selectedThreadId}
+            highlightedThreadId={hoveredThreadId ?? selectedThreadId}
+            draft={draft}
+            draftPosition={positions.get(DRAFT_TRACKING_ID)}
+            onSelectThread={handleSelectThread}
+            onHoverThread={setHoveredThreadId}
+            onSubmitDraft={async (body) => {
+              if (!draft) return;
+              const anchor = draft.anchor;
+              await runAction(async () => {
+                const result = await client.addThread(body, anchor);
+                setDraft(null);
+                setSelectedThreadId(result.thread.id);
+                return result;
+              });
+            }}
+            onCancelDraft={() => setDraft(null)}
+          />
+        </div>
+        <div className="flex w-[19rem] shrink-0 flex-col">
+          <ArtifactCommentRail
+            threads={threads}
+            positions={positions}
+            frameReady={frameReady}
+            selectedThreadId={selectedThreadId}
+            onSelectThread={handleSelectThread}
+            onHoverThread={setHoveredThreadId}
+            onReply={(threadId, body) =>
+              runAction(() => client.reply(threadId, body))
+            }
+            onSetResolved={(threadId, resolved) =>
+              runAction(() => client.setResolved(threadId, resolved))
+            }
+            onDelete={(threadId) =>
+              runAction(() => client.deleteThread(threadId))
+            }
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

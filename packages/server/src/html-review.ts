@@ -215,9 +215,12 @@ function parseThread(value: unknown, where: string): HtmlReviewThread {
       },
     ),
   };
-  if (typeof value.resolvedAt === "string") thread.resolvedAt = value.resolvedAt;
-  if (typeof value.resolvedBy === "string") thread.resolvedBy = value.resolvedBy;
-  if (typeof value.resolution === "string") thread.resolution = value.resolution;
+  if (typeof value.resolvedAt === "string")
+    thread.resolvedAt = value.resolvedAt;
+  if (typeof value.resolvedBy === "string")
+    thread.resolvedBy = value.resolvedBy;
+  if (typeof value.resolution === "string")
+    thread.resolution = value.resolution;
   return thread;
 }
 
@@ -248,8 +251,14 @@ export function normalizeAnchor(
   return {
     selector,
     tag,
-    text: truncate(typeof value.text === "string" ? value.text : "", MAX_TEXT_LENGTH),
-    html: truncate(typeof value.html === "string" ? value.html : "", MAX_HTML_LENGTH),
+    text: truncate(
+      typeof value.text === "string" ? value.text : "",
+      MAX_TEXT_LENGTH,
+    ),
+    html: truncate(
+      typeof value.html === "string" ? value.html : "",
+      MAX_HTML_LENGTH,
+    ),
     rect: {
       x: finiteNumber(rect.x),
       y: finiteNumber(rect.y),

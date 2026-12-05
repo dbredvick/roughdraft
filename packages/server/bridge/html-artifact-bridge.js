@@ -223,7 +223,8 @@
   let reportScheduled = false;
 
   const cursorStyle = document.createElement("style");
-  cursorStyle.textContent = "*, *::before, *::after { cursor: crosshair !important; }";
+  cursorStyle.textContent =
+    "*, *::before, *::after { cursor: crosshair !important; }";
 
   function post(message) {
     window.parent.postMessage({ source: SOURCE, ...message }, "*");
