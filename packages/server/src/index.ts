@@ -13,6 +13,7 @@ import {
   registerHtmlArtifactRoutes,
   rejectOpaqueOriginRequests,
 } from "./html-artifact.js";
+import { servableProjectFile } from "./project-files.js";
 import {
   addHtmlReviewThread,
   HtmlReviewFileError,
@@ -1274,14 +1275,16 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
     const relativePath =
       typeof req.query.path === "string" ? req.query.path : "";
-    const absolutePath = ensureProjectPath(projectDir, relativePath);
-
-    if (!absolutePath || !fs.existsSync(absolutePath)) {
+    const absolutePath = servableProjectFile(
+      projectDir,
+      relativePath.replace(/^\.?\//, ""),
+    );
+    if (!absolutePath) {
       res.status(404).json({ error: "File not found" });
       return;
     }
 
-    res.sendFile(absolutePath);
+    res.sendFile(absolutePath, { dotfiles: "allow" });
   });
 
   app.post("/api/assets", (req, res) => {
