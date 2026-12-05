@@ -362,9 +362,13 @@
       type: "anchors",
       positions: tracked.map(({ id }) => {
         const element = resolved.get(id);
-        return element
-          ? { id, status: "anchored", rect: viewportRect(element) }
-          : { id, status: "detached" };
+        if (!element) return { id, status: "detached" };
+        // Width presets, tabs and native disclosures can hide a target.
+        const rect = viewportRect(element);
+        if (rect.width === 0 && rect.height === 0) {
+          return { id, status: "hidden" };
+        }
+        return { id, status: "anchored", rect };
       }),
     });
     if (commenting && hovered) reportHover();

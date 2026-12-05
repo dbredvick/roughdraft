@@ -426,8 +426,7 @@ export function ReviewHandoffControl({
                 ) : (
                   <div className="mt-1">
                     <p className="text-sm leading-[1.32rem] text-stone-500 dark:text-slate-400">
-                      Your agent is now working in the background on this, in
-                      all likelihood. If our signal didn't make it, just{" "}
+                      Roughdraft sent your review. You can also{" "}
                       <button
                         type="button"
                         data-testid="review-handoff-copy-message"
@@ -438,9 +437,9 @@ export function ReviewHandoffControl({
                           )
                         }
                       >
-                        click here
-                      </button>{" "}
-                      to copy a line you can send it to keep going.
+                        copy a message for your agent
+                      </button>
+                      .
                     </p>
                     <Button
                       type="button"

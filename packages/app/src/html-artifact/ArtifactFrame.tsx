@@ -1,3 +1,4 @@
+import { EyeOff } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
@@ -53,9 +54,14 @@ function composerPlacement(
   return { left, top, width };
 }
 
+/** Where the composer waits when its element isn't laid out at this width. */
+function topCenterPlacement(frame: { width: number }) {
+  const width = Math.min(COMPOSER_MAX_WIDTH, Math.max(0, frame.width - 16));
+  return { left: (frame.width - width) / 2, top: 16, width };
+}
+
 export interface CommentDraft {
   anchor: ElementAnchor;
-  initialRect: FrameRect;
 }
 
 interface ArtifactFrameProps {
@@ -70,6 +76,8 @@ interface ArtifactFrameProps {
   selectedThreadId: string | null;
   highlightedThreadId: string | null;
   draft: CommentDraft | null;
+  draftBody: string;
+  onDraftBodyChange: (body: string) => void;
   draftPosition: AnchorPosition | undefined;
   /** Bumped when the reviewer clicks elsewhere while a draft is open. */
   draftNudge: number;
@@ -85,12 +93,6 @@ interface ArtifactFrameProps {
 const highlightStyle =
   "pointer-events-none absolute rounded-[3px] border-2 border-[#ffd000] bg-[#ffd000]/10 shadow-[0_0_0_1px_rgba(43,36,32,0.85),inset_0_0_0_1px_rgba(43,36,32,0.85)]";
 
-function hasLayoutBox(rect: FrameRect): boolean {
-  // Hidden elements stay anchored but have no layout box while hidden.
-  // An SVG line can still be visible with one zero dimension.
-  return rect.width > 0 || rect.height > 0;
-}
-
 export function ArtifactFrame({
   frameUrl,
   frameKey,
@@ -103,6 +105,8 @@ export function ArtifactFrame({
   selectedThreadId,
   highlightedThreadId,
   draft,
+  draftBody,
+  onDraftBodyChange,
   draftPosition,
   draftNudge,
   onFrameLoad,
@@ -134,14 +138,10 @@ export function ArtifactFrame({
   const highlightedPosition = highlightedThreadId
     ? positions.get(highlightedThreadId)
     : undefined;
-  const draftPoint = draft
-    ? pinPoint(
-        draftPosition?.status === "anchored" && hasLayoutBox(draftPosition.rect)
-          ? draftPosition.rect
-          : draft.initialRect,
-        draft.anchor.point,
-      )
-    : null;
+  const draftPoint =
+    draft && draftPosition?.status === "anchored"
+      ? pinPoint(draftPosition.rect, draft.anchor.point)
+      : null;
 
   return (
     <div
@@ -181,8 +181,7 @@ export function ArtifactFrame({
             }}
           />
         ) : null}
-        {highlightedPosition?.status === "anchored" &&
-        hasLayoutBox(highlightedPosition.rect) ? (
+        {highlightedPosition?.status === "anchored" ? (
           <div
             data-testid="html-artifact-thread-highlight"
             className={highlightStyle}
@@ -197,7 +196,6 @@ export function ArtifactFrame({
         {openThreads.map((thread) => {
           const position = positions.get(thread.id);
           if (!thread.anchor || position?.status !== "anchored") return null;
-          if (!hasLayoutBox(position.rect)) return null;
           const point = pinPoint(position.rect, thread.anchor.point);
           if (!insideFrame(point.x, point.y)) return null;
           const isSelected = thread.id === selectedThreadId;
@@ -222,20 +220,30 @@ export function ArtifactFrame({
           );
         })}
         {draft && draftPoint ? (
-          <>
-            <div
-              aria-hidden="true"
-              className="absolute size-6 -translate-y-full rounded-full rounded-bl-[3px] border-2 border-white bg-[#2B2420] shadow-[0_6px_16px_rgba(0,0,0,0.28)]"
-              style={{ left: draftPoint.x, top: draftPoint.y }}
-            />
-            <CommentComposer
-              anchor={draft.anchor}
-              placement={composerPlacement(draftPoint, overlaySize)}
-              nudge={draftNudge}
-              onSubmit={onSubmitDraft}
-              onCancel={onCancelDraft}
-            />
-          </>
+          <div
+            aria-hidden="true"
+            className="absolute size-6 -translate-y-full rounded-full rounded-bl-[3px] border-2 border-white bg-[#2B2420] shadow-[0_6px_16px_rgba(0,0,0,0.28)]"
+            style={{ left: draftPoint.x, top: draftPoint.y }}
+          />
+        ) : null}
+        {draft ? (
+          <CommentComposer
+            anchor={draft.anchor}
+            // The element can drop out of the layout (a width change hid it);
+            // keep the composer up at the top so the comment can still be
+            // finished or cancelled.
+            placement={
+              draftPoint
+                ? composerPlacement(draftPoint, overlaySize)
+                : topCenterPlacement(overlaySize)
+            }
+            elementShown={!!draftPoint}
+            body={draftBody}
+            onBodyChange={onDraftBodyChange}
+            nudge={draftNudge}
+            onSubmit={onSubmitDraft}
+            onCancel={onCancelDraft}
+          />
         ) : null}
       </div>
     </div>
@@ -245,17 +253,22 @@ export function ArtifactFrame({
 function CommentComposer({
   anchor,
   placement,
+  elementShown,
+  body,
+  onBodyChange,
   nudge,
   onSubmit,
   onCancel,
 }: {
   anchor: ElementAnchor;
   placement: { left: number; top: number; width: number };
+  elementShown: boolean;
+  body: string;
+  onBodyChange: (body: string) => void;
   nudge: number;
   onSubmit: (body: string) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [nudged, setNudged] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -310,6 +323,15 @@ function CommentComposer({
       }}
     >
       <ElementChip anchor={anchor} className="mb-2" />
+      {elementShown ? null : (
+        <div
+          data-testid="html-artifact-composer-hidden"
+          className="mb-2 flex items-center gap-1.5 text-[11px] leading-4 text-stone-500 dark:text-slate-400"
+        >
+          <EyeOff className="size-3.5 shrink-0" />
+          The pin isn’t visible. You can still post your comment.
+        </div>
+      )}
       <Textarea
         data-testid="html-artifact-composer-input"
         ref={inputRef}
@@ -319,7 +341,7 @@ function CommentComposer({
         maxLength={4000}
         placeholder="Leave a comment"
         className="min-h-16 resize-none px-2.5 py-2 text-[13px] leading-5 md:text-[13px]"
-        onChange={(event) => setBody(event.currentTarget.value)}
+        onChange={(event) => onBodyChange(event.currentTarget.value)}
         onKeyDown={handleKeyDown}
       />
       <div className="mt-2 flex justify-end gap-1.5">

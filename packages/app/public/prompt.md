@@ -24,15 +24,15 @@ If you're running from the fork's checkout, use its `roughdraft-dev-<worktree>` 
 
 After the user clicks **I'm done** (or **Approve** if they made no changes), the command prints the open threads. Use the tag, visible text, and CSS selector to find the part of the page each thread refers to.
 
-The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
+The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. Use `anchor.viewport.width` to reproduce the frame width the user saw when they pinned the comment. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
 
 After making changes, use `roughdraft_reply_to_comment` and `roughdraft_mark_resolved` with the HTML file path, then open the artifact again. If you're editing the review file directly, run `roughdraft help html` for the reply fields and ID rules.
 
 If Roughdraft is not running, `roughdraft open` will start it automatically.
 
-After `roughdraft open` opens the document, leave the command running. Do not interrupt, kill, background, detach, or treat the waiting process as cleanup. The wait is intentional: Roughdraft will exit the command after the user clicks Done Reviewing, and that exit is your signal to resume.
+After `roughdraft open` opens the document, leave the command running. Do not interrupt, kill, background, detach, or treat the waiting process as cleanup. Resume when the command exits after the user finishes the review.
 
-For Markdown reviews, read the file from disk after **Done Reviewing** and respond to any CriticMarkup comments or suggested changes. If the user left questions or comments in the document, reply inline in the Markdown file using Roughdraft-flavored CriticMarkup, save it, and open the file in Roughdraft again so the user can continue reviewing.
+For Markdown reviews, read the file from disk after the command exits and respond to any CriticMarkup comments or suggested changes. If the user left questions or comments in the document, reply inline in the Markdown file using Roughdraft-flavored CriticMarkup, save it, and open the file in Roughdraft again so the user can continue reviewing.
 
 Use Roughdraft-flavored CriticMarkup when reading or writing inline review feedback in Markdown. The base markers are:
 

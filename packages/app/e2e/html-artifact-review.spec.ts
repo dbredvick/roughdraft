@@ -242,6 +242,9 @@ test.describe("HTML artifact review", () => {
     await expect(
       page.getByTestId(/^html-artifact-thread-c[12]-detached$/),
     ).toHaveCount(0);
+    await expect(
+      page.getByTestId(/^html-artifact-thread-c[12]-hidden$/),
+    ).toHaveCount(2);
 
     await summary.click();
     await expect(pins).toHaveCount(2);
@@ -364,7 +367,7 @@ test.describe("HTML artifact review", () => {
 
     await page.getByTestId("review-handoff-button").click();
     await expect(page.getByTestId("review-handoff-status")).toContainText(
-      "Your agent is now working",
+      "Roughdraft sent your review.",
     );
 
     const payload = await watch;
@@ -482,6 +485,124 @@ test.describe("HTML artifact review", () => {
     expect(
       readReview(projectDir, "pricing.html").threads[0].replies,
     ).toHaveLength(1);
+  });
+
+  test("comments on the phone layout and re-anchors pins at each frame width @smoke", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1720, height: 900 });
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "launch.html",
+      `<!doctype html><title>Launch</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { margin: 0; font: 16px system-ui; }
+  header { display: flex; justify-content: space-between; padding: 16px; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 16px; }
+  .menu { display: none; }
+  @media (max-width: 639px) {
+    main { grid-template-columns: 1fr; }
+    .menu { display: block; }
+    nav { display: none; }
+  }
+</style>
+<header><strong>Launch</strong><nav>Docs Pricing Blog</nav>
+<button class="menu" data-testid="launch-menu">Menu</button></header>
+<main><section><h1 data-testid="launch-heading">Ship it</h1></section>
+<section><p data-testid="launch-copy">Everything you need.</p></section></main>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const frameBox = page.getByTestId("html-artifact-frame");
+    await expect(frame.getByTestId("launch-heading")).toBeVisible();
+    await expect(frame.getByTestId("launch-menu")).toBeHidden();
+    expect((await frameBox.boundingBox())?.width).toBeCloseTo(1280, 0);
+
+    // Pin the second column at desktop width.
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await frame.getByTestId("launch-copy").click();
+    await page.getByTestId("html-artifact-composer-input").fill("Sell harder");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+
+    // Switch to the phone layout: the menu button exists only there.
+    await page.getByTestId("html-artifact-width-mobile").click();
+    await expect
+      .poll(async () => (await frameBox.boundingBox())?.width)
+      .toBeCloseTo(390, 0);
+    const menu = frame.getByTestId("launch-menu");
+    await expect(menu).toBeVisible();
+
+    // The desktop pin followed its element into the single-column layout.
+    const copyBox = await frame.getByTestId("launch-copy").boundingBox();
+    await expect
+      .poll(async () => {
+        const pin = await page
+          .getByTestId("html-artifact-pin-c1")
+          .boundingBox();
+        return pin && copyBox
+          ? Math.abs(pin.x - (copyBox.x + copyBox.width / 2)) < 2 &&
+              pin.y + pin.height > copyBox.y - 2 &&
+              pin.y + pin.height < copyBox.y + copyBox.height + 2
+          : false;
+      })
+      .toBe(true);
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-made-at"),
+    ).toHaveText(/Made at 12\d\dpx wide/);
+
+    await menu.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Menu crowds the logo on phones");
+
+    // Peeking at desktop mid-comment hides the element, not the draft.
+    await page.getByTestId("html-artifact-width-desktop").click();
+    await expect(menu).toBeHidden();
+    await expect(
+      page.getByTestId("html-artifact-composer-hidden"),
+    ).toBeVisible();
+    await expect(page.getByTestId("html-artifact-composer-input")).toHaveValue(
+      "Menu crowds the logo on phones",
+    );
+    await page.getByTestId("html-artifact-width-mobile").click();
+    await expect(
+      page.getByTestId("html-artifact-composer-hidden"),
+    ).toBeHidden();
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c2")).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c2-made-at"),
+    ).toBeHidden();
+
+    const saved = readReview(projectDir, "launch.html");
+    expect(saved.threads[1]).toMatchObject({
+      id: "c2",
+      anchor: { tag: "button", text: "Menu", viewport: { width: 390 } },
+    });
+
+    // Back on desktop the phone-only comment has no pin and says why.
+    await page.getByTestId("html-artifact-width-desktop").click();
+    await expect(menu).toBeHidden();
+    await expect(page.getByTestId("html-artifact-pin-c2")).toBeHidden();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c2-made-at"),
+    ).toHaveText("Made at 390px wide");
+    await expect(
+      page.getByTestId("html-artifact-thread-c2-hidden"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c2-detached"),
+    ).toBeHidden();
+
+    // One click on the note brings the phone layout and the pin back.
+    await page.getByTestId("html-artifact-thread-c2-made-at").click();
+    await expect(page.getByTestId("html-artifact-pin-c2")).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-width-mobile"),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   test("keeps review on the opened artifact when the page links or navigates elsewhere", async ({

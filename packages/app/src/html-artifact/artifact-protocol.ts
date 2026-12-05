@@ -36,6 +36,7 @@ export interface ElementAnchor {
 
 export type AnchorPosition =
   | { id: string; status: "anchored"; rect: FrameRect }
+  | { id: string; status: "hidden" }
   | { id: string; status: "detached" };
 
 export type FrameMessage =
@@ -128,8 +129,8 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
     if (item.status === "anchored") {
       const rect = parseRect(item.rect);
       if (rect) positions.push({ id: item.id, status: "anchored", rect });
-    } else if (item.status === "detached") {
-      positions.push({ id: item.id, status: "detached" });
+    } else if (item.status === "detached" || item.status === "hidden") {
+      positions.push({ id: item.id, status: item.status });
     }
   }
   return positions;
