@@ -52,6 +52,14 @@ I rechecked the legacy roofline photo at all three presets and after reload. Its
 
 A v1 sidecar lacks the neighboring evidence needed to follow an unkeyed control to a new position. The legacy North note detaches when the matching branch collapses to one card. A same-position replacement with the same saved evidence can still look unchanged to that older sidecar. New captures detect changes in the number of matching controls, including deletion from three identical cards to two. A byte-identical swap with the same membership count has no observable identity for a positional pin to follow.
 
+## Pins on interactive controls
+
+- **Disclosure toggle.** On `e34920e`, I pinned **Show details** at Mobile width. Pressing Enter after leaving comment mode opened the panel, changed the button to **Hide details**, and detached the pin. On the rebuild the pin stayed on the same button. I replied, resolved and reopened the thread while the panel stayed open, then switched to 61% Desktop and Tablet. The pin followed the button. **I'm done** showed **Sent** and the waiting `open --json` returned the note, reply, original **Show details** selector and 390 px capture width. See [the detached pin before the fix](html-artifact-review/live-toggle-before.png), [the attached pin after the fix](html-artifact-review/live-toggle-after.png) and [the completed handoff](html-artifact-review/live-toggle-sent.png).
+- **North removed, South enabled.** I pinned North's **Details** button on a scratch copy, then rewrote the file to remove North and enable South. On `e34920e`, the pin landed on South. On the rebuild South had no pin, and North's detached thread stayed in the rail. **I'm done** delivered the note and North's original card context to the CLI. The stdio MCP read returned the same anchor and note. See [the misplaced pin](html-artifact-review/enabled-lookalike-before.png) and [the detached thread](html-artifact-review/enabled-lookalike-after.png).
+- **Legacy compatibility.** I reopened the v1 North card and the 1.35 MB Austin Christmas Light Co editorial with their existing sidecars. The North button and the roofline photo kept their pins after reload. The photo also kept its pin through Desktop, Tablet and Mobile. At a 375 px browser viewport the comments sheet showed the same note, and the CLI handoff kept its original 466 px capture width. The HTML and sidecars matched their original checksums.
+
+A widget that replaces its pinned DOM node in the current frame leaves a detached thread. A frame reload uses the sidecar evidence again. Across reloads, a replacement that copies all recorded evidence can be indistinguishable from the original control. The broader resource and interaction matrix above comes from the earlier QA passes.
+
 ## Checks
 
 - `pnpm check` passed lint, selector checks, 432 unit and integration tests, and the build after merging fork main at `5fd03f5`.
@@ -60,6 +68,8 @@ A v1 sidecar lacks the neighboring evidence needed to follow an unkeyed control 
 - `pnpm test:coverage` passed on a standalone rerun. The run alongside two browser suites hit a five-second timeout in the homepage clipboard test.
 
 The final anchor replay added a table of saved evidence and rewrites to `test/html-artifact-bridge.test.ts`. Its 68 tests passed. `pnpm check` passed lint, selector checks, 482 tests, typechecking and build. The HTML Chromium suite passed all 12 cases, including a real sidecar reload and deletion of the middle of three identical cards. The smoke suite passed all 14 cases, including Markdown review handoff, and `pnpm test:coverage` passed. The broader artifact matrix above comes from the earlier hands-on passes.
+
+The interactive-control replay expanded the bridge matrix to 73 cases. It covers a surviving control that becomes enabled or changes its label to match the deleted target. The 13-case HTML Chromium suite exercises both the live label change and replacement of that node with identical markup. `pnpm check` passed 487 tests, lint, selector checks, typechecking and build. `pnpm test:smoke --workers=1` passed all 14 cases, and `pnpm test:coverage` passed.
 
 ## Try it locally
 

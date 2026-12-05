@@ -97,6 +97,7 @@ const anchorCases = [
     name: "current unique button label",
     version: "current",
     peer: details("Export"),
+    peerAfterDeletion: details(),
     reorder: "last",
   },
   {
@@ -109,6 +110,13 @@ const anchorCases = [
   {
     name: "current shared button evidence with distinct card labels",
     version: "current",
+    reorder: "last",
+  },
+  {
+    name: "current enabled button beside a disabled look-alike",
+    version: "current",
+    peer: '<button type="button" disabled>Details</button>',
+    peerAfterDeletion: details(),
     reorder: "last",
   },
   {
@@ -409,7 +417,10 @@ describe("artifact bridge", () => {
         unchanged: north + peers,
         reordered: peers + north,
         edited: card("North", editedMarkup) + peers,
-        deleted: peers,
+        deleted:
+          "peerAfterDeletion" in scenario
+            ? card("South", scenario.peerAfterDeletion)
+            : peers,
         regenerated:
           '<main><section><button type="button" class="regenerated">Details</button></section></main>',
       }[rewrite] ?? "",

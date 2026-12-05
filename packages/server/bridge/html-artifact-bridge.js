@@ -172,21 +172,45 @@
     return parent === scope || parent === document.body ? null : parent;
   }
 
+  function surroundingText(ancestor, element) {
+    const range = document.createRange();
+    range.selectNodeContents(ancestor);
+    range.setEndBefore(element);
+    const before = range.toString();
+    range.selectNodeContents(ancestor);
+    range.setStartAfter(element);
+    return normalizeText(before + range.toString()).slice(0, MAX_TEXT_LENGTH);
+  }
+
   function findAncestorContext(element, peers, scope) {
     let ancestor = ancestorWithin(element, scope);
-    let peerAncestors = peers.map((peer) => ancestorWithin(peer, scope));
+    let placements = peers.map((peer) => ({
+      peer,
+      ancestor: ancestorWithin(peer, scope),
+    }));
     for (let depth = 1; ancestor; depth += 1) {
-      if (peerAncestors.includes(ancestor)) break;
-      const context = {
-        depth,
-        tag: ancestor.tagName.toLowerCase(),
-        text: contextText(ancestor),
-      };
-      if (!peerAncestors.some((peer) => matchesContext(peer, context))) {
-        return context;
+      // Peers that share this node also share every ancestor above it.
+      placements = placements.filter(
+        (placement) => placement.ancestor !== ancestor,
+      );
+      if (placements.length === 0) break;
+      const tag = ancestor.tagName;
+      // A different button label alone cannot distinguish two cards. Find
+      // context outside the control, then store the existing context format.
+      const surrounding = surroundingText(ancestor, element);
+      const shared = placements.some(
+        ({ peer, ancestor: other }) =>
+          other?.tagName === tag &&
+          surroundingText(other, peer) === surrounding,
+      );
+      if (!shared) {
+        return { depth, tag: tag.toLowerCase(), text: contextText(ancestor) };
       }
       ancestor = ancestorWithin(ancestor, scope);
-      peerAncestors = peerAncestors.map((peer) => ancestorWithin(peer, scope));
+      placements = placements.map(({ peer, ancestor: other }) => ({
+        peer,
+        ancestor: ancestorWithin(other, scope),
+      }));
     }
     return null;
   }
@@ -238,8 +262,8 @@
     }
   }
 
-  function matchingElements(scope, tag, text, html, fingerprint) {
-    return Array.from(scope.getElementsByTagName(tag)).filter(
+  function matchingElements(elements, text, html, fingerprint) {
+    return elements.filter(
       (candidate) =>
         (!text || elementText(candidate) === text) &&
         (html ? hasMatchingMarkup(candidate, html, fingerprint) : !!text),
@@ -256,23 +280,32 @@
     const markupFingerprint =
       markup.length >= MAX_HTML_LENGTH ? fingerprintMarkup(markup) : null;
     const scope = !isStableSelector(selector) && anchorScope(selector);
-    const candidates = scope
-      ? matchingElements(scope, tag, text, html, markupFingerprint)
-      : [];
-    const context =
+    const elements = scope ? Array.from(scope.getElementsByTagName(tag)) : [];
+    const candidates = matchingElements(
+      elements,
+      text,
+      html,
+      markupFingerprint,
+    );
+    const parentText =
       candidates.length > 1 ? contextText(element.parentElement) : null;
-    const peers =
-      context === null
-        ? []
+    const matchingParents =
+      parentText === null
+        ? candidates
         : candidates.filter(
-            (candidate) =>
-              candidate !== element &&
-              contextText(candidate.parentElement) === context,
+            (candidate) => contextText(candidate.parentElement) === parentText,
           );
-    const ancestorContext = peers.length
+    // A different control can acquire the same markup in a rewrite. Compare
+    // placements even when only the clicked control matches today.
+    const peers = elements.filter((candidate) => candidate !== element);
+    const context = peers.length
       ? findAncestorContext(element, peers, scope)
-      : undefined;
-    const matchCount = ancestorContext ? 1 : peers.length + 1;
+      : null;
+    const matchCount = context
+      ? matchingParents.filter((candidate) =>
+          matchesAncestorContext(candidate, context, scope),
+        ).length
+      : matchingParents.length;
     const pointX =
       rect.width > 0 && typeof clientX === "number"
         ? (clientX - rect.left) / rect.width
@@ -286,10 +319,10 @@
       tag,
       text,
       html,
-      ...(context !== null ? { parentText: context } : {}),
-      ...(ancestorContext !== undefined ? { ancestorContext } : {}),
+      ...(parentText !== null ? { parentText } : {}),
+      ...(context || matchCount > 1 ? { ancestorContext: context } : {}),
       ...(markupFingerprint ? { markupFingerprint } : {}),
-      ...(scope ? { matchCount } : {}),
+      ...(matchCount > 0 ? { matchCount } : {}),
       rect: {
         x: rect.left + window.scrollX,
         y: rect.top + window.scrollY,
@@ -344,8 +377,7 @@
       anchor.ancestorContext === undefined;
 
     let candidates = matchingElements(
-      scope,
-      tag,
+      Array.from(scope.getElementsByTagName(tag)),
       text,
       html,
       anchor.markupFingerprint,
@@ -393,8 +425,7 @@
 
   let commenting = false;
   let hovered = null;
-  let tracked = [];
-  const resolved = new Map();
+  let tracked = new Map();
   let domChanged = true;
   let reportScheduled = false;
 
@@ -407,30 +438,46 @@
   }
 
   function resolveTracked() {
-    for (const { id, anchor } of tracked) {
-      const cached = resolved.get(id);
-      if (!domChanged && (cached === null || cached?.isConnected)) continue;
-      resolved.set(id, resolveAnchor(anchor));
+    for (const item of tracked.values()) {
+      // Once found, the node is authoritative for this document. A widget can
+      // change in place, and a replacement node can copy its saved markup.
+      if (
+        !item.active ||
+        item.element ||
+        (item.element === null && !domChanged)
+      ) {
+        continue;
+      }
+      item.element = resolveAnchor(item.anchor);
     }
     domChanged = false;
+  }
+
+  function connectedElement(element) {
+    return element?.isConnected && element.ownerDocument === document
+      ? element
+      : null;
   }
 
   function reportPositions() {
     if (!document.body) return;
     resolveTracked();
-    post({
-      type: "anchors",
-      positions: tracked.map(({ id }) => {
-        const element = resolved.get(id);
-        if (!element) return { id, status: "detached" };
-        // Width presets, tabs and native disclosures can hide a target.
-        const rect = viewportRect(element);
-        if (rect.width === 0 && rect.height === 0) {
-          return { id, status: "hidden" };
-        }
-        return { id, status: "anchored", rect };
-      }),
-    });
+    const positions = [];
+    for (const [id, item] of tracked) {
+      if (!item.active) continue;
+      const element = connectedElement(item.element);
+      if (!element) {
+        positions.push({ id, status: "detached" });
+        continue;
+      }
+      // Width presets, tabs and native disclosures can hide a target.
+      const rect = viewportRect(element);
+      const hidden = rect.width === 0 && rect.height === 0;
+      positions.push(
+        hidden ? { id, status: "hidden" } : { id, status: "anchored", rect },
+      );
+    }
+    post({ type: "anchors", positions });
     if (commenting && hovered) reportHover();
   }
 
@@ -571,7 +618,11 @@
   });
   // Transitions and animations move elements without a DOM mutation.
   setInterval(() => {
-    if (tracked.length > 0) scheduleReport();
+    for (const item of tracked.values()) {
+      if (!item.active) continue;
+      scheduleReport();
+      break;
+    }
   }, 500);
 
   window.addEventListener("message", (event) => {
@@ -585,10 +636,19 @@
     }
 
     if (message.type === "track" && Array.isArray(message.anchors)) {
-      tracked = message.anchors.filter(
-        (item) => item && typeof item.id === "string" && item.anchor,
-      );
-      resolved.clear();
+      const next = new Map();
+      for (const item of message.anchors) {
+        if (!item || typeof item.id !== "string" || !item.anchor) continue;
+        const key = JSON.stringify(item.anchor);
+        const previous = tracked.get(item.id);
+        next.set(item.id, {
+          anchor: item.anchor,
+          active: item.active !== false,
+          key,
+          element: previous?.key === key ? previous.element : undefined,
+        });
+      }
+      tracked = next;
       domChanged = true;
       scheduleReport();
       return;
@@ -596,7 +656,7 @@
 
     if (message.type === "reveal" && typeof message.id === "string") {
       resolveTracked();
-      const element = resolved.get(message.id);
+      const element = connectedElement(tracked.get(message.id)?.element);
       if (element) {
         element.scrollIntoView({ block: "center", behavior: "smooth" });
       }

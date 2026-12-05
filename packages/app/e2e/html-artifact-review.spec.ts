@@ -309,6 +309,76 @@ test.describe("HTML artifact review", () => {
     await expect(pins).toHaveCount(2);
   });
 
+  test("keeps a pin on a disclosure button whose label and expanded state change", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "toggle.html",
+      `<main>
+        <button type="button" aria-expanded="false">Show details</button>
+        <p id="panel" hidden>Details about this report.</p>
+        <button id="replace" type="button">Replace control</button>
+      </main>
+      <script>
+        const [button] = document.getElementsByTagName("button");
+        const panel = document.getElementById("panel");
+        button.addEventListener("click", () => {
+          panel.hidden = !panel.hidden;
+          button.textContent = panel.hidden ? "Show details" : "Hide details";
+          button.setAttribute("aria-expanded", String(!panel.hidden));
+        });
+        document.getElementById("replace").addEventListener("click", () => {
+          button.replaceWith(button.cloneNode(true));
+        });
+      </script>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const commentMode = page.getByTestId("html-artifact-comment-toggle");
+    const showDetails = frame.getByRole("button", { name: "Show details" });
+    await commentMode.click();
+    await expect(showDetails).toHaveCSS("cursor", "crosshair");
+    await showDetails.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Check this toggle");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    const thread = page.getByTestId("html-artifact-thread-c1");
+    await expect(pin).toBeVisible();
+    await commentMode.click();
+    await expect(showDetails).not.toHaveCSS("cursor", "crosshair");
+    await showDetails.press("Enter");
+    await expect(frame.getByText("Details about this report.")).toBeVisible();
+
+    await thread
+      .getByRole("textbox", { name: "Reply" })
+      .fill("The toggle works");
+    await thread.getByRole("button", { name: "Reply" }).click();
+    await expect(thread).toContainText("The toggle works");
+    await thread.getByRole("button", { name: "Resolve" }).click();
+    await expect(pin).toHaveCount(0);
+    await page.getByTestId("html-artifact-resolved-toggle").click();
+    await thread.getByRole("button", { name: "Reopen" }).click();
+    await expect(pin).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toHaveCount(0);
+
+    // Restore the captured label and attributes, then remove the original
+    // node. Its identically marked-up replacement should have no pin.
+    await frame.getByRole("button", { name: "Hide details" }).press("Enter");
+    await expect(showDetails).toBeVisible();
+    await frame.getByRole("button", { name: "Replace control" }).click();
+    await expect(showDetails).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
   test("pins a comment to an element, keeps it across reloads, and hands it to the agent @smoke", async ({
     page,
     request,

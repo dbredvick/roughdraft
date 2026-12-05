@@ -55,6 +55,7 @@ export type AppMessage =
       type: "track";
       anchors: Array<{
         id: string;
+        active: boolean;
         anchor: Pick<
           ElementAnchor,
           | "selector"
