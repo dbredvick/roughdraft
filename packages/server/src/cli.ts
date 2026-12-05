@@ -1068,12 +1068,14 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  edits the .html file, so you can rewrite the artifact freely.");
   log("");
   log("What you get after Done Reviewing:");
+  log("  Click I'm done (or Approve if you made no changes) to send feedback.");
   log("  The waiting `roughdraft open` command prints the open threads.");
   log('    c1  <button> "Export CSV"');
   log("        selector: #toolbar > button:nth-of-type(2)");
   log("        user: Make this the primary action");
-  log("  With --json, each event has `feedback`: a list of open comments with");
-  log("  `element` = { selector, tag, text, html, rect, viewport, point }.");
+  log("  With --json, find `review.completed` in `events`. Its `feedback`");
+  log("  lists open threads. Each `element` has these fields.");
+  log("  { selector, tag, text, html, rect, viewport, point }");
   log("  `element` is null for a comment on the whole page.");
   log("");
   log("Acting on a comment:");
