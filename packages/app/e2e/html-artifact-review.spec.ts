@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import {
+  addHtmlReviewReply,
+  setHtmlReviewThreadStatus,
+  updateHtmlReview,
+} from "../../server/src/html-review";
+import {
   createMarkdownProject,
   logE2eEvent,
   readProjectFile,
@@ -915,6 +920,128 @@ test.describe("HTML artifact review", () => {
       "Report",
     );
     expect(readReview(projectDir, "appendix.html")).toBeNull();
+  });
+
+  test("follows the agent's ids through a rewrite and shows what changed since the last round @smoke", async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width: 1720, height: 1000 });
+    const plan = (risk: string, options: string) =>
+      `<!doctype html><title>Plan</title><main id="plan"><h1>Plan</h1>
+       <section id="risks"><h2>Risks</h2><p>${risk}</p></section>
+       <section id="options"><h2>Options</h2><ul>${options}</ul></section></main>`;
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      plan(
+        "Streams can drop.",
+        '<li id="opt-a">Polling</li><li id="opt-b">Server-sent events</li>',
+      ),
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+
+    // Round 1: one comment inside a section, one on an option's own id.
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    for (const [target, body] of [
+      ["#risks p", "What happens when the stream drops?"],
+      ["#opt-b", "Prefer this one."],
+    ] as const) {
+      await frame.locator(target).click(); // selector-check-ignore
+      await page.getByTestId("html-artifact-composer-input").fill(body);
+      await page.getByTestId("html-artifact-composer-submit").click();
+      await expect(page.getByTestId("html-artifact-composer")).toHaveCount(0);
+    }
+    expect(
+      readReview(projectDir, artifact).threads.map(
+        (thread: { anchor: { id?: string } }) => thread.anchor.id,
+      ),
+    ).toEqual(["risks", "opt-b"]);
+
+    const watch = request.post("/api/review-events/watch", {
+      data: {
+        projectPath: projectDir,
+        path: artifact,
+        timeoutSeconds: 20,
+        batchWindowSeconds: 0,
+      },
+    });
+    await expect(page.getByTestId("review-handoff-button")).toHaveText(
+      "I'm done",
+    );
+    await page.getByTestId("review-handoff-button").click();
+    expect((await (await watch).json()).events[0].feedback).toHaveLength(2);
+    const ended = readReview(projectDir, artifact).lastReview;
+    expect(ended.round).toBe(1);
+    expect(ended.parts.map((part: { id: string }) => part.id)).toEqual([
+      "plan",
+      "risks",
+      "options",
+      "opt-a",
+      "opt-b",
+    ]);
+
+    // The agent rewrites every word it was asked about, keeps the ids it
+    // still means, drops one option and adds another, then answers.
+    updateHtmlReview(artifactPath, (review) =>
+      addHtmlReviewReply(review, {
+        parentId: "c1",
+        body: "Added a reconnect step.",
+        by: "Claude",
+      }),
+    );
+    updateHtmlReview(artifactPath, (review) =>
+      setHtmlReviewThreadStatus(review, {
+        targetId: "c2",
+        resolved: true,
+        by: "Claude",
+      }),
+    );
+    writeProjectFile(
+      projectDir,
+      artifact,
+      plan(
+        "Streams drop on flaky networks; the client reconnects with backoff.",
+        '<li id="opt-b">Server-sent events, chosen</li><li id="opt-c">WebSockets</li>',
+      ),
+    );
+
+    await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
+    const summary = page.getByTestId("html-artifact-round-summary");
+    await expect(summary).toContainText("1 resolved, 1 replied to");
+    const parts = page.getByTestId("html-artifact-round-parts");
+    await expect(
+      parts.getByTestId("html-artifact-round-part-risks"),
+    ).toHaveAttribute("data-change", "changed");
+    await expect(
+      parts.getByTestId("html-artifact-round-part-opt-b"),
+    ).toHaveAttribute("data-change", "changed");
+    await expect(
+      parts.getByTestId("html-artifact-round-part-opt-c"),
+    ).toHaveAttribute("data-change", "added");
+    await expect(
+      parts.getByTestId("html-artifact-round-part-opt-a"),
+    ).toHaveAttribute("data-change", "removed");
+    // The section's own text changed; adding an option did not change it.
+    await expect(
+      parts.getByTestId("html-artifact-round-part-options"),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-change-opt-c")).toBeVisible();
+
+    // The rewritten paragraph can't be recognized, so the pin widens to the
+    // section that still has the id; it doesn't detach or wander.
+    await expect(page.getByTestId("html-artifact-thread-c1-round")).toHaveText(
+      "Replied",
+    );
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-widened"),
+    ).toBeVisible();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-thread-c2-round")).toHaveText(
+      "Resolved",
+    );
   });
 
   test("runs artifact scripts without letting them reach Roughdraft or local files", async ({

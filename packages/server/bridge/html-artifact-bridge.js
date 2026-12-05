@@ -851,9 +851,14 @@
     }
   });
 
+  let announced = false;
   function announceReady() {
     post({ type: "ready", title: document.title, path: location.pathname });
+    announced = true;
     post({ type: "parts", request: null, parts: describeParts() });
+    // Module scripts and early fetches can fail before the page announces
+    // itself, when Roughdraft isn't listening to this document yet.
+    for (const url of failedResources) post({ type: "resource-failed", url });
     scheduleReport();
   }
 
@@ -864,8 +869,8 @@
   function reportFailedResource(url) {
     if (typeof url !== "string" || !url || failedResources.has(url)) return;
     if (failedResources.size >= 20) return;
-    failedResources.add(url);
-    post({ type: "resource-failed", url: url.slice(0, 500) });
+    failedResources.add(url.slice(0, 500));
+    if (announced) post({ type: "resource-failed", url: url.slice(0, 500) });
   }
 
   window.addEventListener(
