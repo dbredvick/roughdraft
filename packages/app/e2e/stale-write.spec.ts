@@ -228,7 +228,7 @@ test.describe("stale writes", () => {
     ).toBeVisible();
   });
 
-  test("keeps conflict banner and save status stack from overlapping", async ({
+  test("keeps conflict banner and save status from overlapping", async ({
     page,
   }) => {
     await page.route("**/api/markdown-file/events**", (route) => route.abort());
@@ -241,6 +241,7 @@ test.describe("stale writes", () => {
 
     for (const viewport of [
       { width: 1280, height: 720 },
+      { width: 768, height: 900 },
       { width: 390, height: 844 },
     ]) {
       fs.writeFileSync(filePath, "# Layout conflict\n\nOriginal body.\n");
@@ -252,28 +253,38 @@ test.describe("stale writes", () => {
       await appendInCodeEditor(page, `\nLocal body ${viewport.width}.\n`);
 
       const conflictNotice = fileConflictNotice(page);
-      const statusStack = page.getByTestId("document-status-stack");
+      const saveStatus = documentSaveStatus(page);
       await expect(conflictNotice).toBeVisible();
-      await expect(statusStack).toBeVisible();
+      await expect(saveStatus).toBeVisible();
+      await expect(saveStatus).toHaveAccessibleName("Save conflict");
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
       const conflictBox = await conflictNotice.boundingBox();
-      const stackBox = await statusStack.boundingBox();
-      expect(conflictBox).not.toBeNull();
-      expect(stackBox).not.toBeNull();
+      const statusBox = await saveStatus.boundingBox();
 
-      if (!conflictBox || !stackBox) {
-        throw new Error("Expected conflict and status stack bounds");
+      if (!conflictBox || !statusBox) {
+        throw new Error("Expected conflict banner and save status bounds");
       }
 
       const intersects =
-        conflictBox.x < stackBox.x + stackBox.width &&
-        conflictBox.x + conflictBox.width > stackBox.x &&
-        conflictBox.y < stackBox.y + stackBox.height &&
-        conflictBox.y + conflictBox.height > stackBox.y;
+        conflictBox.x < statusBox.x + statusBox.width &&
+        conflictBox.x + conflictBox.width > statusBox.x &&
+        conflictBox.y < statusBox.y + statusBox.height &&
+        conflictBox.y + conflictBox.height > statusBox.y;
 
-      expect(intersects).toBe(false);
+      logE2eEvent("stale-write.conflict-layout", {
+        viewport,
+        conflictBox,
+        statusBox,
+        intersects,
+      });
+      expect(
+        intersects,
+        `Save status overlaps the banner at ${viewport.width}px`,
+      ).toBe(false);
       await page.getByTestId("file-conflict-action-reload").click();
       await expect(conflictNotice).toBeHidden();
+      await expect(saveStatus).toHaveAccessibleName("Saved");
     }
   });
 });

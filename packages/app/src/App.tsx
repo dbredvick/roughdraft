@@ -350,26 +350,35 @@ export function Homepage({
         document.documentElement.scrollHeight > window.innerHeight + 1;
       if (!pageCanScroll) return;
 
-      const stickyVisualRect =
-        workflowStickyVisualRef.current?.getBoundingClientRect();
+      const stickyVisual = workflowStickyVisualRef.current;
+      const stickyVisualTop = stickyVisual?.getBoundingClientRect().top ?? 0;
       const terminalRect = workflowTerminalRef.current?.getBoundingClientRect();
-      const mobileReadableOffset = stickyVisualRect
-        ? Math.min(stickyVisualRect.height + 32, window.innerHeight * 0.35)
+      // Use the layout offset so the popup transition can't move the activation line.
+      const popupOffset = isMobileStoryboard
+        ? (stickyVisual?.querySelector<HTMLElement>(
+            "[data-homepage-workflow-popup]",
+          )?.offsetTop ?? 0)
         : 0;
-      const activationLine =
-        isMobileStoryboard && stickyVisualRect
-          ? Math.max(0, Math.ceil(stickyVisualRect.top - mobileReadableOffset))
-          : (terminalRect?.top ?? 0);
 
       let nextStage = 1;
       for (const [step, element] of Object.entries(workflowStepRefs.current)) {
         if (!element) continue;
 
         const stepNumber = Number(step);
-        if (
-          element.getBoundingClientRect().top <= activationLine &&
-          stepNumber > nextStage
-        ) {
+        if (stepNumber <= nextStage) continue;
+
+        const copyBottom = isMobileStoryboard
+          ? element
+              .querySelector("[data-homepage-workflow-scene-copy]")
+              ?.getBoundingClientRect().bottom
+          : undefined;
+        const previewTop =
+          stickyVisualTop + (stepNumber >= 3 ? popupOffset : 0);
+        const sceneIsReady =
+          copyBottom !== undefined
+            ? copyBottom <= previewTop - 16
+            : element.getBoundingClientRect().top <= (terminalRect?.top ?? 0);
+        if (sceneIsReady) {
           nextStage = stepNumber;
         }
       }
@@ -583,7 +592,11 @@ function HomepageWorkflowScene({
       data-testid="homepage-workflow-scene"
       ref={sceneRef}
     >
-      <div className="font-die-grotesk-a min-w-0 max-w-[28rem] font-bold max-[899px]:max-w-[min(100%,27rem)]">
+      <div
+        className="font-die-grotesk-a min-w-0 max-w-[28rem] font-bold max-[899px]:max-w-[min(100%,27rem)]"
+        data-homepage-workflow-scene-copy=""
+        data-testid="homepage-workflow-scene-copy"
+      >
         <div className="inline-flex h-12 min-w-12 items-center justify-center rounded-full border border-slate-950 bg-slate-950 px-2 text-[2.25rem] leading-none font-bold text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-950">
           {step}
         </div>
@@ -924,13 +937,13 @@ function RoughdraftPopupMock({ workflowStage }: { workflowStage: number }) {
   return (
     <div
       aria-hidden={visible ? undefined : true}
-      className="homepage-workflow-popup absolute right-[calc(-1*var(--homepage-workflow-popup-overhang))] bottom-4 left-[clamp(0.5rem,3vw,1.5rem)] z-[2] w-auto min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-[0_18px_44px_rgba(15,23,42,0.08)] transition-[opacity,transform] duration-200 [--homepage-workflow-popup-overhang:clamp(0rem,calc((100vw-72rem)*0.5),4rem)] data-[popup-visible=false]:translate-y-3 data-[popup-visible=false]:scale-[0.98] data-[popup-visible=false]:pointer-events-none data-[popup-visible=false]:opacity-0 data-[popup-visible=true]:translate-y-0 data-[popup-visible=true]:scale-100 data-[popup-visible=true]:opacity-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-50 dark:shadow-[0_18px_44px_rgba(0,0,0,0.28)] max-[899px]:right-2 max-[899px]:bottom-2 max-[899px]:left-2 max-[899px]:[--homepage-workflow-popup-overhang:0rem] max-[520px]:right-1.5 max-[520px]:bottom-1.5 max-[520px]:left-1.5"
+      className="homepage-workflow-popup absolute right-[calc(-1*var(--homepage-workflow-popup-overhang))] bottom-4 left-[clamp(0.5rem,3vw,1.5rem)] z-[2] w-auto min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-[0_18px_44px_rgba(15,23,42,0.08)] transition-[opacity,transform] duration-200 [--homepage-workflow-popup-overhang:clamp(0rem,calc((100vw-72rem)*0.5),4rem)] data-[popup-visible=false]:translate-y-3 data-[popup-visible=false]:scale-[0.98] data-[popup-visible=false]:pointer-events-none data-[popup-visible=false]:opacity-0 data-[popup-visible=true]:translate-y-0 data-[popup-visible=true]:scale-100 data-[popup-visible=true]:opacity-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-50 dark:shadow-[0_18px_44px_rgba(0,0,0,0.28)] max-[899px]:-top-12 max-[899px]:right-2 max-[899px]:bottom-2 max-[899px]:left-2 max-[899px]:flex max-[899px]:flex-col max-[899px]:[--homepage-workflow-popup-overhang:0rem] max-[520px]:right-1.5 max-[520px]:bottom-1.5 max-[520px]:left-1.5"
       data-homepage-workflow-popup=""
       data-popup-visible={visible ? "true" : "false"}
       data-testid="homepage-workflow-popup"
     >
       <div
-        className="homepage-workflow-panel-header flex h-8 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 text-xs font-bold text-stone-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400 max-[520px]:px-2.5"
+        className="homepage-workflow-panel-header flex h-8 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 text-xs font-bold text-stone-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400 max-[520px]:px-2.5"
         data-testid="homepage-workflow-popup-header"
       >
         <div
@@ -956,7 +969,7 @@ function RoughdraftPopupMock({ workflowStage }: { workflowStage: number }) {
         </div>
       </div>
       <div
-        className="relative min-h-[28rem] overflow-hidden bg-stone-50 p-4 [--homepage-workflow-document-offset-y:0rem] [--homepage-workflow-document-scale:1] dark:bg-slate-900 min-[780px]:min-h-[25.5rem] min-[780px]:[--homepage-workflow-document-scale:0.6] max-[899px]:min-h-[14.5rem] max-[899px]:p-2.5 max-[899px]:[--homepage-workflow-document-offset-y:clamp(1rem,5svh,2.75rem)] max-[899px]:[--homepage-workflow-document-scale:0.66] max-[520px]:p-3 max-[520px]:[--homepage-workflow-document-scale:0.6]"
+        className="relative min-h-[28rem] overflow-hidden bg-stone-50 p-4 [--homepage-workflow-document-offset-y:0rem] [--homepage-workflow-document-scale:1] dark:bg-slate-900 min-[900px]:min-h-[25.5rem] min-[780px]:[--homepage-workflow-document-scale:0.6] max-[899px]:min-h-0 max-[899px]:flex-1 max-[899px]:p-2.5 max-[899px]:[--homepage-workflow-document-offset-y:0.5rem] max-[899px]:[--homepage-workflow-document-scale:0.66] max-[520px]:p-3 max-[520px]:[--homepage-workflow-document-scale:0.6]"
         data-homepage-workflow-review-visible={
           showUserFeedback ? "true" : "false"
         }

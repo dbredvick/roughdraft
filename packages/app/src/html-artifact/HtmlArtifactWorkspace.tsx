@@ -132,11 +132,23 @@ export function HtmlArtifactWorkspace({
     FRAME_WIDTH_PRESETS[0].width,
   );
   const [availableWidth, setAvailableWidth] = useState<number | null>(null);
-  // What the artifact is really rendered at: the target, or less when the
-  // window can't fit it. Computed rather than measured so it doesn't pass
-  // through every intermediate width while the frame animates.
+  // The width the artifact is laid out at. With the width picker (wide
+  // windows) it is always the chosen width, scaled down when the stage is
+  // narrower, so Desktop shows the desktop layout on a laptop instead of
+  // falling into the artifact's tablet breakpoint. Narrow windows have no
+  // picker; there the frame just fits the screen at actual size. The stage,
+  // frame and overlay all switch to a new width in the same render, so there
+  // is no moment where the layout is clipped or the stage lags behind it.
   const frameWidth =
-    availableWidth === null ? null : Math.min(frameTarget, availableWidth);
+    availableWidth === null
+      ? null
+      : isWide
+        ? frameTarget
+        : Math.min(frameTarget, availableWidth);
+  const frameScale =
+    isWide && availableWidth !== null && frameTarget > availableWidth
+      ? availableWidth / frameTarget
+      : 1;
   const activePreset = FRAME_WIDTH_PRESETS.find(
     (preset) => preset.width === frameTarget,
   );
@@ -383,7 +395,8 @@ export function HtmlArtifactWorkspace({
       positions={positions}
       frameReady={frameReady}
       frameWidth={frameWidth}
-      availableWidth={availableWidth}
+      // Wide windows scale any width to fit; only a narrow one can run out.
+      availableWidth={isWide ? null : availableWidth}
       onShowAtWidth={changeFrameWidth}
       selectedThreadId={selectedThreadId}
       onSelectThread={handleSelectThread}
@@ -461,6 +474,15 @@ export function HtmlArtifactWorkspace({
                 {frameTarget}px
               </span>
             )}
+            {frameScale < 1 ? (
+              <span
+                data-testid="html-artifact-frame-scale"
+                title={`Shown at ${Math.round(frameScale * 100)}% so the full ${frameTarget}px layout fits`}
+                className="px-1.5 text-xs font-medium text-stone-500 tabular-nums dark:text-slate-400"
+              >
+                {Math.round(frameScale * 100)}%
+              </span>
+            ) : null}
           </ToggleGroup>
         ) : null}
         <Button
@@ -549,9 +571,10 @@ export function HtmlArtifactWorkspace({
           <div
             data-testid="html-artifact-frame-box"
             data-frame-width={frameTarget}
-            className="mx-auto h-full w-full transition-[max-width] duration-200 ease-out motion-reduce:transition-none"
+            className="mx-auto h-full w-full"
             style={{
-              maxWidth: frameTarget + STAGE_BORDER_PX,
+              maxWidth:
+                (frameWidth ?? frameTarget) * frameScale + STAGE_BORDER_PX,
             }}
           >
             <ArtifactFrame
@@ -559,6 +582,8 @@ export function HtmlArtifactWorkspace({
               frameKey={frameKey}
               title={artifact.title}
               frameRef={frameRef}
+              layoutWidth={frameWidth}
+              scale={frameScale}
               commenting={commenting}
               hoverRect={hoverRect}
               positions={positions}
