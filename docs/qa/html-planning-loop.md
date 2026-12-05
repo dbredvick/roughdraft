@@ -78,3 +78,7 @@ So: roughly one comment in four wanted a text selection, and those were the nits
 - The browser was headless Chromium driven through the real UI, not a person in desktop Chrome. Pointer precision, hover feel and the scaled Desktop layout on a laptop window were not exercised in this run. The earlier PR #7 QA covered scaled Desktop.
 - Phone: I checked the final plan and the comments sheet at 390 px ([plan](html-planning-loop/phone-plan.png)). I didn't comment from a phone.
 - Markdown review was not re-run by hand. Its unit, CLI and smoke tests pass unchanged.
+
+## QA retest on PR #9: a one-section plan
+
+QA found that `<main><section id="summary">…</section></main>` lost its id. The section is the only child of `<main>`, and the page-frame rule then treated it as the frame, so a comment on its paragraph saved no `id`, and it came loose when the paragraph was rewritten. The frame exception is now tag-based: any `<main>`, plus generic `<div>`s in `<body>`'s single-child chain. A section, article, list item or figure is always a part. On the worktree CLI with QA's fixture, the sidecar now saves `id: summary`, the handoff prints it, and after the rewrite the pin widens to the section with the "rewritten" note. See [the reopened view](html-planning-loop/one-section-plan-widened.png).

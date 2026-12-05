@@ -181,20 +181,23 @@
   }
 
   // An id on the page's own frame names the whole page, not a part of it:
-  // any <main>, and each element that is the only content child of <body>
-  // (and of that element, and so on down), like <div id="root"> or
-  // <article id="plan"> around everything. Holding a comment on such an id
-  // would let a deleted paragraph fall back onto the whole page. The rule is
-  // structural on purpose: adding an unrelated id elsewhere, or changing how
-  // much prose a section holds, never changes where a comment belongs.
+  // any <main>, and a generic <div> that is the only content child of <body>
+  // (or of such a <div> or <main>, and so on down), like <div id="root">.
+  // Holding a comment on the frame would let a deleted paragraph fall back
+  // onto the whole page. Only those two tags qualify: a <section>, <article>,
+  // list item or figure is a part the agent named, even when it is the only
+  // one on the page. The rule depends on nothing else, so adding an unrelated
+  // id or changing how much prose a section holds never moves a comment.
   function isPageWrapper(element) {
     if (element.tagName === "MAIN") return true;
+    if (element.tagName !== "DIV") return false;
     let current = document.body;
     while (current) {
       const children = contentChildren(current);
       if (children.length !== 1) return false;
       current = children[0];
       if (current === element) return true;
+      if (current.tagName !== "DIV" && current.tagName !== "MAIN") return false;
     }
     return false;
   }
