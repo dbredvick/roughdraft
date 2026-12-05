@@ -1021,6 +1021,86 @@ describe("cli", () => {
     });
   });
 
+  it("opens an HTML artifact and prints its pinned comments after Done Reviewing", async () => {
+    const test = createTestDependencies();
+    const artifactPath = path.join(projectDir, "report.html");
+    fs.writeFileSync(
+      artifactPath,
+      '<!doctype html><title>Report</title><button id="export">Export CSV</button>',
+    );
+
+    const openPromise = runCli(
+      ["open", artifactPath, "--timeout", "5", "--batch-window", "0"],
+      test.deps,
+    );
+
+    const query = new URLSearchParams({
+      projectPath: projectDir,
+      path: "report.html",
+    });
+    let baseUrl: string | null = null;
+    for (let attempt = 0; attempt < 100 && !baseUrl; attempt += 1) {
+      const stateFile = getServerStateFilePath(test.deps.env);
+      if (fs.existsSync(stateFile)) {
+        const { port } = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+          port: number;
+        };
+        const status = await fetch(
+          `http://localhost:${port}/api/review-events/status?${query}`,
+        ).then((response) => response.json());
+        if (status.watching) baseUrl = `http://localhost:${port}`;
+      }
+      if (!baseUrl) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(baseUrl).not.toBeNull();
+    expect(test.getLastOpenedUrl()).toBe(
+      expectedOpenUrl(baseUrl as string, artifactPath),
+    );
+
+    await fetch(`${baseUrl}/api/html-artifact/threads?${query}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        body: "Make this the primary action",
+        anchor: {
+          selector: "#export",
+          tag: "button",
+          text: "Export CSV",
+          html: '<button id="export">Export CSV</button>',
+          rect: { x: 8, y: 8, width: 90, height: 20 },
+          viewport: { width: 1280, height: 800 },
+          point: { x: 0.5, y: 0.5 },
+        },
+      }),
+    });
+    await fetch(`${baseUrl}/api/review-events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectPath: projectDir, path: "report.html" }),
+    });
+
+    expect(await openPromise).toBe(0);
+    expect(test.logs).toEqual(
+      expect.arrayContaining([
+        `Review completed for ${artifactPath}.`,
+        "Open comments (1):",
+        'c1  <button> "Export CSV"',
+        "    selector: #export",
+        "    user: Make this the primary action",
+        `Full review, including element details: ${artifactPath}.roughdraft.json`,
+      ]),
+    );
+  });
+
+  it("explains HTML artifact feedback in help html", async () => {
+    const test = createTestDependencies();
+
+    expect(await runCli(["help", "html"], test.deps)).toBe(0);
+    const help = test.logs.join("\n");
+    expect(help).toContain("report.html.roughdraft.json");
+    expect(help).toContain("selector, tag, text, html, rect, viewport, point");
+  });
+
   it("opens a document and waits for the next review event by default from open --json", async () => {
     const test = createTestDependencies();
     const documentPath = path.join(projectDir, "draft.md");
@@ -1212,7 +1292,7 @@ describe("cli", () => {
     expect(exitCode).toBe(1);
     expect(test.getSpawnCount()).toBe(0);
     expect(test.errors).toContain(
-      `Roughdraft can only open .md files: ${projectDir}`,
+      `Roughdraft can only open Markdown (.md) or HTML (.html, .htm) files: ${projectDir}`,
     );
     expect(test.getLastOpenedUrl()).toBeNull();
   });
@@ -1835,7 +1915,9 @@ describe("runCli open in remote mode", () => {
 
     expect(exitCode).toBe(1);
     expect(fetchCalls).toBe(0);
-    expect(errors.join("\n")).toContain("can only open .md files");
+    expect(errors.join("\n")).toContain(
+      "Roughdraft can only open Markdown (.md) or HTML (.html, .htm) files",
+    );
   });
 
   it("registers a session, opens the viewer URL, and writes save events to disk", {

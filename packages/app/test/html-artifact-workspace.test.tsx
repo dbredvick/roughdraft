@@ -1,0 +1,324 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HtmlArtifactWorkspace } from "../src/html-artifact/HtmlArtifactWorkspace";
+import type { StorageBackend } from "../src/storage";
+
+const ARTIFACT_READY = {
+  type: "ready",
+  title: "Pricing",
+  path: "/api/html-artifact/frame/x/pricing.html",
+};
+
+const anchor = {
+  selector: "#cta",
+  tag: "button",
+  text: "Choose Pro",
+  html: '<button id="cta">Choose Pro</button>',
+  rect: { x: 40, y: 60, width: 120, height: 36 },
+  viewport: { width: 1280, height: 800 },
+  point: { x: 0.5, y: 0.5 },
+};
+
+function review(threads: unknown[] = []) {
+  return {
+    format: "roughdraft-html-review",
+    version: 1,
+    artifact: "pricing.html",
+    threads,
+  };
+}
+
+const backend = {
+  info: { kind: "local-files", label: "", detail: "", projectPath: "/p" },
+  canManageProjects: true,
+} as unknown as StorageBackend;
+
+class FakeEventSource {
+  addEventListener() {}
+  close() {}
+}
+
+function byTestId(container: HTMLElement, id: string) {
+  return container.querySelector(`[data-testid="${id}"]`);
+}
+
+describe("HtmlArtifactWorkspace", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let currentReview: ReturnType<typeof review>;
+
+  beforeEach(() => {
+    (
+      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    // jsdom has no layout; give the frame overlay a desktop-sized box so pins
+    // inside the visible area render.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(700);
+    currentReview = review();
+    fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (
+        init?.method === "POST" &&
+        url.startsWith("/api/html-artifact/threads")
+      ) {
+        const body = JSON.parse(String(init.body));
+        const thread = {
+          id: "c1",
+          body: body.body,
+          by: "user",
+          at: "2026-12-05T12:00:00.000Z",
+          status: "open",
+          anchor: body.anchor,
+          replies: [],
+        };
+        currentReview = review([thread]);
+        return Response.json(
+          { thread, review: currentReview },
+          { status: 201 },
+        );
+      }
+      return Response.json({
+        path: "pricing.html",
+        title: "Pricing",
+        version: "v1",
+        frameUrl: "/api/html-artifact/frame/x/pricing.html",
+        reviewPath: "/p/pricing.html.roughdraft.json",
+        review: currentReview,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function render() {
+    await act(async () => {
+      root.render(
+        <HtmlArtifactWorkspace
+          backend={backend}
+          projectPath="/p"
+          relativePath="pricing.html"
+          filenameLabel="pricing.html"
+        />,
+      );
+    });
+    await act(async () => {});
+    const frame = byTestId(
+      container,
+      "html-artifact-frame",
+    ) as HTMLIFrameElement;
+    expect(frame).not.toBeNull();
+    return frame;
+  }
+
+  async function fromFrame(
+    frame: HTMLIFrameElement,
+    data: Record<string, unknown>,
+    source: MessageEventSource | null = frame.contentWindow,
+  ) {
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { source: "roughdraft-artifact", ...data },
+          source,
+        }),
+      );
+    });
+  }
+
+  it("renders the artifact in a sandbox without same-origin access", async () => {
+    const frame = await render();
+    const sandbox = frame.getAttribute("sandbox") ?? "";
+    expect(sandbox).toContain("allow-scripts");
+    expect(sandbox).not.toContain("allow-same-origin");
+    expect(frame.getAttribute("src")).toBe(
+      "/api/html-artifact/frame/x/pricing.html",
+    );
+  });
+
+  it("ignores bridge-shaped messages from anything but its own frame", async () => {
+    const frame = await render();
+    await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect }, window);
+    expect(byTestId(container, "html-artifact-composer")).toBeNull();
+  });
+
+  it("turns a pick into a saved, pinned comment", async () => {
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
+
+    const input = byTestId(
+      container,
+      "html-artifact-composer-input",
+    ) as HTMLTextAreaElement;
+    expect(input).not.toBeNull();
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      setValue?.call(input, "Make this the primary action");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (
+        byTestId(
+          container,
+          "html-artifact-composer-submit",
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    const post = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+      body: "Make this the primary action",
+      anchor,
+    });
+    expect(
+      byTestId(container, "html-artifact-thread-c1")?.textContent,
+    ).toContain("Make this the primary action");
+
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "c1", status: "anchored", rect: anchor.rect }],
+    });
+    expect(byTestId(container, "html-artifact-pin-c1")).not.toBeNull();
+  });
+
+  it("tells the reviewer when a comment's element is gone, and keeps the comment", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Too wordy",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    const frame = await render();
+    expect(byTestId(container, "html-artifact-thread-c1-detached")).toBeNull();
+
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "c1", status: "detached" }],
+    });
+
+    expect(
+      byTestId(container, "html-artifact-thread-c1-detached"),
+    ).not.toBeNull();
+    expect(
+      byTestId(container, "html-artifact-thread-c1")?.textContent,
+    ).toContain("Too wordy");
+    expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
+  });
+
+  it("keeps the draft's target when the reviewer clicks another element", async () => {
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
+    await fromFrame(frame, {
+      type: "pick",
+      anchor: { ...anchor, selector: "#delete", text: "Delete" },
+      rect: anchor.rect,
+    });
+
+    const composer = byTestId(container, "html-artifact-composer");
+    expect(composer?.textContent).toContain("Choose Pro");
+    expect(composer?.textContent).not.toContain("Delete");
+    expect(composer?.getAttribute("data-nudged")).toBe("true");
+  });
+
+  it("pauses review when the frame shows a page other than the artifact", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Too wordy",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "c1", status: "anchored", rect: anchor.rect }],
+    });
+    expect(byTestId(container, "html-artifact-pin-c1")).not.toBeNull();
+
+    // The artifact followed a link to a sibling page.
+    await fromFrame(frame, { type: "leaving" });
+    await fromFrame(frame, {
+      ...ARTIFACT_READY,
+      path: "/api/html-artifact/frame/x/other.html",
+    });
+    await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
+
+    expect(byTestId(container, "html-artifact-away")).not.toBeNull();
+    expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
+    expect(byTestId(container, "html-artifact-composer")).toBeNull();
+    expect(
+      (byTestId(container, "html-artifact-comment-toggle") as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    // Not called detached: the element is on the artifact, which isn't shown.
+    expect(byTestId(container, "html-artifact-thread-c1-detached")).toBeNull();
+  });
+
+  it("gives a narrow window's width to the artifact and puts comments in a sheet", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Too wordy",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render();
+
+    expect(byTestId(container, "html-artifact-rail")).toBeNull();
+    const open = byTestId(container, "html-artifact-rail-open");
+    expect(open?.textContent).toContain("1");
+    await act(async () => {
+      (open as HTMLButtonElement).click();
+    });
+    await act(async () => {});
+    expect(
+      document.querySelector('[data-testid="html-artifact-thread-c1"]'),
+    ).not.toBeNull();
+  });
+});

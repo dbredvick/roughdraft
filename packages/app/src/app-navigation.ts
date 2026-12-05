@@ -49,6 +49,11 @@ export function getDocumentEditorViewModeFromLocation(
   return fallbackMode;
 }
 
+/** HTML artifacts open in the artifact review view instead of the editor. */
+export function isHtmlDocumentPath(path: string | null | undefined): boolean {
+  return !!path && /\.html?$/i.test(path);
+}
+
 export function getRequestedPathState(): RequestedPathState {
   const rawPath = getRawPathFromLocation();
   if (!rawPath) {
@@ -56,7 +61,10 @@ export function getRequestedPathState(): RequestedPathState {
   }
 
   const normalizedPath = normalizePathSeparators(rawPath);
-  if (!normalizedPath.toLowerCase().endsWith(".md")) {
+  if (
+    !normalizedPath.toLowerCase().endsWith(".md") &&
+    !isHtmlDocumentPath(normalizedPath)
+  ) {
     return { rawPath, projectPath: rawPath, documentPath: null };
   }
 

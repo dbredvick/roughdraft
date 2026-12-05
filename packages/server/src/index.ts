@@ -10,6 +10,20 @@ import {
 } from "@roughdraft/rfm";
 import express, { type Express, type Request, type Response } from "express";
 import {
+  registerHtmlArtifactRoutes,
+  rejectOpaqueOriginRequests,
+} from "./html-artifact.js";
+import {
+  addHtmlReviewThread,
+  HtmlReviewFileError,
+  htmlReviewFeedback,
+  htmlReviewPathFor,
+  htmlReviewSummary,
+  isHtmlArtifactPath,
+  readHtmlReview,
+  updateHtmlReview,
+} from "./html-review.js";
+import {
   hasNonLoopbackHost,
   ROUGHDRAFT_DEFAULT_PORT,
   ROUGHDRAFT_PUBLIC_HOST,
@@ -451,6 +465,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   }, REMOTE_SESSION_SWEEP_INTERVAL_MS);
   remoteSessionSweeper.unref?.();
 
+  app.use("/api", rejectOpaqueOriginRequests);
   app.use(express.json({ limit: "50mb" }));
 
   function requestedProjectPath(req: Request): string | null {
@@ -488,9 +503,11 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     return resolvedProjectDir;
   }
 
-  function markdownPathFromRequest(
+  function projectFileFromRequest(
     req: Request,
     res: Response,
+    accepts: (absolutePath: string) => boolean,
+    notFoundMessage: string,
   ): { relativePath: string; absolutePath: string; projectDir: string } | null {
     const projectDir = projectDirFromRequest(req, res);
     if (!projectDir) return null;
@@ -503,18 +520,51 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
           : "";
     const absolutePath = ensureProjectPath(projectDir, relativePath);
 
-    if (!absolutePath?.toLowerCase().endsWith(".md")) {
-      res.status(404).json({ error: "Markdown file not found" });
+    if (!absolutePath || !accepts(absolutePath)) {
+      res.status(404).json({ error: notFoundMessage });
       return null;
     }
 
     if (!fs.existsSync(absolutePath)) {
-      res.status(404).json({ error: "Markdown file not found" });
+      res.status(404).json({ error: notFoundMessage });
       return null;
     }
 
     return { relativePath, absolutePath, projectDir };
   }
+
+  function markdownPathFromRequest(req: Request, res: Response) {
+    return projectFileFromRequest(
+      req,
+      res,
+      (absolutePath) => absolutePath.toLowerCase().endsWith(".md"),
+      "Markdown file not found",
+    );
+  }
+
+  /** A file Done Reviewing can be pressed on: Markdown or an HTML artifact. */
+  function reviewablePathFromRequest(req: Request, res: Response) {
+    const requestedPath = String(req.query.path ?? req.body?.path ?? "");
+    return projectFileFromRequest(
+      req,
+      res,
+      (absolutePath) =>
+        absolutePath.toLowerCase().endsWith(".md") ||
+        isHtmlArtifactPath(absolutePath),
+      isHtmlArtifactPath(requestedPath)
+        ? "HTML artifact not found"
+        : "Markdown file not found",
+    );
+  }
+
+  registerHtmlArtifactRoutes(app, (req, res) =>
+    projectFileFromRequest(
+      req,
+      res,
+      isHtmlArtifactPath,
+      "HTML artifact not found",
+    ),
+  );
 
   // --- API routes ---
 
@@ -637,7 +687,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   });
 
   app.post("/api/review-events", (req, res) => {
-    const target = markdownPathFromRequest(req, res);
+    const target = reviewablePathFromRequest(req, res);
     if (!target) return;
 
     const overallComment = normalizeOverallComment(req.body?.overallComment);
@@ -648,6 +698,42 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       res.status(400).json({
         error: `overallComment must be ${MAX_OVERALL_COMMENT_LENGTH} characters or fewer`,
       });
+      return;
+    }
+
+    if (isHtmlArtifactPath(target.absolutePath)) {
+      let review: ReturnType<typeof readHtmlReview>;
+      try {
+        review = overallComment
+          ? updateHtmlReview(target.absolutePath, (current) => {
+              const next = addHtmlReviewThread(current, {
+                body: overallComment,
+                anchor: null,
+                by: "user",
+              }).review;
+              return { review: next, result: next };
+            })
+          : readHtmlReview(target.absolutePath);
+      } catch (error) {
+        if (error instanceof HtmlReviewFileError) {
+          res.status(422).json({ error: error.message });
+          return;
+        }
+        throw error;
+      }
+
+      const result = reviewEvents.emit({
+        documentPath: target.absolutePath,
+        projectPath: target.projectDir,
+        relativePath: target.relativePath,
+        version: fileVersionFromFile(target.absolutePath),
+        summary: htmlReviewSummary(review),
+        overallComment,
+        format: "html-artifact",
+        reviewPath: htmlReviewPathFor(target.absolutePath),
+        feedback: htmlReviewFeedback(review),
+      });
+      res.status(201).json(result);
       return;
     }
 
@@ -676,7 +762,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   });
 
   app.post("/api/review-events/watch", async (req, res) => {
-    const target = markdownPathFromRequest(req, res);
+    const target = reviewablePathFromRequest(req, res);
     if (!target) return;
 
     const fromNow = req.body?.fromNow !== false;
@@ -703,7 +789,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   });
 
   app.get("/api/review-events/status", (req, res) => {
-    const target = markdownPathFromRequest(req, res);
+    const target = reviewablePathFromRequest(req, res);
     if (!target) return;
 
     const watcherCount = reviewEvents.waiterCountForDocument(

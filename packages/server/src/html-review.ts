@@ -1,0 +1,573 @@
+import fs from "node:fs";
+import path from "node:path";
+
+// Review state for an HTML artifact lives in a sidecar JSON file next to the
+// artifact (`report.html` -> `report.html.roughdraft.json`). The agent owns the
+// artifact and may rewrite it wholesale; Roughdraft owns the sidecar. See
+// docs/adr/0005-html-artifact-review.md for why.
+
+export const HTML_REVIEW_FORMAT = "roughdraft-html-review";
+export const HTML_REVIEW_VERSION = 1;
+const HTML_REVIEW_SUFFIX = ".roughdraft.json";
+
+const MAX_BODY_LENGTH = 4_000;
+const MAX_SELECTOR_LENGTH = 2_000;
+const MAX_TEXT_LENGTH = 500;
+const MAX_HTML_LENGTH = 1_000;
+const MAX_AUTHOR_LENGTH = 80;
+
+export interface HtmlRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * What Roughdraft knows about the element a comment is pinned to, captured in
+ * the browser when the comment was made. The selector is the primary way back
+ * to the element; tag, text and html let a reader (or the re-anchoring code)
+ * check that the selector still points at the same thing after a rewrite.
+ */
+export interface HtmlElementAnchor {
+  selector: string;
+  tag: string;
+  text: string;
+  html: string;
+  /** Element box in CSS pixels, relative to the top-left of the page. */
+  rect: HtmlRect;
+  /** Viewport size when the comment was made; layout depends on it. */
+  viewport: { width: number; height: number };
+  /** Where inside the element the pin sits, as fractions of its box. */
+  point: { x: number; y: number };
+}
+
+export interface HtmlReviewReply {
+  id: string;
+  body: string;
+  by: string;
+  at: string;
+}
+
+export interface HtmlReviewThread {
+  id: string;
+  body: string;
+  by: string;
+  at: string;
+  status: "open" | "resolved";
+  resolvedAt?: string;
+  resolvedBy?: string;
+  resolution?: string;
+  /** `null` for a page-level comment, such as the Done Reviewing note. */
+  anchor: HtmlElementAnchor | null;
+  replies: HtmlReviewReply[];
+}
+
+export interface HtmlReviewFile {
+  format: typeof HTML_REVIEW_FORMAT;
+  version: typeof HTML_REVIEW_VERSION;
+  artifact: string;
+  /**
+   * Highest thread (cN) and reply (rN) numbers ever issued. Kept apart from the
+   * live threads so a deleted id is retired for good: an agent acting on an
+   * id it was handed earlier can never hit an unrelated, newer thread.
+   */
+  lastIds: { thread: number; reply: number };
+  threads: HtmlReviewThread[];
+}
+
+export interface HtmlReviewSummary {
+  comments: number;
+  replies: number;
+  suggestions: number;
+  unresolved: number;
+}
+
+export interface HtmlFeedbackItem {
+  id: string;
+  kind: "comment";
+  status: "open" | "resolved";
+  body: string;
+  by: string;
+  at: string;
+  element: HtmlElementAnchor | null;
+  replies: HtmlReviewReply[];
+}
+
+export class HtmlReviewFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HtmlReviewFileError";
+  }
+}
+
+export function isHtmlArtifactPath(filePath: string): boolean {
+  return /\.html?$/i.test(filePath);
+}
+
+export function htmlReviewPathFor(artifactPath: string): string {
+  return `${artifactPath}${HTML_REVIEW_SUFFIX}`;
+}
+
+export function emptyHtmlReview(artifactPath: string): HtmlReviewFile {
+  return {
+    format: HTML_REVIEW_FORMAT,
+    version: HTML_REVIEW_VERSION,
+    artifact: path.basename(artifactPath),
+    lastIds: { thread: 0, reply: 0 },
+    threads: [],
+  };
+}
+
+export function readHtmlReview(artifactPath: string): HtmlReviewFile {
+  const reviewPath = htmlReviewPathFor(artifactPath);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(reviewPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return emptyHtmlReview(artifactPath);
+    }
+    throw error;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HtmlReviewFileError(
+      `${reviewPath} is not valid JSON. Fix or remove it; Roughdraft will not overwrite it.`,
+    );
+  }
+  return parseHtmlReview(parsed, artifactPath, reviewPath);
+}
+
+function writeHtmlReview(artifactPath: string, review: HtmlReviewFile): void {
+  const reviewPath = htmlReviewPathFor(artifactPath);
+  // Write-then-rename so a reader (or a crash) never sees a torn file.
+  const tempPath = `${reviewPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tempPath, `${JSON.stringify(review, null, 2)}\n`);
+  fs.renameSync(tempPath, reviewPath);
+}
+
+/**
+ * The only way the sidecar is changed. The Roughdraft server and an agent's
+ * MCP process can both write it, so the whole read-modify-rename runs under
+ * a lock file: each writer sees the other's last change and nothing is lost.
+ */
+export function updateHtmlReview<T>(
+  artifactPath: string,
+  update: (review: HtmlReviewFile) => { review: HtmlReviewFile; result: T },
+): T {
+  return withReviewLock(htmlReviewPathFor(artifactPath), () => {
+    const { review, result } = update(readHtmlReview(artifactPath));
+    writeHtmlReview(artifactPath, review);
+    return result;
+  });
+}
+
+const LOCK_WAIT_MS = 5_000;
+// A writer holds the lock for a few milliseconds. One older than this
+// belonged to a process that died mid-write.
+const LOCK_STALE_MS = 10_000;
+const lockSleeper = new Int32Array(new SharedArrayBuffer(4));
+
+function withReviewLock<T>(reviewPath: string, run: () => T): T {
+  const lockPath = `${reviewPath}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  while (true) {
+    try {
+      fs.closeSync(fs.openSync(lockPath, "wx"));
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (isStaleLock(lockPath)) {
+        fs.rmSync(lockPath, { force: true });
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new HtmlReviewFileError(
+          `Another process is still writing ${reviewPath}. Try again in a moment.`,
+        );
+      }
+      Atomics.wait(lockSleeper, 0, 0, 5);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+  }
+}
+
+function isStaleLock(lockPath: string): boolean {
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function parseHtmlReview(
+  value: unknown,
+  artifactPath: string,
+  reviewPath: string,
+): HtmlReviewFile {
+  if (!isRecord(value) || value.format !== HTML_REVIEW_FORMAT) {
+    throw new HtmlReviewFileError(
+      `${reviewPath} is not a Roughdraft HTML review file (expected "format": "${HTML_REVIEW_FORMAT}").`,
+    );
+  }
+  if (value.version !== HTML_REVIEW_VERSION) {
+    throw new HtmlReviewFileError(
+      `${reviewPath} uses review format version ${String(value.version)}; this Roughdraft reads version ${HTML_REVIEW_VERSION}.`,
+    );
+  }
+  const threads = Array.isArray(value.threads) ? value.threads : [];
+  const lastIds = isRecord(value.lastIds) ? value.lastIds : {};
+
+  return {
+    format: HTML_REVIEW_FORMAT,
+    version: HTML_REVIEW_VERSION,
+    artifact:
+      typeof value.artifact === "string"
+        ? value.artifact
+        : path.basename(artifactPath),
+    lastIds: {
+      thread: Math.max(0, Math.floor(finiteNumber(lastIds.thread))),
+      reply: Math.max(0, Math.floor(finiteNumber(lastIds.reply))),
+    },
+    threads: threads.map((thread, index) =>
+      parseThread(thread, `${reviewPath} threads[${index}]`),
+    ),
+  };
+}
+
+function parseThread(value: unknown, where: string): HtmlReviewThread {
+  if (!isRecord(value)) {
+    throw new HtmlReviewFileError(`${where} must be an object.`);
+  }
+  const id = requireText(value.id, `${where}.id`);
+  const thread: HtmlReviewThread = {
+    id,
+    body: requireText(value.body, `${where}.body`),
+    by: typeof value.by === "string" ? value.by : "unknown",
+    at: typeof value.at === "string" ? value.at : "",
+    status: value.status === "resolved" ? "resolved" : "open",
+    anchor:
+      value.anchor === null || value.anchor === undefined
+        ? null
+        : normalizeAnchor(value.anchor, `${where}.anchor`),
+    replies: (Array.isArray(value.replies) ? value.replies : []).map(
+      (reply, index) => {
+        const replyWhere = `${where}.replies[${index}]`;
+        if (!isRecord(reply)) {
+          throw new HtmlReviewFileError(`${replyWhere} must be an object.`);
+        }
+        return {
+          id: requireText(reply.id, `${replyWhere}.id`),
+          body: requireText(reply.body, `${replyWhere}.body`),
+          by: typeof reply.by === "string" ? reply.by : "unknown",
+          at: typeof reply.at === "string" ? reply.at : "",
+        };
+      },
+    ),
+  };
+  if (typeof value.resolvedAt === "string")
+    thread.resolvedAt = value.resolvedAt;
+  if (typeof value.resolvedBy === "string")
+    thread.resolvedBy = value.resolvedBy;
+  if (typeof value.resolution === "string")
+    thread.resolution = value.resolution;
+  return thread;
+}
+
+/**
+ * Validates an anchor that arrived from the browser or from disk. Anchor data
+ * is produced inside the artifact frame, where artifact scripts run, so it is
+ * untrusted: clamp sizes and require the shapes we rely on.
+ */
+function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
+  if (!isRecord(value)) {
+    throw new HtmlReviewFileError(`${where} must be an object.`);
+  }
+  const selector = requireText(value.selector, `${where}.selector`);
+  if (selector.length > MAX_SELECTOR_LENGTH) {
+    throw new HtmlReviewFileError(`${where}.selector is too long.`);
+  }
+  const tag = requireText(value.tag, `${where}.tag`).toLowerCase();
+  if (!/^[a-z][a-z0-9-]{0,63}$/.test(tag)) {
+    throw new HtmlReviewFileError(`${where}.tag is not an element name.`);
+  }
+  const rect = isRecord(value.rect) ? value.rect : {};
+  const viewport = isRecord(value.viewport) ? value.viewport : {};
+  const point = isRecord(value.point) ? value.point : {};
+
+  return {
+    selector,
+    tag,
+    text: truncate(
+      typeof value.text === "string" ? value.text : "",
+      MAX_TEXT_LENGTH,
+    ),
+    html: truncate(
+      typeof value.html === "string" ? value.html : "",
+      MAX_HTML_LENGTH,
+    ),
+    rect: {
+      x: finiteNumber(rect.x),
+      y: finiteNumber(rect.y),
+      width: Math.max(0, finiteNumber(rect.width)),
+      height: Math.max(0, finiteNumber(rect.height)),
+    },
+    viewport: {
+      width: Math.max(0, finiteNumber(viewport.width)),
+      height: Math.max(0, finiteNumber(viewport.height)),
+    },
+    point: {
+      x: clamp01(finiteNumber(point.x, 0.5)),
+      y: clamp01(finiteNumber(point.y, 0.5)),
+    },
+  };
+}
+
+function normalizeCommentBody(value: unknown): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new HtmlReviewFileError("Comment body is required.");
+  }
+  const body = value.trim();
+  if (body.length > MAX_BODY_LENGTH) {
+    throw new HtmlReviewFileError(
+      `Comment body must be ${MAX_BODY_LENGTH} characters or fewer.`,
+    );
+  }
+  return body;
+}
+
+function normalizeAuthor(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim()
+    ? truncate(value.trim(), MAX_AUTHOR_LENGTH)
+    : fallback;
+}
+
+/**
+ * Next number for a cN/rN id: above every id ever issued (`lastIssued`) and
+ * above any id an agent wrote into the file by hand.
+ */
+function nextIdNumber(
+  ids: string[],
+  prefix: "c" | "r",
+  lastIssued: number,
+): number {
+  const pattern = new RegExp(`^${prefix}(\\d+)$`);
+  const highest = ids.reduce((max, id) => {
+    const match = id.match(pattern);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, lastIssued);
+  return highest + 1;
+}
+
+export function addHtmlReviewThread(
+  review: HtmlReviewFile,
+  input: { body: unknown; anchor: unknown; by?: unknown; at?: string },
+): { review: HtmlReviewFile; result: HtmlReviewThread } {
+  const number = nextIdNumber(
+    review.threads.map((thread) => thread.id),
+    "c",
+    review.lastIds.thread,
+  );
+  const thread: HtmlReviewThread = {
+    id: `c${number}`,
+    body: normalizeCommentBody(input.body),
+    by: normalizeAuthor(input.by, "user"),
+    at: input.at ?? new Date().toISOString(),
+    status: "open",
+    anchor:
+      input.anchor === null || input.anchor === undefined
+        ? null
+        : normalizeAnchor(input.anchor),
+    replies: [],
+  };
+  return {
+    review: {
+      ...review,
+      lastIds: { ...review.lastIds, thread: number },
+      threads: [...review.threads, thread],
+    },
+    result: thread,
+  };
+}
+
+function findThreadIndex(review: HtmlReviewFile, targetId: string): number {
+  const index = review.threads.findIndex(
+    (thread) =>
+      thread.id === targetId ||
+      thread.replies.some((reply) => reply.id === targetId),
+  );
+  if (index === -1) {
+    throw new HtmlReviewFileError(`No comment with id "${targetId}".`);
+  }
+  return index;
+}
+
+function replaceThread(
+  review: HtmlReviewFile,
+  index: number,
+  thread: HtmlReviewThread,
+): HtmlReviewFile {
+  const threads = review.threads.slice();
+  threads[index] = thread;
+  return { ...review, threads };
+}
+
+export function addHtmlReviewReply(
+  review: HtmlReviewFile,
+  input: { parentId: string; body: unknown; by?: unknown; at?: string },
+): { review: HtmlReviewFile; result: HtmlReviewReply } {
+  const index = findThreadIndex(review, input.parentId);
+  const thread = review.threads[index] as HtmlReviewThread;
+  const number = nextIdNumber(
+    review.threads.flatMap((item) => item.replies.map((reply) => reply.id)),
+    "r",
+    review.lastIds.reply,
+  );
+  const reply: HtmlReviewReply = {
+    id: `r${number}`,
+    body: normalizeCommentBody(input.body),
+    by: normalizeAuthor(input.by, "user"),
+    at: input.at ?? new Date().toISOString(),
+  };
+  return {
+    review: replaceThread(
+      { ...review, lastIds: { ...review.lastIds, reply: number } },
+      index,
+      { ...thread, replies: [...thread.replies, reply] },
+    ),
+    result: reply,
+  };
+}
+
+export function setHtmlReviewThreadStatus(
+  review: HtmlReviewFile,
+  input: {
+    targetId: string;
+    resolved: boolean;
+    by?: unknown;
+    summary?: unknown;
+    at?: string;
+  },
+): { review: HtmlReviewFile; result: HtmlReviewThread } {
+  const index = findThreadIndex(review, input.targetId);
+  const current = review.threads[index] as HtmlReviewThread;
+  const {
+    resolvedAt: _resolvedAt,
+    resolvedBy: _resolvedBy,
+    resolution: _resolution,
+    ...rest
+  } = current;
+  const thread: HtmlReviewThread = input.resolved
+    ? {
+        ...rest,
+        status: "resolved",
+        resolvedAt: input.at ?? new Date().toISOString(),
+        resolvedBy: normalizeAuthor(input.by, "user"),
+        ...(typeof input.summary === "string" && input.summary.trim()
+          ? { resolution: truncate(input.summary.trim(), MAX_BODY_LENGTH) }
+          : {}),
+      }
+    : { ...rest, status: "open" };
+  return { review: replaceThread(review, index, thread), result: thread };
+}
+
+export function deleteHtmlReviewThread(
+  review: HtmlReviewFile,
+  threadId: string,
+): { review: HtmlReviewFile; result: { id: string } } {
+  if (!review.threads.some((thread) => thread.id === threadId)) {
+    throw new HtmlReviewFileError(`No comment thread with id "${threadId}".`);
+  }
+  return {
+    review: {
+      ...review,
+      threads: review.threads.filter((thread) => thread.id !== threadId),
+    },
+    result: { id: threadId },
+  };
+}
+
+export function htmlReviewSummary(review: HtmlReviewFile): HtmlReviewSummary {
+  return {
+    comments: review.threads.length,
+    replies: review.threads.reduce(
+      (total, thread) => total + thread.replies.length,
+      0,
+    ),
+    suggestions: 0,
+    unresolved: review.threads.filter((thread) => thread.status === "open")
+      .length,
+  };
+}
+
+/** The review as an agent should read it: threads in creation order. */
+export function htmlReviewFeedback(
+  review: HtmlReviewFile,
+  options: { includeResolved?: boolean } = {},
+): HtmlFeedbackItem[] {
+  return review.threads
+    .filter((thread) => options.includeResolved || thread.status === "open")
+    .map((thread) => ({
+      id: thread.id,
+      kind: "comment",
+      status: thread.status,
+      body: thread.body,
+      by: thread.by,
+      at: thread.at,
+      element: thread.anchor,
+      replies: thread.replies,
+    }));
+}
+
+/** Plain-text rendering of open feedback for terminal output. */
+export function formatHtmlFeedbackForTerminal(
+  items: HtmlFeedbackItem[],
+): string[] {
+  const lines: string[] = [];
+  for (const item of items) {
+    const element = item.element;
+    const label = element
+      ? `<${element.tag}>${element.text ? ` "${truncate(element.text, 80)}"` : ""}`
+      : "whole page";
+    lines.push(`${item.id}  ${label}`);
+    if (element) lines.push(`    selector: ${element.selector}`);
+    lines.push(`    ${item.by}: ${item.body}`);
+    for (const reply of item.replies) {
+      lines.push(`    ${reply.by}: ${reply.body}`);
+    }
+  }
+  return lines;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function requireText(value: unknown, where: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new HtmlReviewFileError(`${where} must be a non-empty string.`);
+  }
+  return value;
+}
+
+function finiteNumber(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.round(value * 100) / 100
+    : fallback;
+}
+
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+function truncate(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}

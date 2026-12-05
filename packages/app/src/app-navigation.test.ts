@@ -26,6 +26,20 @@ describe("app navigation", () => {
     });
   });
 
+  it("opens HTML artifacts as documents", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/?path=%2FUsers%2Fme%2F.context%2Freport.HTML",
+    );
+
+    expect(getRequestedPathState()).toEqual({
+      rawPath: "/Users/me/.context/report.HTML",
+      projectPath: "/Users/me/.context",
+      documentPath: "report.HTML",
+    });
+  });
+
   it("keeps absolute paths in the path query parameter", () => {
     window.history.replaceState(null, "", "/");
 

@@ -143,7 +143,16 @@ suggestions:
 | Comment editor | Reply editing | Use a reply action | `comment-rail-child-editor` | Useful for nested thread spacing. |
 | Code mode | Review rail present | Open review fixture with `?editor=code` | `page-card-code`, `markdown-code-editor` | Confirms code editor and rail can coexist. |
 | Code mode | Review rail absent | Open fenced fixture with `?editor=code` | `page-card-code`, `markdown-code-editor` | Confirms fenced CriticMarkup alone does not create review rail. |
-| Error/home fallback | Non-Markdown path | Open URL with `?path=/tmp/file.txt` | homepage error message | Copy: `Roughdraft now opens one .md file at a time.` |
+| HTML artifact | Rendered | Open a local `.html` file (e.g. `packages/app/e2e/fixtures/pricing-dashboard.html`) | `html-artifact-workspace`, `html-artifact-frame`, `html-artifact-rail-empty` | The artifact's own styling and scripts run; the rail shows the empty hint. |
+| HTML artifact | Comment mode hover | Press `C` or click `html-artifact-comment-toggle`, hover an element | `html-artifact-comment-toggle`, `html-artifact-hover-highlight` | Capture on a dark and a light artifact: the yellow + dark hairline highlight must read on both. |
+| HTML artifact | Composer | In comment mode, click an element | `html-artifact-composer`, `html-artifact-composer-input` | Shows the element chip (`<tag>` + text) above the textarea. |
+| HTML artifact | Pins and selected thread | Submit a comment, then click its rail card | `html-artifact-pin-c1`, `html-artifact-thread-c1`, `html-artifact-thread-highlight` | Pin is numbered and sits where the element was clicked; selected card shows reply/resolve/delete. |
+| HTML artifact | Lost anchor | Comment on an element, then rewrite the file without it | `html-artifact-thread-c1-detached` | Comment stays in the rail with the amber "isn't on the page anymore" note; no pin. |
+| HTML artifact | Resolved section | Resolve a thread | `html-artifact-resolved-toggle` | Collapsed `Resolved (n)` toggle under open threads. |
+| HTML artifact | Narrow window | Open an artifact at a 375 px viewport, comment, then tap the pin | `html-artifact-rail-open`, `html-artifact-composer`, `html-artifact-rail-sheet` | Artifact gets the full width; composer fits the frame; the rail opens as a bottom sheet. |
+| HTML artifact | Left the artifact | Run a script navigation inside the artifact (e.g. `location.href = 'other.html'`) | `html-artifact-away`, `html-artifact-away-return` | Commenting is paused and pins are cleared until the reviewer goes back. |
+| HTML artifact | Sidecar error | Put invalid JSON in `<file>.html.roughdraft.json`, then add a comment | `html-artifact-error` | Amber notice; Roughdraft does not overwrite the file. |
+| Error/home fallback | Unsupported path | Open URL with `?path=/tmp/file.txt` | homepage error message | Copy: `Roughdraft opens one .md or .html file at a time.` |
 | Error/home fallback | Missing/unloadable path | Open URL with invalid markdown path through local backend | homepage error message | Captures load-error homepage variant. |
 ## Playwright Capture Skeleton
 ```ts

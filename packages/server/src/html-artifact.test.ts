@@ -1,0 +1,251 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import request from "supertest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ARTIFACT_SANDBOX, injectBridge } from "./html-artifact";
+import { htmlReviewPathFor } from "./html-review";
+import { createApp } from "./index";
+
+const ARTIFACT = [
+  "<!doctype html>",
+  '<html lang="en">',
+  "<head><title>Q4 Dashboard</title><style>body{background:#111}</style></head>",
+  '<body><button id="export">Export CSV</button><img src="assets/chart.png"></body>',
+  "</html>",
+].join("\n");
+
+const anchor = {
+  selector: "#export",
+  tag: "button",
+  text: "Export CSV",
+  html: '<button id="export">Export CSV</button>',
+  rect: { x: 8, y: 8, width: 90, height: 20 },
+  viewport: { width: 1280, height: 800 },
+  point: { x: 0.5, y: 0.5 },
+};
+
+describe("injectBridge", () => {
+  it("runs first inside <head> without displacing the doctype", () => {
+    const html = injectBridge(ARTIFACT, "/*bridge*/");
+    expect(html.startsWith("<!doctype html>")).toBe(true);
+    expect(html).toContain(
+      "<head><script data-roughdraft-bridge>/*bridge*/</script><title>",
+    );
+  });
+
+  it("handles fragments with no head or html element", () => {
+    expect(injectBridge("<!DOCTYPE html><p>hi</p>", "B")).toBe(
+      "<!DOCTYPE html><script data-roughdraft-bridge>B</script><p>hi</p>",
+    );
+    expect(injectBridge("<p>hi</p>", "B")).toBe(
+      "<script data-roughdraft-bridge>B</script><p>hi</p>",
+    );
+  });
+});
+
+describe("HTML artifact routes", () => {
+  let projectDir: string;
+  let homeDir: string;
+  let artifactPath: string;
+
+  beforeEach(() => {
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "roughdraft-html-"));
+    homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "roughdraft-home-"));
+    artifactPath = path.join(projectDir, "dashboard.html");
+    fs.writeFileSync(artifactPath, ARTIFACT);
+    fs.mkdirSync(path.join(projectDir, "assets"));
+    fs.writeFileSync(path.join(projectDir, "assets", "chart.png"), "png");
+    fs.writeFileSync(path.join(projectDir, ".env"), "SECRET=1");
+    fs.writeFileSync(path.join(projectDir, "notes.md"), "# Notes\n");
+  });
+
+  afterEach(() => {
+    fs.rmSync(projectDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  function app() {
+    return createApp({ homeDir, staticDirPath: homeDir }).app;
+  }
+
+  async function loadArtifact() {
+    const response = await request(app())
+      .get("/api/html-artifact")
+      .query({ projectPath: projectDir, path: "dashboard.html" });
+    expect(response.status).toBe(200);
+    return response.body;
+  }
+
+  it("describes the artifact with its title, frame URL and empty review", async () => {
+    const payload = await loadArtifact();
+    expect(payload).toMatchObject({
+      path: "dashboard.html",
+      title: "Q4 Dashboard",
+      reviewPath: htmlReviewPathFor(artifactPath),
+      review: { format: "roughdraft-html-review", threads: [] },
+    });
+    expect(payload.frameUrl).toMatch(
+      /^\/api\/html-artifact\/frame\/[A-Za-z0-9_-]+\/dashboard\.html$/,
+    );
+  });
+
+  it("serves the artifact sandboxed, with the bridge, and its relative assets", async () => {
+    const { frameUrl } = await loadArtifact();
+    const page = await request(app()).get(frameUrl);
+    expect(page.status).toBe(200);
+    expect(page.headers["content-security-policy"]).toBe(
+      `sandbox ${ARTIFACT_SANDBOX}`,
+    );
+    expect(page.headers["content-security-policy"]).not.toContain(
+      "allow-same-origin",
+    );
+    expect(page.text).toContain("<script data-roughdraft-bridge>");
+    expect(page.text).toContain('<button id="export">Export CSV</button>');
+
+    const asset = await request(app()).get(
+      frameUrl.replace("dashboard.html", "assets/chart.png"),
+    );
+    expect(asset.status).toBe(200);
+    expect(asset.headers["content-security-policy"]).toBe(
+      `sandbox ${ARTIFACT_SANDBOX}`,
+    );
+  });
+
+  it("never serves dotfiles or anything outside the artifact's directory", async () => {
+    const { frameUrl } = await loadArtifact();
+    const base = frameUrl.replace("/dashboard.html", "");
+    for (const target of [`${base}/.env`, `${base}/../../etc/hosts`]) {
+      const response = await request(app()).get(target);
+      expect(response.status).toBe(404);
+    }
+    const outside = Buffer.from("/etc", "utf8").toString("base64url");
+    const escaped = await request(app()).get(
+      `/api/html-artifact/frame/${outside}/..%2Fprivate%2Fetc%2Fhosts`,
+    );
+    expect(escaped.status).toBe(404);
+  });
+
+  it("creates, replies to, resolves and deletes threads in the sidecar", async () => {
+    const query = { projectPath: projectDir, path: "dashboard.html" };
+    const created = await request(app())
+      .post("/api/html-artifact/threads")
+      .query(query)
+      .send({ body: "Make this primary", anchor });
+    expect(created.status).toBe(201);
+    expect(created.body.thread).toMatchObject({ id: "c1", by: "user", anchor });
+
+    const replied = await request(app())
+      .post("/api/html-artifact/threads/c1/replies")
+      .query(query)
+      .send({ body: "On it" });
+    expect(replied.status).toBe(201);
+
+    const resolved = await request(app())
+      .post("/api/html-artifact/threads/c1/status")
+      .query(query)
+      .send({ resolved: true });
+    expect(resolved.body.thread.status).toBe("resolved");
+
+    const onDisk = JSON.parse(
+      fs.readFileSync(htmlReviewPathFor(artifactPath), "utf8"),
+    );
+    expect(onDisk.threads[0]).toMatchObject({
+      id: "c1",
+      status: "resolved",
+      replies: [{ id: "r1", body: "On it" }],
+    });
+    // The artifact itself is never written.
+    expect(fs.readFileSync(artifactPath, "utf8")).toBe(ARTIFACT);
+
+    const deleted = await request(app())
+      .delete("/api/html-artifact/threads/c1")
+      .query(query);
+    expect(deleted.body.review.threads).toEqual([]);
+  });
+
+  it("reports a broken sidecar instead of overwriting it", async () => {
+    fs.writeFileSync(htmlReviewPathFor(artifactPath), "nope");
+    const response = await request(app())
+      .post("/api/html-artifact/threads")
+      .query({ projectPath: projectDir, path: "dashboard.html" })
+      .send({ body: "hi", anchor });
+    expect(response.status).toBe(422);
+    expect(fs.readFileSync(htmlReviewPathFor(artifactPath), "utf8")).toBe(
+      "nope",
+    );
+  });
+
+  it("refuses every API request from an opaque-origin (sandboxed) document", async () => {
+    const attempts = [
+      request(app())
+        .get("/api/markdown-file")
+        .query({ projectPath: projectDir, path: "notes.md" }),
+      request(app())
+        .put("/api/markdown-file")
+        .query({ projectPath: projectDir, path: "notes.md" })
+        .send({ content: "pwned" }),
+      request(app())
+        .post("/api/html-artifact/threads")
+        .query({ projectPath: projectDir, path: "dashboard.html" })
+        .send({ body: "forged", anchor }),
+      request(app())
+        .get("/api/files")
+        .query({ projectPath: projectDir, path: "notes.md" }),
+      request(app()).post("/api/review-events").send({
+        projectPath: projectDir,
+        path: "dashboard.html",
+      }),
+    ];
+
+    for (const attempt of attempts) {
+      const response = await attempt.set("Origin", "null");
+      expect(response.status).toBe(403);
+    }
+    expect(fs.readFileSync(path.join(projectDir, "notes.md"), "utf8")).toBe(
+      "# Notes\n",
+    );
+    expect(fs.existsSync(htmlReviewPathFor(artifactPath))).toBe(false);
+  });
+
+  it("hands open threads and the overall comment to a watching agent", async () => {
+    const server = app();
+    const query = { projectPath: projectDir, path: "dashboard.html" };
+    await request(server)
+      .post("/api/html-artifact/threads")
+      .query(query)
+      .send({ body: "Make this primary", anchor });
+
+    const watching = request(server)
+      .post("/api/review-events/watch")
+      .send({ ...query, timeoutSeconds: 5, batchWindowSeconds: 0 })
+      .then((response) => response);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const status = await request(server)
+      .get("/api/review-events/status")
+      .query(query);
+    expect(status.body.watching).toBe(true);
+
+    const done = await request(server)
+      .post("/api/review-events")
+      .send({ ...query, overallComment: "Ship it after this" });
+    expect(done.status).toBe(201);
+    expect(done.body.delivered).toBe(true);
+
+    const { body } = await watching;
+    expect(body.events).toHaveLength(1);
+    expect(body.events[0]).toMatchObject({
+      type: "review.completed",
+      format: "html-artifact",
+      documentPath: artifactPath,
+      reviewPath: htmlReviewPathFor(artifactPath),
+      overallComment: "Ship it after this",
+      summary: { comments: 2, replies: 0, suggestions: 0, unresolved: 2 },
+      feedback: [
+        { id: "c1", body: "Make this primary", element: anchor },
+        { id: "c2", body: "Ship it after this", element: null },
+      ],
+    });
+  });
+});
