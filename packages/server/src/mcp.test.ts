@@ -118,4 +118,85 @@ describe("mcp", () => {
 
     expect(fs.readFileSync(documentPath, "utf8")).toBe(original);
   });
+
+  it("reads, replies to and resolves comments pinned to an HTML artifact", async () => {
+    const artifactPath = path.join(projectDir, "report.html");
+    const artifact = '<!doctype html><button id="export">Export CSV</button>';
+    fs.writeFileSync(artifactPath, artifact);
+    fs.writeFileSync(
+      `${artifactPath}.roughdraft.json`,
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        artifact: "report.html",
+        threads: [
+          {
+            id: "c1",
+            body: "Make this the primary action",
+            by: "user",
+            at: "2026-12-05T12:00:00.000Z",
+            status: "open",
+            anchor: {
+              selector: "#export",
+              tag: "button",
+              text: "Export CSV",
+              html: '<button id="export">Export CSV</button>',
+              rect: { x: 8, y: 8, width: 90, height: 20 },
+              viewport: { width: 1280, height: 800 },
+              point: { x: 0.5, y: 0.5 },
+            },
+            replies: [],
+          },
+        ],
+      }),
+    );
+    const env = { ROUGHDRAFT_STATE_FILE: stateFile };
+
+    const pending = (await callTool(
+      "roughdraft_get_pending_feedback",
+      { documentPath: artifactPath },
+      env,
+      fetch,
+    )) as { items: Array<Record<string, unknown>> };
+    expect(pending.items).toEqual([
+      expect.objectContaining({
+        id: "c1",
+        body: "Make this the primary action",
+        element: expect.objectContaining({ selector: "#export", tag: "button" }),
+      }),
+    ]);
+
+    await callTool(
+      "roughdraft_reply_to_comment",
+      { documentPath: artifactPath, parentId: "c1", message: "Now primary." },
+      env,
+      fetch,
+    );
+    await callTool(
+      "roughdraft_mark_resolved",
+      { documentPath: artifactPath, targetId: "c1", summary: "Restyled" },
+      env,
+      fetch,
+    );
+
+    const index = (await callTool(
+      "roughdraft_get_review_index",
+      { documentPath: artifactPath },
+      env,
+      fetch,
+    )) as { items: Array<Record<string, unknown>>; summary: unknown };
+    expect(index.items[0]).toMatchObject({
+      id: "c1",
+      status: "resolved",
+      replies: [{ id: "r1", body: "Now primary.", by: "AI" }],
+    });
+    expect(index.summary).toEqual({
+      comments: 1,
+      replies: 1,
+      suggestions: 0,
+      unresolved: 0,
+    });
+    // Replies and resolutions go to the sidecar; the artifact is untouched.
+    expect(fs.readFileSync(artifactPath, "utf8")).toBe(artifact);
+  });
 });

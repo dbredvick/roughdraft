@@ -544,13 +544,16 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
   /** A file Done Reviewing can be pressed on: Markdown or an HTML artifact. */
   function reviewablePathFromRequest(req: Request, res: Response) {
+    const requestedPath = String(req.query.path ?? req.body?.path ?? "");
     return projectFileFromRequest(
       req,
       res,
       (absolutePath) =>
         absolutePath.toLowerCase().endsWith(".md") ||
         isHtmlArtifactPath(absolutePath),
-      "Markdown or HTML file not found",
+      isHtmlArtifactPath(requestedPath)
+        ? "HTML artifact not found"
+        : "Markdown file not found",
     );
   }
 
@@ -898,7 +901,6 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         fileSystemBrowsing: true,
         remoteDocuments: true,
         remoteDocumentTokenRequired: remoteDocumentToken !== null,
-        htmlArtifacts: true,
       },
     });
   });

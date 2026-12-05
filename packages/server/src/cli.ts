@@ -15,6 +15,11 @@ import {
   ROUGHDRAFT_LOOPBACK_HOSTS,
   ROUGHDRAFT_PUBLIC_HOST,
 } from "./network.js";
+import {
+  formatHtmlFeedbackForTerminal,
+  type HtmlFeedbackItem,
+  isHtmlArtifactPath,
+} from "./html-review.js";
 import { findAvailablePort } from "./ports.js";
 import { resolveUpdateStatus, type UpdateStatus } from "./update-status.js";
 
@@ -561,7 +566,7 @@ function isKnownCommand(value: string): value is KnownCommand {
 
 function isPathLikeInput(value: string): boolean {
   return (
-    value.toLowerCase().endsWith(".md") ||
+    isReviewableFilePath(value) ||
     value.startsWith(".") ||
     value.startsWith("/") ||
     value.startsWith("~") ||
@@ -839,14 +844,18 @@ async function printUpdateNoticeIfAvailable(deps: CliDependencies) {
 }
 
 function printHelp(log: (message: string) => void) {
-  log("Roughdraft is a local Markdown review app for AI-assisted workflows.");
+  log(
+    "Roughdraft is a local review app for Markdown files and HTML artifacts in AI-assisted workflows.",
+  )
   log("");
   log("Usage:");
   log("  roughdraft [flags] <command> [args]");
   log("  roughdraft <path>");
   log("");
   log("Commands:");
-  log("  open <path>        Open a Markdown file and wait for Done Reviewing");
+  log(
+    "  open <path>        Open a Markdown file or HTML artifact and wait for Done Reviewing",
+  );
   log("  start              Start or reuse the background server");
   log("  status             Show server status");
   log("  stop               Stop the managed background server");
@@ -855,6 +864,7 @@ function printHelp(log: (message: string) => void) {
   log("  doctor [path]      Diagnose setup or validate Markdown");
   log("  help agent         Print the agent setup prompt");
   log("  help criticmarkup  Show CriticMarkup examples");
+  log("  help html          How HTML artifact comments reach the agent");
   log("  agent-setup        Print the agent setup prompt");
   log("  criticmarkup       Show CriticMarkup examples");
   log("");
@@ -869,6 +879,7 @@ function printHelp(log: (message: string) => void) {
   log("  roughdraft open ./draft.md --print-url");
   log("  roughdraft open ./draft.md --json");
   log("  roughdraft open ./draft.md --no-watch");
+  log("  roughdraft open ./report.html");
   log("  roughdraft watch ./draft.md --json");
   log("  roughdraft status --json");
   log("");
@@ -887,7 +898,10 @@ function printCommandHelp(
     );
     log("");
     log(
-      "Opens one Markdown file and waits for Done Reviewing. Starts Roughdraft if needed.",
+      "Opens one Markdown file or HTML artifact and waits for Done Reviewing. Starts Roughdraft if needed.",
+    );
+    log(
+      "HTML artifacts render as they really look; comments pin to page elements. See `roughdraft help html`.",
     );
     log("");
     log("Flags:");
@@ -975,7 +989,7 @@ function printCommandHelp(
     log("  roughdraft watch <path> [--json] [--timeout <seconds>]");
     log("");
     log(
-      "Waits until Roughdraft receives Done Reviewing for one Markdown file.",
+      "Waits until Roughdraft receives Done Reviewing for one Markdown file or HTML artifact.",
     );
     log("");
     log("Flags:");
@@ -1040,6 +1054,42 @@ function printAgentHelp(log: (message: string) => void) {
   log(
     "This command only prints setup text. It does not edit agent instruction files.",
   );
+}
+
+function printHtmlArtifactHelp(log: (message: string) => void) {
+  log("HTML artifacts:");
+  log("  roughdraft open /absolute/path/to/report.html");
+  log("");
+  log(
+    "  The page renders as it really looks, with its own CSS and scripts, in an",
+  );
+  log(
+    "  isolated frame that cannot reach Roughdraft or your files. The reviewer",
+  );
+  log("  points at an element and leaves a comment pinned to it.");
+  log("");
+  log("Where the comments live:");
+  log("  report.html.roughdraft.json, next to the artifact. Roughdraft never");
+  log("  edits the .html file, so you can rewrite the artifact freely.");
+  log("");
+  log("What you get after Done Reviewing:");
+  log("  `roughdraft open` prints each open comment with the element it is on:");
+  log('    c1  <button> "Export CSV"');
+  log("        selector: #toolbar > button:nth-of-type(2)");
+  log("        user: Make this the primary action");
+  log("  With --json, each event has `feedback`: a list of open comments with");
+  log("  `element` = { selector, tag, text, html, rect, viewport, point }.");
+  log("  `element` is null for a comment on the whole page.");
+  log("");
+  log("Acting on a comment:");
+  log("  Find the element by selector, check it against tag/text/html, change");
+  log("  the artifact, then reply or resolve with the MCP tools");
+  log("  (roughdraft_reply_to_comment, roughdraft_mark_resolved) or by editing");
+  log("  the sidecar: add { id, body, by, at } to the thread's `replies`, or set");
+  log('  "status": "resolved". Reply ids look like r1, r2.');
+  log("");
+  log("  If you rewrite the page so an element disappears, its comment is kept");
+  log("  and shown to the reviewer as no longer attached to the page.");
 }
 
 function printCriticMarkupHelp(log: (message: string) => void) {
@@ -1422,19 +1472,27 @@ async function sendOpenRequestToExistingWindow(
   }
 }
 
+/** Markdown files and HTML artifacts are the two things Roughdraft opens. */
+function isReviewableFilePath(value: string): boolean {
+  return value.toLowerCase().endsWith(".md") || isHtmlArtifactPath(value);
+}
+
 function resolveTargetPath(inputPath: string): ResolvedTargetPath {
   const resolvedPath = path.resolve(inputPath);
-  const looksLikeMarkdownFile = resolvedPath.toLowerCase().endsWith(".md");
 
   try {
     const stat = fs.statSync(resolvedPath);
     if (stat.isDirectory()) {
-      throw new Error(`Roughdraft can only open .md files: ${resolvedPath}`);
+      throw new Error(
+        `Roughdraft can only open .md or .html files: ${resolvedPath}`,
+      );
     }
 
     if (stat.isFile()) {
-      if (!looksLikeMarkdownFile) {
-        throw new Error(`Roughdraft can only open .md files: ${resolvedPath}`);
+      if (!isReviewableFilePath(resolvedPath)) {
+        throw new Error(
+          `Roughdraft can only open .md or .html files: ${resolvedPath}`,
+        );
       }
 
       return {
@@ -2150,7 +2208,11 @@ async function runWatch(
   }
 
   const payload = (await response.json()) as {
-    events?: unknown[];
+    events?: Array<{
+      format?: string;
+      reviewPath?: string;
+      feedback?: HtmlFeedbackItem[];
+    }>;
     timedOut?: boolean;
     nextSequence?: number;
   };
@@ -2167,6 +2229,28 @@ async function runWatch(
 
   deps.log(`Review completed for ${target.openPath}.`);
   deps.log(`Received ${(payload.events ?? []).length} event(s).`);
+
+  // Markdown feedback lives in the file the agent reads next. HTML feedback
+  // lives in a sidecar, so print it here where the agent is already looking.
+  const htmlEvent = (payload.events ?? [])
+    .filter((event) => event.format === "html-artifact")
+    .at(-1);
+  if (htmlEvent) {
+    const feedback = htmlEvent.feedback ?? [];
+    deps.log("");
+    deps.log(
+      feedback.length > 0
+        ? `Open comments (${feedback.length}), each pinned to an element of the page:`
+        : "No open comments.",
+    );
+    for (const line of formatHtmlFeedbackForTerminal(feedback)) {
+      deps.log(line);
+    }
+    if (htmlEvent.reviewPath) {
+      deps.log("");
+      deps.log(`Full review, including element details: ${htmlEvent.reviewPath}`);
+    }
+  }
   return 0;
 }
 
@@ -2231,7 +2315,7 @@ export async function runCli(
     if (parsed.command === "help") {
       const [topic, ...extra] = parsed.rest;
       if (extra.length > 0) {
-        deps.error("Usage: roughdraft help [agent|criticmarkup|command]");
+        deps.error("Usage: roughdraft help [agent|criticmarkup|html|command]");
         return USAGE_ERROR;
       }
 
@@ -2247,6 +2331,11 @@ export async function runCli(
 
       if (topic === "criticmarkup") {
         printCriticMarkupHelp(deps.log);
+        return 0;
+      }
+
+      if (topic === "html") {
+        printHtmlArtifactHelp(deps.log);
         return 0;
       }
 
@@ -2713,6 +2802,12 @@ export async function runCli(
           ? deps.env.ROUGHDRAFT_HOST.trim()
           : "";
       if (remoteHost.length > 0) {
+        if (isHtmlArtifactPath(openPath)) {
+          deps.error(
+            "HTML artifacts open only with a local Roughdraft server; unset ROUGHDRAFT_HOST to review this file.",
+          );
+          return 1;
+        }
         return runRemoteOpen(deps, {
           host: remoteHost,
           openPath,
