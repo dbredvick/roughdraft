@@ -96,6 +96,91 @@ test.describe("HTML artifact review", () => {
     ).toBeVisible();
   });
 
+  test("keeps distinguishing button markup through a sidecar reload", async ({
+    page,
+  }) => {
+    const north =
+      '<section aria-label="North"><footer><button class="north">Details</button></footer></section>';
+    const south =
+      '<section aria-label="South"><footer><button class="south">Details</button></footer></section>';
+    const artifact = "regions.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      `<main id="regions">${north}${south}</main>`,
+    );
+    await openArtifact(page, artifactPath);
+
+    const frame = artifactFrame(page);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await frame
+      .getByRole("region", { name: "North" })
+      .getByRole("button", { name: "Details" })
+      .click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Add the North service details");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    await expect(pin).toBeVisible();
+    await page.reload();
+    await expect(pin).toBeVisible();
+
+    writeProjectFile(
+      projectDir,
+      artifact,
+      `<main id="regions">${south}</main>`,
+    );
+    await expect(frame.getByRole("region", { name: "North" })).toHaveCount(0);
+    await expect(frame.getByRole("button", { name: "Details" })).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
+  test("hides a pin while its native disclosure is closed", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "disclosure.html",
+      '<details><summary>More details</summary><p id="note">Stable note</p><p>Plain note</p></details><p>Below the disclosure</p>',
+    );
+    await openArtifact(page, artifactPath);
+
+    const frame = artifactFrame(page);
+    const summary = frame.getByText("More details");
+    const commentMode = page.getByTestId("html-artifact-comment-toggle");
+    await summary.click();
+    await commentMode.click();
+    for (const note of ["Stable note", "Plain note"]) {
+      await frame.getByText(note).click();
+      await page
+        .getByTestId("html-artifact-composer-input")
+        .fill(`Clarify ${note}`);
+      await page.getByTestId("html-artifact-composer-submit").click();
+    }
+    const pins = page.getByTestId(/^html-artifact-pin-c[12]$/);
+    await expect(pins).toHaveCount(2);
+    await commentMode.click();
+    await summary.click();
+    await expect(pins).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Clarify Stable note",
+    );
+    await expect(page.getByTestId("html-artifact-thread-c2")).toContainText(
+      "Clarify Plain note",
+    );
+    await expect(
+      page.getByTestId(/^html-artifact-thread-c[12]-detached$/),
+    ).toHaveCount(0);
+
+    await summary.click();
+    await expect(pins).toHaveCount(2);
+  });
+
   test("pins a comment to an element, keeps it across reloads, and hands it to the agent @smoke", async ({
     page,
     request,

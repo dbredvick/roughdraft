@@ -59,10 +59,12 @@
   }
 
   function elementText(element) {
+    const rendered = element.innerText;
     const raw =
-      typeof element.innerText === "string"
-        ? element.innerText
-        : element.textContent;
+      typeof rendered !== "string" ||
+      (!rendered && element.checkVisibility?.() === false)
+        ? element.textContent
+        : rendered;
     return normalizeText(raw).slice(0, MAX_TEXT_LENGTH);
   }
 
@@ -138,6 +140,10 @@
   }
 
   function viewportRect(element) {
+    // Closed disclosures can report a nonzero rectangle for hidden content.
+    if (element.checkVisibility?.() === false) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
     const rect = element.getBoundingClientRect();
     return {
       x: rect.left,
@@ -178,8 +184,21 @@
     return html.length < MAX_HTML_LENGTH && markup === html;
   }
 
-  function matchingElements(tag, text, html, fingerprint) {
-    return Array.from(document.getElementsByTagName(tag)).filter((candidate) =>
+  function anchorScope(selector) {
+    // Structural selectors already store their nearest unique ancestor ID
+    // as the first segment, including in anchors saved by earlier builds.
+    const separator = selector.indexOf(" > ");
+    if (separator < 0 || !selector.startsWith("#")) return document;
+    try {
+      const matches = document.querySelectorAll(selector.slice(0, separator));
+      return matches.length === 1 ? matches[0] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function matchingElements(scope, tag, text, html, fingerprint) {
+    return Array.from(scope.getElementsByTagName(tag)).filter((candidate) =>
       text
         ? elementText(candidate) === text
         : hasMatchingMarkup(candidate, html, fingerprint),
@@ -193,13 +212,26 @@
     const text = elementText(element);
     const markup = element.outerHTML;
     const html = markup.slice(0, MAX_HTML_LENGTH);
-    const markupFingerprint =
+    let markupFingerprint =
       !text && markup.length >= MAX_HTML_LENGTH
         ? fingerprintMarkup(markup)
         : null;
-    const repeated =
-      !isStableSelector(selector) &&
-      matchingElements(tag, text, html, markupFingerprint).length > 1;
+    const scope = !isStableSelector(selector) && anchorScope(selector);
+    const candidates = scope
+      ? matchingElements(scope, tag, text, html, markupFingerprint)
+      : [];
+    const repeated = candidates.length > 1;
+    const context = repeated ? parentText(element) : null;
+    if (
+      text &&
+      repeated &&
+      candidates.some(
+        (candidate) =>
+          candidate !== element && parentText(candidate) === context,
+      )
+    ) {
+      markupFingerprint = fingerprintMarkup(markup);
+    }
     const pointX =
       rect.width > 0 && typeof clientX === "number"
         ? (clientX - rect.left) / rect.width
@@ -213,7 +245,7 @@
       tag,
       text,
       html,
-      ...(repeated ? { parentText: parentText(element) } : {}),
+      ...(context !== null ? { parentText: context } : {}),
       ...(markupFingerprint ? { markupFingerprint } : {}),
       rect: {
         x: rect.left + window.scrollX,
@@ -251,8 +283,11 @@
       return null;
     }
 
+    const scope = anchorScope(anchor.selector);
+    if (!scope) return null;
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
     let candidates = matchingElements(
+      scope,
       tag,
       text,
       anchor.html,
@@ -263,7 +298,9 @@
         (element) => parentText(element) === anchor.parentText,
       );
     }
-    if (candidates.length > 1) {
+    // A text anchor carries a fingerprint when its label and parent text
+    // were insufficient at capture. Keep requiring it as peers disappear.
+    if (candidates.length > 1 || (text && anchor.markupFingerprint)) {
       candidates = candidates.filter((element) =>
         hasMatchingMarkup(element, anchor.html, anchor.markupFingerprint),
       );

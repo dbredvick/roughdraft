@@ -185,6 +185,47 @@ describe("artifact bridge", () => {
     expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
+  it("detaches a repeated button when its identified card is deleted", () => {
+    const north =
+      '<article id="north"><footer><button class="north">Details</button></footer></article>';
+    const south =
+      '<article id="south"><footer><button class="south">Details</button></footer></article>';
+    bridge = loadPage(`<main>${north}${south}</main>`);
+    const anchor = bridge.describeElement(query("#north button"));
+    expect(bridge.resolveAnchor(anchor)).toBe(query("#north button"));
+
+    loadPage(`<main>${south}</main>`);
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+  });
+
+  it("keeps identical buttons pinned to their respective identified cards", () => {
+    const north =
+      '<article id="north"><footer><button>Details</button></footer></article>';
+    const south =
+      '<article id="south"><footer><button>Details</button></footer></article>';
+    bridge = loadPage(`<main>${north}${south}</main>`);
+    const northAnchor = bridge.describeElement(query("#north button"));
+    const southAnchor = bridge.describeElement(query("#south button"));
+
+    expect(bridge.resolveAnchor(northAnchor)).toBe(query("#north button"));
+    expect(bridge.resolveAnchor(southAnchor)).toBe(query("#south button"));
+
+    loadPage(`<main>${south}${north}</main>`);
+    expect(bridge.resolveAnchor(northAnchor)).toBe(query("#north button"));
+    expect(bridge.resolveAnchor(southAnchor)).toBe(query("#south button"));
+  });
+
+  it("still requires distinguishing button markup after only one label remains", () => {
+    const north = '<footer><button class="north">Details</button></footer>';
+    const south = '<footer><button class="south">Details</button></footer>';
+    bridge = loadPage(`<article id="plans">${north}${south}</article>`);
+    const anchor = bridge.describeElement(query(".north"));
+    expect(bridge.resolveAnchor(anchor)).toBe(query(".north"));
+
+    loadPage(`<article id="plans">${south}</article>`);
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+  });
+
   it("detaches when a rewrite duplicates both a stable id and its text", () => {
     const heading = '<h1 id="title">Q1 pricing</h1>';
     bridge = loadPage(heading);
