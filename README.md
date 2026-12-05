@@ -1,5 +1,5 @@
 # Roughdraft
-A local-first markdown editor and viewer for working with AI.
+A local app for editing Markdown and reviewing HTML with your AI agent.
 
 {==Open one markdown file on your machine. Review it, comment on it, and suggest edits.==}{>>What does this mean?<<}{id="c3" by="user" at="2026-04-30T20:18:51.163Z"}{>>It means Roughdraft works with a normal local Markdown file: you open one .md file from your computer, read it in the app, leave inline comments, and propose edits that are saved back into the Markdown using CriticMarkup.<<}{id="c4" by="AI" at="2026-04-30T20:19:39.000Z" re="c3"}{>>cjool<<}{id="c5" by="user" at="2026-05-07T20:38:25.621Z" re="c4"}
 
@@ -20,7 +20,7 @@ Roughdraft is a local-first markdown editor and viewer that runs on your compute
 
 Its job is to make markdown files easy to open, read, edit, review, and discuss with your AI agent without moving them into a proprietary format or a hosted app.
 
-Roughdraft opens a single markdown file directly for CriticMarkup comments and suggested changes.
+Open a Markdown file for CriticMarkup comments and suggested changes, or open an HTML artifact to pin comments to the page.
 ## How it works
 - **Local-first markdown editor** — Open normal `.md` files from your machine and edit them directly
   
@@ -161,6 +161,38 @@ my-essay/
 ```
 
 Roughdraft reads and writes the markdown file directly.
+
+Roughdraft saves HTML review comments in a JSON file beside the artifact.
+
+```
+report/
+  report.html                   # The artifact; Roughdraft never writes it
+  report.html.roughdraft.json   # Comments pinned to elements of the page
+```
+
+## HTML artifacts
+
+Open the report, dashboard, or mockup your agent built and pin feedback to the part of the page you want it to change.
+
+HTML review is available in this fork. Run `pnpm setup` from your checkout. If the checkout is named `roughdraft`, use this command to open a file.
+
+```bash
+roughdraft-dev-roughdraft open /absolute/path/to/report.html
+```
+
+- Roughdraft renders the page with its CSS and scripts in a sandboxed frame.
+- Choose **Comment** (or press `C`), then select the part of the page you want to comment on. The numbered pin follows it as you scroll or resize. Select a pin to reply, resolve, or delete the thread.
+- Comments stay in `report.html.roughdraft.json` when the agent rewrites the HTML. If Roughdraft can't find a match for a pin, the thread stays in the comment list and goes back to the agent with the rest of the open feedback.
+- When you're ready to send feedback, click **I'm done** (or **Approve** if you made no changes). The waiting command prints the open threads.
+
+```text
+c1  <button> "Choose Pro"
+    selector: body > main > section:nth-of-type(1) > article:nth-of-type(2) > button
+    user: Make this the primary action
+```
+
+With `--json` or the MCP watch tool, look for `feedback` on the `review.completed` event in `events`. Each thread's `element` includes `selector`, `tag`, `text`, `html`, `rect`, `viewport`, and `point`. A whole-page comment has an `element` of `null`. Pass the HTML file path to the MCP tools to read, reply to, or resolve comments. Run `roughdraft-dev-roughdraft help html` for examples. [See the design in ADR 0005](docs/adr/0005-html-artifact-review.md).
+
 ## Agent setup
 If you want your local agent to remember the Roughdraft workflow, ask it to read the live setup prompt:
 
@@ -168,7 +200,7 @@ If you want your local agent to remember the Roughdraft workflow, ask it to read
 Install Roughdraft for me using `npm i -g roughdraft`, then read https://roughdraft.md/setup.md and set yourself up to use it.
 ```
 
-Use `roughdraft help`, `roughdraft help agent`, or `roughdraft help criticmarkup` if you need a local refresher.
+Use `roughdraft help`, `roughdraft help agent`, `roughdraft help criticmarkup`, or `roughdraft help html` if you need a local refresher.
 ## CLI reference
 ```text
 roughdraft [flags] <command> [args]
@@ -178,7 +210,7 @@ roughdraft <path>
 Commands:
 
 ```text
-open <path>        Open one Markdown file and wait for Done Reviewing
+open <path>        Open one Markdown file or HTML artifact and wait for Done Reviewing
 start              Start or reuse the background server
 status             Show server status
 stop               Stop the managed background server
@@ -187,6 +219,7 @@ mcp                Start the experimental stdio MCP server
 doctor [path]      Diagnose setup or validate Markdown
 help agent         Print the agent setup prompt
 help criticmarkup  Show CriticMarkup examples
+help html          Explain HTML review and feedback
 agent-setup        Print the agent setup prompt
 criticmarkup       Show CriticMarkup examples
 ```

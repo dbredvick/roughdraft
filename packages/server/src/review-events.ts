@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { HtmlFeedbackItem } from "./html-review.js";
 
 export interface ReviewCompletedEventInput {
   documentPath: string;
@@ -13,6 +14,10 @@ export interface ReviewCompletedEventInput {
     unresolved: number;
   };
   overallComment?: string;
+  /** Present for HTML artifacts; Markdown events keep their original shape. */
+  format?: "html-artifact";
+  reviewPath?: string;
+  feedback?: HtmlFeedbackItem[];
 }
 
 export interface ReviewCompletedEvent extends ReviewCompletedEventInput {

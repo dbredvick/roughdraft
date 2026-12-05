@@ -28,6 +28,7 @@ import {
   getDocumentEditorViewModeFromLocation,
   getPathLeaf,
   getRequestedPathState,
+  isHtmlDocumentPath,
   joinPath,
   PREVIEW_PATH,
   ROUGHDRAFT_FLAVORED_MARKDOWN_PATH,
@@ -51,6 +52,7 @@ import {
   normalizeCommentMeasurement,
   resolveAnchoredRailLayouts,
 } from "./document-comments";
+import { HtmlArtifactWorkspace } from "./html-artifact/HtmlArtifactWorkspace";
 import { cn } from "./lib/utils";
 import type { DocumentSaveState } from "./PageCard";
 import { PreviewBackend } from "./preview-backend";
@@ -1611,7 +1613,7 @@ export function App() {
           !requestedPathState.documentPath
         ) {
           setActiveDocumentPath(null);
-          setLoadError("Roughdraft now opens one .md file at a time.");
+          setLoadError("Open one Markdown or HTML file at a time.");
           setLoading(false);
           return;
         }
@@ -1621,6 +1623,13 @@ export function App() {
         }
 
         if (cancelled) return;
+
+        if (isHtmlDocumentPath(requestedPathState.documentPath)) {
+          // The artifact view loads and follows the file itself.
+          setActiveDocumentPath(requestedPathState.documentPath);
+          setLoading(false);
+          return;
+        }
 
         await loadDocument(detectedBackend, requestedPathState.documentPath);
         if (cancelled) return;
@@ -1832,7 +1841,13 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!backend?.watchMarkdownFile || !activeDocumentPath) return;
+    if (
+      !backend?.watchMarkdownFile ||
+      !activeDocumentPath ||
+      isHtmlDocumentPath(activeDocumentPath)
+    ) {
+      return;
+    }
 
     let disposed = false;
     const stopWatching = backend.watchMarkdownFile(
@@ -1930,6 +1945,27 @@ export function App() {
       : requestedPathState.rawPath;
   const documentFilenameLabel =
     getPathLeaf(documentAbsolutePath ?? activeDocumentPath) ?? "Untitled.md";
+
+  if (isHtmlDocumentPath(activeDocumentPath)) {
+    const projectPath = backend?.info.projectPath;
+    return (
+      <main className="relative flex h-screen min-w-0 flex-col overflow-hidden bg-[#FCFCFC] dark:bg-background text-slate-950 dark:text-slate-50">
+        {backend?.info.kind === "local-files" && projectPath ? (
+          <HtmlArtifactWorkspace
+            backend={backend}
+            projectPath={projectPath}
+            relativePath={activeDocumentPath as string}
+            filenameLabel={documentFilenameLabel}
+          />
+        ) : (
+          <Homepage
+            message="HTML artifacts open only with the local Roughdraft server."
+            updateStatus={updateStatus}
+          />
+        )}
+      </main>
+    );
+  }
 
   return (
     <main className="relative flex h-screen min-w-0 flex-col overflow-hidden bg-[#FCFCFC] dark:bg-background text-slate-950 dark:text-slate-50">

@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pricing review: Q1 plans</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1020;
+        --panel: #141b2f;
+        --line: #26304d;
+        --ink: #e8ecf8;
+        --muted: #8b95b4;
+        --accent: #7c9cff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: radial-gradient(1200px 600px at 10% -10%, #1d2a55, var(--bg));
+        color: var(--ink);
+        font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
+      }
+      main {
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 40px 28px 80px;
+      }
+      header h1 {
+        margin: 0 0 4px;
+        font-size: 30px;
+        letter-spacing: -0.02em;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .billing {
+        display: inline-flex;
+        margin: 24px 0;
+        padding: 3px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: var(--panel);
+      }
+      .billing button {
+        border: 0;
+        border-radius: 999px;
+        padding: 6px 14px;
+        color: var(--muted);
+        background: transparent;
+        font: inherit;
+        cursor: pointer;
+      }
+      .billing button[aria-pressed="true"] {
+        color: var(--bg);
+        background: var(--ink);
+      }
+      .plans {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .plan {
+        padding: 20px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--panel);
+      }
+      .plan h2 {
+        margin: 0;
+        font-size: 18px;
+      }
+      .price {
+        margin: 10px 0 14px;
+        font-size: 34px;
+        font-weight: 700;
+      }
+      .price small {
+        color: var(--muted);
+        font-size: 14px;
+        font-weight: 400;
+      }
+      .plan button {
+        width: 100%;
+        padding: 9px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        color: var(--ink);
+        background: transparent;
+        font: inherit;
+      }
+      .plan.featured {
+        border-color: var(--accent);
+      }
+      .chart {
+        display: flex;
+        align-items: flex-end;
+        gap: 10px;
+        height: 180px;
+        margin-top: 36px;
+        padding: 16px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--panel);
+      }
+      .bar {
+        flex: 1;
+        border-radius: 6px 6px 2px 2px;
+        background: linear-gradient(var(--accent), #3f5bd6);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Q1 pricing proposal</h1>
+        <p data-testid="artifact-status">Rendering…</p>
+      </header>
+      <div class="billing" role="group" aria-label="Billing period">
+        <button type="button" data-period="monthly" aria-pressed="true">
+          Monthly
+        </button>
+        <button type="button" data-period="annual" aria-pressed="false">
+          Annual
+        </button>
+      </div>
+      <section class="plans" data-testid="artifact-plans"></section>
+      <section class="chart" aria-label="Signups by week"></section>
+    </main>
+    <script>
+      const plans = [
+        { name: "Hobby", monthly: 0, annual: 0 },
+        { name: "Pro", monthly: 24, annual: 19, featured: true, cta: "cta-pro" },
+        { name: "Team", monthly: 60, annual: 48 },
+      ];
+      // Artifacts often remember a preference; Roughdraft's sandbox gives
+      // them an in-memory localStorage so this still works.
+      let period = localStorage.getItem("period") || "monthly";
+
+      function render() {
+        document.querySelector(".plans").innerHTML = plans
+          .map(
+            (plan) => `
+              <article class="plan${plan.featured ? " featured" : ""}">
+                <h2>${plan.name}</h2>
+                <div class="price">$${plan[period]}<small>/mo</small></div>
+                <button type="button"${plan.cta ? ` id="${plan.cta}"` : ""}>
+                  Choose ${plan.name}
+                </button>
+              </article>`,
+          )
+          .join("");
+        for (const button of document.querySelectorAll(".billing button")) {
+          button.setAttribute(
+            "aria-pressed",
+            String(button.dataset.period === period),
+          );
+        }
+        document.querySelector("[data-testid=artifact-status]").textContent =
+          `Prices shown ${period}. Click a plan to choose it.`;
+      }
+
+      document.querySelector(".billing").addEventListener("click", (event) => {
+        const next = event.target.closest("button")?.dataset.period;
+        if (!next) return;
+        period = next;
+        localStorage.setItem("period", period);
+        render();
+      });
+      document.querySelector(".plans").addEventListener("click", (event) => {
+        if (event.target.closest("button")) {
+          document.querySelector("[data-testid=artifact-status]").textContent =
+            "Plan chosen";
+        }
+      });
+
+      document.querySelector(".chart").innerHTML = [32, 45, 38, 61, 72, 66, 90]
+        .map((value) => `<div class="bar" style="height:${value}%"></div>`)
+        .join("");
+      render();
+    </script>
+  </body>
+</html>

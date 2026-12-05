@@ -1,0 +1,464 @@
+import { AlertTriangle, CheckCheck, ChevronDown, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "./components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "./components/ui/popover";
+import { Textarea } from "./components/ui/textarea";
+import { cn } from "./lib/utils";
+import type { DocumentSaveState } from "./PageCard";
+import { RobotsHighFiveToy } from "./RobotsHighFiveToy";
+import type {
+  CompleteReviewOptions,
+  CompleteReviewResult,
+  StorageBackend,
+} from "./storage";
+
+// The Done Reviewing control: the split button that tells a watching agent the
+// reviewer is finished, with an optional overall comment, and the status
+// popover afterwards. Shared by Markdown documents and HTML artifacts.
+
+export type DiskChangeState = "clean" | "changed" | "conflict" | "paused";
+type ReviewHandoffState =
+  | "idle"
+  | "notifying"
+  | "notified"
+  | "undelivered"
+  | "error";
+const reviewCompleteTitles = [
+  "Great work!",
+  "Nice one!",
+  "Well done!",
+  "All set!",
+  "Review complete!",
+  "That’ll do!",
+  "Lovely stuff!",
+  "Job done!",
+  "Done and dusted!",
+  "Nailed it!",
+  "Good stuff!",
+  "Sorted!",
+  "Cracking work!",
+  "Top work!",
+  "Brilliant!",
+  "Ace!",
+  "Spot on!",
+  "Beauty!",
+  "Too easy!",
+  "Good on ya!",
+  "You’re golden!",
+  "That’s the ticket!",
+  "And that’s that!",
+  "Wrapped!",
+  "In the bag!",
+  "Shipshape!",
+  "Right as rain!",
+] as const;
+type ReviewCompleteTitle = (typeof reviewCompleteTitles)[number];
+
+function buildReviewHandoffCopyMessage(documentPath: string) {
+  return `I am done reviewing this file: ${documentPath}`;
+}
+
+function getRandomReviewCompleteTitle(random: () => number = Math.random) {
+  const index = Math.floor(random() * reviewCompleteTitles.length);
+  return reviewCompleteTitles[Math.min(index, reviewCompleteTitles.length - 1)];
+}
+
+function getRandomReviewCompleteTitleExcept(
+  currentTitle: ReviewCompleteTitle,
+  random: () => number = Math.random,
+): ReviewCompleteTitle {
+  const otherTitles = reviewCompleteTitles.filter(
+    (title) => title !== currentTitle,
+  );
+  if (otherTitles.length === 0) return currentTitle;
+
+  const index = Math.floor(random() * otherTitles.length);
+  return otherTitles[Math.min(index, otherTitles.length - 1)];
+}
+
+export async function writePlainTextToClipboard(text: string) {
+  await navigator.clipboard.writeText(text);
+}
+
+export function isReviewHandoffDisabled({
+  saveState,
+  documentDiskChangeState,
+  reviewHandoffState,
+}: {
+  saveState: DocumentSaveState;
+  documentDiskChangeState: DiskChangeState;
+  reviewHandoffState: ReviewHandoffState;
+}) {
+  // Transient save states ("saving"/"unsaved") intentionally do NOT disable the
+  // button. Disabling on them dims the whole control on every keystroke while
+  // autosave debounces. Instead the button stays enabled and flushes the
+  // pending save on click, so the agent still receives the latest content.
+  return (
+    saveState === "error" ||
+    reviewHandoffState !== "idle" ||
+    documentDiskChangeState !== "clean"
+  );
+}
+
+export function getReviewHandoffButtonLabel({
+  reviewHandoffState,
+  documentChangedSinceOpen,
+}: {
+  reviewHandoffState: ReviewHandoffState;
+  documentChangedSinceOpen: boolean;
+}) {
+  return reviewHandoffState === "notifying"
+    ? "Sending"
+    : reviewHandoffState === "notified"
+      ? "Sent"
+      : reviewHandoffState === "error" || reviewHandoffState === "undelivered"
+        ? "Not sent"
+        : documentChangedSinceOpen
+          ? "I'm done"
+          : "Approve";
+}
+
+interface ReviewHandoffControlProps {
+  /** Path the agent is watching; the control hides without one. */
+  documentPath: string | null;
+  backend: StorageBackend | null;
+  /** Changing this resets the control, e.g. when another document opens. */
+  resetKey: string;
+  saveState: DocumentSaveState;
+  documentDiskChangeState: DiskChangeState;
+  /** Whether the reviewer changed anything; picks "I'm done" over "Approve". */
+  documentChangedSinceOpen: boolean;
+  onCompleteReview: (
+    options?: CompleteReviewOptions,
+  ) => Promise<CompleteReviewResult>;
+}
+
+export function ReviewHandoffControl({
+  documentPath,
+  backend,
+  resetKey,
+  saveState,
+  documentDiskChangeState,
+  documentChangedSinceOpen,
+  onCompleteReview,
+}: ReviewHandoffControlProps) {
+  const [reviewHandoffState, setReviewHandoffState] =
+    useState<ReviewHandoffState>("idle");
+  const [reviewWatcherCount, setReviewWatcherCount] = useState(0);
+  const [reviewHandoffPopoverOpen, setReviewHandoffPopoverOpen] =
+    useState(false);
+  const [reviewCompleteTitle, setReviewCompleteTitle] = useState(() =>
+    getRandomReviewCompleteTitle(),
+  );
+  const [overallComment, setOverallComment] = useState("");
+  const sawNoWatcherAfterNotifiedRef = useRef(false);
+
+  // A new document starts a new handoff.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: resetKey is the trigger
+  useEffect(() => {
+    setReviewHandoffState("idle");
+    setReviewHandoffPopoverOpen(false);
+  }, [resetKey]);
+
+  useEffect(() => {
+    if (!backend?.getReviewWatchStatus || !documentPath) {
+      setReviewWatcherCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const refreshWatchStatus = async () => {
+      try {
+        const status = await backend.getReviewWatchStatus?.(documentPath);
+        if (!cancelled) {
+          setReviewWatcherCount(status?.watcherCount ?? 0);
+        }
+      } catch {
+        if (!cancelled) {
+          setReviewWatcherCount(0);
+        }
+      }
+    };
+
+    void refreshWatchStatus();
+    const interval = window.setInterval(refreshWatchStatus, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [documentPath, backend]);
+
+  useEffect(() => {
+    if (reviewHandoffState === "undelivered" && reviewWatcherCount > 0) {
+      setReviewHandoffState("idle");
+      return;
+    }
+
+    if (reviewHandoffState !== "notified") {
+      sawNoWatcherAfterNotifiedRef.current = false;
+      return;
+    }
+
+    if (reviewWatcherCount === 0) {
+      sawNoWatcherAfterNotifiedRef.current = true;
+      return;
+    }
+
+    if (sawNoWatcherAfterNotifiedRef.current) {
+      sawNoWatcherAfterNotifiedRef.current = false;
+      setReviewHandoffState("idle");
+    }
+  }, [reviewHandoffState, reviewWatcherCount]);
+
+  useEffect(() => {
+    if (reviewHandoffState === "notified") {
+      setReviewCompleteTitle((currentTitle) =>
+        getRandomReviewCompleteTitleExcept(currentTitle),
+      );
+    }
+  }, [reviewHandoffState]);
+
+  const handleCompleteReview = useCallback(
+    async (options?: CompleteReviewOptions) => {
+      if (!documentPath || reviewHandoffState === "notifying") return;
+
+      setReviewHandoffState("notifying");
+      try {
+        const result = await onCompleteReview(options);
+        if (result.delivered) {
+          setReviewWatcherCount(0);
+          setReviewHandoffState("notified");
+          setOverallComment("");
+          setReviewHandoffPopoverOpen(true);
+        } else {
+          setReviewWatcherCount(0);
+          setReviewHandoffState("undelivered");
+          setReviewHandoffPopoverOpen(true);
+        }
+      } catch (error) {
+        console.error("Failed to complete review:", error);
+        setReviewHandoffState("error");
+        setReviewHandoffPopoverOpen(true);
+      }
+    },
+    [documentPath, onCompleteReview, reviewHandoffState],
+  );
+
+  const showReviewHandoffButton =
+    !!documentPath && (reviewWatcherCount > 0 || reviewHandoffState !== "idle");
+  const reviewHandoffButtonLabel = getReviewHandoffButtonLabel({
+    reviewHandoffState,
+    documentChangedSinceOpen,
+  });
+  const ReviewHandoffButtonIcon =
+    reviewHandoffState === "notifying"
+      ? Loader2
+      : reviewHandoffState === "error" || reviewHandoffState === "undelivered"
+        ? AlertTriangle
+        : null;
+  const reviewHandoffStatusTitle =
+    reviewHandoffState === "undelivered"
+      ? "No agent is watching now"
+      : reviewHandoffState === "error"
+        ? "Could not notify agent"
+        : reviewCompleteTitle;
+  const reviewHandoffStatusBody =
+    reviewHandoffState === "undelivered"
+      ? "The handoff was not delivered because the watcher is no longer connected."
+      : reviewHandoffState === "error"
+        ? "Roughdraft could not send the handoff. Check that the local server is still running."
+        : null;
+  const reviewHandoffCopyMessage = buildReviewHandoffCopyMessage(
+    documentPath ?? "",
+  );
+  const reviewHandoffDisabled = isReviewHandoffDisabled({
+    saveState,
+    documentDiskChangeState,
+    reviewHandoffState,
+  });
+  const reviewHandoffButtonDisabled =
+    reviewHandoffDisabled && reviewHandoffState !== "notified";
+  const trimmedOverallComment = overallComment.trim();
+
+  if (!showReviewHandoffButton) return null;
+
+  return (
+    <Popover
+      open={reviewHandoffPopoverOpen}
+      onOpenChange={setReviewHandoffPopoverOpen}
+    >
+      <div
+        data-testid="review-handoff-split-button"
+        className={cn(
+          "relative flex items-center overflow-hidden rounded-[7px] shadow-[0_10px_28px_rgba(0,0,0,0.18)] transition-opacity after:pointer-events-none after:absolute after:top-px after:right-8 after:bottom-px after:z-10 after:w-px after:bg-[#4a4038] after:content-[''] dark:after:bg-slate-600",
+          reviewHandoffDisabled && "opacity-50",
+        )}
+      >
+        <Button
+          type="button"
+          data-testid="review-handoff-button"
+          size="lg"
+          className="h-9 rounded-r-none rounded-l-[7px] border-0 bg-[#2B2420] px-3 text-sm font-bold text-white hover:bg-[#3a322b] focus-visible:ring-slate-300 disabled:opacity-100 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600"
+          disabled={reviewHandoffButtonDisabled}
+          aria-disabled={reviewHandoffButtonDisabled || undefined}
+          onClick={() => {
+            if (reviewHandoffState === "notified") {
+              setReviewHandoffPopoverOpen(true);
+              return;
+            }
+
+            void handleCompleteReview(
+              trimmedOverallComment
+                ? { overallComment: trimmedOverallComment }
+                : undefined,
+            );
+          }}
+        >
+          {ReviewHandoffButtonIcon ? (
+            <ReviewHandoffButtonIcon
+              className={cn(
+                "size-4",
+                reviewHandoffState === "notifying" && "animate-spin",
+              )}
+            />
+          ) : null}
+          {reviewHandoffButtonLabel}
+        </Button>
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              data-testid="review-handoff-comment-trigger"
+              size="icon-lg"
+              className="h-9 w-8 rounded-l-none rounded-r-[7px] border-0 bg-[#2B2420] text-white hover:bg-[#3a322b] focus-visible:ring-slate-300 disabled:opacity-100 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600"
+              disabled={reviewHandoffDisabled}
+              aria-label="Add overall handoff comment"
+            >
+              <ChevronDown className="size-4" />
+            </Button>
+          }
+        />
+      </div>
+      <PopoverContent
+        className={reviewHandoffState === "idle" ? undefined : "pt-0"}
+        aria-label={
+          reviewHandoffState === "idle"
+            ? "Review handoff comment"
+            : "Review handoff status"
+        }
+        data-testid={
+          reviewHandoffState === "idle"
+            ? "review-handoff-comment-popover"
+            : "review-handoff-status"
+        }
+      >
+        {reviewHandoffState === "idle" ? (
+          <form
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCompleteReview({
+                overallComment: trimmedOverallComment,
+              });
+            }}
+          >
+            <div>
+              <Textarea
+                id="review-handoff-overall-comment"
+                data-testid="review-handoff-overall-comment"
+                aria-label="Overall comment"
+                placeholder="Overall comment"
+                value={overallComment}
+                onChange={(event) =>
+                  setOverallComment(event.currentTarget.value)
+                }
+                maxLength={4000}
+                rows={4}
+                className="min-h-24 resize-none"
+              />
+            </div>
+            <Button
+              type="submit"
+              data-testid="review-handoff-submit-comment"
+              size="lg"
+              className="w-full rounded-[7px] bg-black text-sm font-bold text-white hover:bg-black/85 focus-visible:ring-black/25 dark:bg-white dark:text-black dark:hover:bg-white/90"
+              disabled={!trimmedOverallComment}
+            >
+              <CheckCheck className="size-4" />
+              Submit with comment
+            </Button>
+          </form>
+        ) : (
+          <div>
+            <div className="mb-3 flex h-[170px] items-center justify-center overflow-hidden">
+              <RobotsHighFiveToy
+                onHighFive={() =>
+                  setReviewCompleteTitle((currentTitle) =>
+                    getRandomReviewCompleteTitleExcept(currentTitle),
+                  )
+                }
+              />
+            </div>
+            <div className="flex items-start gap-3">
+              {reviewHandoffState === "notifying" ||
+              reviewHandoffState === "error" ||
+              reviewHandoffState === "undelivered" ? (
+                <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-black text-white dark:bg-white dark:text-black">
+                  {reviewHandoffState === "notifying" ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <AlertTriangle className="size-4" />
+                  )}
+                </span>
+              ) : null}
+              <div>
+                <div className="text-xl font-semibold leading-6 text-stone-950 dark:text-slate-50">
+                  {reviewHandoffStatusTitle}
+                </div>
+                {reviewHandoffStatusBody ? (
+                  <p className="mt-1 text-sm leading-6 text-stone-600 dark:text-slate-300">
+                    {reviewHandoffStatusBody}
+                  </p>
+                ) : (
+                  <div className="mt-1">
+                    <p className="text-sm leading-[1.32rem] text-stone-500 dark:text-slate-400">
+                      Your agent is now working in the background on this, in
+                      all likelihood. If our signal didn't make it, just{" "}
+                      <button
+                        type="button"
+                        data-testid="review-handoff-copy-message"
+                        className="font-normal text-inherit underline decoration-stone-300 underline-offset-4 hover:decoration-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-950/25 dark:decoration-slate-600 dark:hover:decoration-slate-200 dark:focus-visible:ring-slate-50/30"
+                        onClick={() =>
+                          void writePlainTextToClipboard(
+                            reviewHandoffCopyMessage,
+                          )
+                        }
+                      >
+                        click here
+                      </button>{" "}
+                      to copy a line you can send it to keep going.
+                    </p>
+                    <Button
+                      type="button"
+                      data-testid="review-handoff-close-window"
+                      size="lg"
+                      variant="outline"
+                      className="mt-4 w-full rounded-[7px] text-sm font-semibold"
+                      onClick={() => window.close()}
+                    >
+                      Close window
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}

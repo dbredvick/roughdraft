@@ -36,6 +36,7 @@
     "packages/rfm/package.json",
     "packages/server/dist",
     "packages/server/bin",
+    "packages/server/bridge",
     "packages/server/defaults.mjs",
     "packages/server/defaults.d.mts"
   ],
