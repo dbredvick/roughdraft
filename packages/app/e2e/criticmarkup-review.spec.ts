@@ -1,10 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
   createMarkdownProject,
   logE2eEvent,
   openMarkdownFile,
   readProjectFile,
   removeMarkdownProject,
+  richTextEditor,
   selectRichText,
   writeProjectFile,
 } from "./helpers";
@@ -110,29 +111,68 @@ test.describe("CriticMarkup review flows", () => {
       ].join("\n"),
     );
 
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await openMarkdownFile(page, filePath);
     await selectRichText(page, "target text");
-    await page.getByTestId("selection-menu-action-comment").waitFor();
+    const rail = page.getByTestId("document-review-rail");
+    await expect(rail).toBeHidden();
+    const editorLeft = () =>
+      richTextEditor(page).evaluate(
+        (element) => element.getBoundingClientRect().left,
+      );
+    const centeredLeft = await editorLeft();
 
-    const addSamplesPromise = sampleReviewLayoutAnimation(page);
+    // Register before clicking so an entire transition can finish between Playwright calls.
+    const transitions = await page.evaluateHandle(() => {
+      const completed = { header: 0, shell: 0 };
+      for (const part of ["header", "shell"] as const) {
+        const element = document.querySelector(
+          `[data-testid="document-page-${part}"]`,
+        );
+        if (!element) throw new Error(`Missing document page ${part}`);
+        element.addEventListener("transitionend", (event) => {
+          if (
+            event instanceof TransitionEvent &&
+            event.target === element &&
+            event.propertyName === "transform"
+          ) {
+            completed[part] += 1;
+          }
+        });
+      }
+      return completed;
+    });
+
     await page.getByTestId("selection-menu-action-comment").click();
-    const addSamples = await addSamplesPromise;
+    await expect(rail).toBeVisible();
+    await expect
+      .poll(() => transitions.jsonValue(), {
+        message: "Document shifts left as the rail opens",
+      })
+      .toEqual({ header: 1, shell: 1 });
+    const openLeft = await editorLeft();
+    expect(openLeft).toBeLessThan(centeredLeft);
 
-    expect(hasAnimatedReviewLayout(addSamples)).toBe(true);
     await page
       .getByTestId("comment-rail-c1-editor")
       .fill("Clarify this phrase.");
     await page.getByTestId("comment-rail-c1-action-save").click();
 
-    await page.getByTestId("comment-rail-c1-action-delete-thread").waitFor();
-    const removeSamplesPromise = sampleReviewLayoutAnimation(page);
     await page.getByTestId("comment-rail-c1-action-delete-thread").click();
-    const removeSamples = await removeSamplesPromise;
-
-    expect(hasAnimatedReviewLayout(removeSamples)).toBe(true);
+    await expect(rail).toBeHidden();
+    await expect
+      .poll(() => transitions.jsonValue(), {
+        message: "Document recenters as the rail closes",
+      })
+      .toEqual({ header: 2, shell: 2 });
+    const closedLeft = await editorLeft();
+    expect(closedLeft).toBe(centeredLeft);
 
     logE2eEvent("criticmarkup.layout-animation", {
-      file: "layout-animation.md",
+      transitions: await transitions.jsonValue(),
+      centeredLeft,
+      openLeft,
+      closedLeft,
     });
   });
 
@@ -210,55 +250,3 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 });
-
-type ReviewLayoutAnimationSample = {
-  shellAnimating: boolean;
-  headerAnimating: boolean;
-  shellTranslateX: number;
-  headerTranslateX: number;
-};
-
-async function sampleReviewLayoutAnimation(page: Page) {
-  return page.evaluate(async () => {
-    const readTranslateX = (element: Element | null) => {
-      if (!(element instanceof HTMLElement)) return 0;
-      const transform = getComputedStyle(element).transform;
-      if (transform === "none") return 0;
-      return new DOMMatrixReadOnly(transform).m41;
-    };
-    const samples: ReviewLayoutAnimationSample[] = [];
-    const start = performance.now();
-
-    while (performance.now() - start < 500) {
-      const shell = document.querySelector(
-        '[data-testid="document-page-shell"]',
-      );
-      const header = document.querySelector(
-        '[data-testid="document-page-header"]',
-      );
-      samples.push({
-        shellAnimating:
-          shell instanceof HTMLElement &&
-          shell.classList.contains("review-layout-grid--animating"),
-        headerAnimating:
-          header instanceof HTMLElement &&
-          header.classList.contains("review-layout-grid--animating"),
-        shellTranslateX: readTranslateX(shell),
-        headerTranslateX: readTranslateX(header),
-      });
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    }
-
-    return samples;
-  });
-}
-
-function hasAnimatedReviewLayout(samples: ReviewLayoutAnimationSample[]) {
-  return samples.some(
-    (sample) =>
-      sample.shellAnimating &&
-      sample.headerAnimating &&
-      Math.abs(sample.shellTranslateX) > 1 &&
-      Math.abs(sample.headerTranslateX) > 1,
-  );
-}

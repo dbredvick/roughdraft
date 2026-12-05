@@ -500,7 +500,10 @@ export function DocumentWorkspace({
       <RemoteSessionBanner backend={backend} />
       {documentPage ? (
         <div
-          className="fixed top-3 left-3 z-[60]"
+          className={cn(
+            "fixed top-3 left-3 z-[60]",
+            conflictNotice && "max-[58rem]:top-auto max-[58rem]:bottom-3",
+          )}
           data-testid="document-save-status-corner"
         >
           <DocumentSaveStatusIndicator

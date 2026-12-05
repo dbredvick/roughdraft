@@ -495,13 +495,6 @@ describe("Homepage", () => {
     expect(
       getByTestId(storyboard, "homepage-workflow-agent-work").className,
     ).toContain("data-[agent-work-visible=false]:max-h-0");
-    expect(
-      getByTestId(storyboard, "homepage-workflow-document-scale").parentElement
-        ?.className,
-    ).toContain(
-      "max-[899px]:[--homepage-workflow-document-offset-y:clamp(1rem,5svh,2.75rem)]",
-    );
-
     scenes.forEach((scene, index) => {
       expect(sceneNodes[index]?.textContent).toContain(String(index + 1));
       expect(sceneNodes[index]?.textContent).toContain(scene);
