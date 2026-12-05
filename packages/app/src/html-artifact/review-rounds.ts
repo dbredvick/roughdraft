@@ -37,12 +37,6 @@ export function compareParts(
   };
 }
 
-export function hasPartChanges(changes: PartChanges): boolean {
-  return (
-    changes.changed.length + changes.added.length + changes.removed.length > 0
-  );
-}
-
 /**
  * Where a thread that was open when the last round ended stands now.
  * `null` for threads started since then, and for threads an earlier round
@@ -67,22 +61,4 @@ export function threadRoundStatus(
     .slice(before.replies)
     .some((reply) => !isReviewer(reply.by));
   return answered ? "answered" : "unanswered";
-}
-
-export interface RoundSummary {
-  answered: number;
-  resolved: number;
-  unanswered: number;
-}
-
-export function summarizeRound(
-  threads: HtmlReviewThread[],
-  lastReview: HtmlReviewRound | undefined,
-): RoundSummary {
-  const summary: RoundSummary = { answered: 0, resolved: 0, unanswered: 0 };
-  for (const thread of threads) {
-    const status = threadRoundStatus(thread, lastReview);
-    if (status) summary[status] += 1;
-  }
-  return summary;
 }

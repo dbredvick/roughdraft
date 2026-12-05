@@ -199,7 +199,7 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
   return positions;
 }
 
-export function parseParts(value: unknown): ArtifactPart[] | null {
+function parseParts(value: unknown): ArtifactPart[] | null {
   if (!Array.isArray(value)) return null;
   const parts: ArtifactPart[] = [];
   const seen = new Set<string>();

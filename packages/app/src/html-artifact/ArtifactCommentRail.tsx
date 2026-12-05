@@ -603,6 +603,16 @@ function RoundSummary({
     pageNote = "No changes to the page.";
   }
 
+  // Nothing happened since the last round (say, right after Approve): the
+  // card would only repeat that, so leave the rail to the threads.
+  if (
+    threadParts.length === 0 &&
+    rows.length === 0 &&
+    (pageNote === null || pageNote === "No changes to the page.")
+  ) {
+    return null;
+  }
+
   return (
     <section
       data-testid="html-artifact-round-summary"

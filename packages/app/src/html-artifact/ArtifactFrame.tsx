@@ -65,7 +65,7 @@ export interface CommentDraft {
 }
 
 /** A part of the page the agent changed or added since the last round. */
-export interface PartMark {
+interface PartMark {
   /** The tracking id its position is reported under. */
   trackingId: string;
   kind: "changed" | "added";

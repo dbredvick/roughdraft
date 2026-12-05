@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HtmlReviewThread } from "./html-artifact-api";
-import {
-  compareParts,
-  summarizeRound,
-  threadRoundStatus,
-} from "./review-rounds";
+import { compareParts, threadRoundStatus } from "./review-rounds";
 
 const part = (id: string, hash: string, label = id) => ({
   id,
@@ -90,32 +86,5 @@ describe("threadRoundStatus", () => {
   it("leaves new comments and first rounds out of it", () => {
     expect(threadRoundStatus(thread({ id: "c2" }), lastReview)).toBeNull();
     expect(threadRoundStatus(thread({}), undefined)).toBeNull();
-  });
-
-  it("counts each kind for the round summary", () => {
-    expect(
-      summarizeRound(
-        [
-          thread({ id: "c1" }),
-          thread({
-            id: "c2",
-            replies: [
-              earlier,
-              { id: "r1", body: "Why", by: "AI", at: "2026-12-05T12:01:00Z" },
-            ],
-          }),
-          thread({ id: "c3", status: "resolved", resolvedBy: "AI" }),
-          thread({ id: "c4" }),
-        ],
-        {
-          ...lastReview,
-          threads: ["c1", "c2", "c3"].map((id) => ({
-            id,
-            status: "open" as const,
-            replies: 1,
-          })),
-        },
-      ),
-    ).toEqual({ answered: 1, resolved: 1, unanswered: 1 });
   });
 });

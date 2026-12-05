@@ -5,6 +5,7 @@
       "**",
       "!.context",
       "!.roughdraft-state",
+      "!docs/qa/html-planning-loop",
       "!**/coverage",
       "!**/playwright-report",
       "!**/test-results",
