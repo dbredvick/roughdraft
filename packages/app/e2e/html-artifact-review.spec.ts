@@ -346,6 +346,20 @@ test.describe("HTML artifact review", () => {
     await page
       .getByTestId("html-artifact-composer-input")
       .fill("Menu crowds the logo on phones");
+
+    // Peeking at desktop mid-comment hides the element, not the draft.
+    await page.getByTestId("html-artifact-width-desktop").click();
+    await expect(menu).toBeHidden();
+    await expect(
+      page.getByTestId("html-artifact-composer-hidden"),
+    ).toBeVisible();
+    await expect(page.getByTestId("html-artifact-composer-input")).toHaveValue(
+      "Menu crowds the logo on phones",
+    );
+    await page.getByTestId("html-artifact-width-mobile").click();
+    await expect(
+      page.getByTestId("html-artifact-composer-hidden"),
+    ).toBeHidden();
     await page.getByTestId("html-artifact-composer-submit").click();
     await expect(page.getByTestId("html-artifact-pin-c2")).toBeVisible();
     await expect(

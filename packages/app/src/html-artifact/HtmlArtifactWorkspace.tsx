@@ -23,12 +23,6 @@ import {
   postToFrame,
 } from "./artifact-protocol";
 import {
-  FRAME_WIDTH_PRESETS,
-  type FrameWidthPreset,
-  layoutForWidth,
-  presetWidth,
-} from "./frame-width";
-import {
   createHtmlArtifactClient,
   type HtmlArtifact,
   type HtmlReview,
@@ -43,11 +37,14 @@ const FRAME_ANNOUNCE_TIMEOUT_MS = 1_000;
 // The stage draws a 1px border around the frame; add it back so the artifact
 // itself is exactly the preset width (390px means window.innerWidth === 390).
 const STAGE_BORDER_PX = 2;
-const FRAME_WIDTH_ICONS = {
-  desktop: Monitor,
-  tablet: Tablet,
-  mobile: Smartphone,
-} satisfies Record<FrameWidthPreset, unknown>;
+// Agent-written artifacts are usually responsive, so the reviewer can see
+// (and pin comments on) the tablet and phone layouts too. A comment's note
+// can also restore the exact width it was made at, which need not be a preset.
+const FRAME_WIDTH_PRESETS = [
+  { id: "desktop", label: "Desktop", width: 1280, Icon: Monitor },
+  { id: "tablet", label: "Tablet", width: 820, Icon: Tablet },
+  { id: "mobile", label: "Mobile", width: 390, Icon: Smartphone },
+] as const;
 
 /**
  * Whether the frame is showing the artifact under review. "elsewhere" means
@@ -125,12 +122,24 @@ export function HtmlArtifactWorkspace({
     () => new Map(),
   );
   const [draft, setDraft] = useState<CommentDraft | null>(null);
+  // Kept here rather than in the composer so the text survives the composer
+  // remounting, e.g. when a width change moves or hides its element.
+  const [draftBody, setDraftBody] = useState("");
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
   const [changedSinceOpen, setChangedSinceOpen] = useState(false);
-  const [frameWidthPreset, setFrameWidthPreset] =
-    useState<FrameWidthPreset>("desktop");
-  const [frameWidth, setFrameWidth] = useState<number | null>(null);
+  const [frameTarget, setFrameTarget] = useState<number>(
+    FRAME_WIDTH_PRESETS[0].width,
+  );
+  const [availableWidth, setAvailableWidth] = useState<number | null>(null);
+  // What the artifact is really rendered at: the target, or less when the
+  // window can't fit it. Computed rather than measured so it doesn't pass
+  // through every intermediate width while the frame animates.
+  const frameWidth =
+    availableWidth === null ? null : Math.min(frameTarget, availableWidth);
+  const activePreset = FRAME_WIDTH_PRESETS.find(
+    (preset) => preset.width === frameTarget,
+  );
 
   const threads = review?.threads ?? [];
   const openThreads = useMemo(
@@ -241,6 +250,7 @@ export function HtmlArtifactWorkspace({
             return;
           }
           setDraft({ anchor: message.anchor });
+          setDraftBody("");
           setSelectedThreadId(null);
           setPositions((current) =>
             new Map(current).set(DRAFT_TRACKING_ID, {
@@ -284,20 +294,19 @@ export function HtmlArtifactWorkspace({
     if (!commenting) setHoverRect(null);
   }, [commenting, frameReady]);
 
-  // The width the artifact is actually rendered at: the preset, or less when
-  // the window is too narrow for it.
-  const frameBoxRef = useCallback((box: HTMLDivElement | null) => {
-    if (!box) return;
+  // The widest the artifact can be shown in this window.
+  const stageAreaRef = useCallback((area: HTMLDivElement | null) => {
+    if (!area) return;
     const update = () =>
-      setFrameWidth(Math.max(0, box.clientWidth - STAGE_BORDER_PX));
+      setAvailableWidth(Math.max(0, area.clientWidth - STAGE_BORDER_PX));
     update();
     const observer = new ResizeObserver(update);
-    observer.observe(box);
+    observer.observe(area);
     return () => observer.disconnect();
   }, []);
 
-  const changeFrameWidth = useCallback((next: FrameWidthPreset) => {
-    setFrameWidthPreset(next);
+  const changeFrameWidth = useCallback((next: number) => {
+    setFrameTarget(Math.round(next));
     // The page reflows; the bridge reports fresh pin positions on resize, but
     // a hover box from the old layout would point at the wrong place.
     setHoverRect(null);
@@ -317,6 +326,7 @@ export function HtmlArtifactWorkspace({
           selector: anchor.selector,
           tag: anchor.tag,
           text: anchor.text,
+          html: anchor.html,
         },
       })),
     });
@@ -370,7 +380,8 @@ export function HtmlArtifactWorkspace({
       positions={positions}
       frameReady={frameReady}
       frameWidth={frameWidth}
-      onShowAtWidth={(width) => changeFrameWidth(layoutForWidth(width))}
+      availableWidth={availableWidth}
+      onShowAtWidth={changeFrameWidth}
       selectedThreadId={selectedThreadId}
       onSelectThread={handleSelectThread}
       onHoverThread={setHoveredThreadId}
@@ -414,15 +425,17 @@ export function HtmlArtifactWorkspace({
           <ToggleGroup
             data-testid="html-artifact-width-toggle"
             aria-label="Frame width"
-            value={[frameWidthPreset]}
+            value={activePreset ? [activePreset.id] : []}
             onValueChange={(value) => {
-              const next = value[0] as FrameWidthPreset | undefined;
-              if (next) changeFrameWidth(next);
+              const next = FRAME_WIDTH_PRESETS.find(
+                (preset) => preset.id === value[0],
+              );
+              if (next) changeFrameWidth(next.width);
             }}
             className="h-9 rounded-[7px] bg-[#E8E3DB] p-1 dark:bg-slate-800"
           >
             {FRAME_WIDTH_PRESETS.map((preset) => {
-              const Icon = FRAME_WIDTH_ICONS[preset.id];
+              const Icon = preset.Icon;
               const label = `${preset.label}, ${preset.width}px`;
               return (
                 <ToggleGroupItem
@@ -437,6 +450,14 @@ export function HtmlArtifactWorkspace({
                 </ToggleGroupItem>
               );
             })}
+            {activePreset ? null : (
+              <span
+                data-testid="html-artifact-width-custom"
+                className="px-1.5 text-xs font-medium text-stone-700 tabular-nums dark:text-slate-200"
+              >
+                {frameTarget}px
+              </span>
+            )}
           </ToggleGroup>
         ) : null}
         <Button
@@ -521,14 +542,13 @@ export function HtmlArtifactWorkspace({
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 gap-4">
-        <div className="min-w-0 flex-1">
+        <div ref={stageAreaRef} className="min-w-0 flex-1">
           <div
-            ref={frameBoxRef}
             data-testid="html-artifact-frame-box"
-            data-frame-width={frameWidthPreset}
+            data-frame-width={frameTarget}
             className="mx-auto h-full w-full transition-[max-width] duration-200 ease-out motion-reduce:transition-none"
             style={{
-              maxWidth: presetWidth(frameWidthPreset) + STAGE_BORDER_PX,
+              maxWidth: frameTarget + STAGE_BORDER_PX,
             }}
           >
             <ArtifactFrame
@@ -543,6 +563,8 @@ export function HtmlArtifactWorkspace({
               selectedThreadId={selectedThreadId}
               highlightedThreadId={hoveredThreadId ?? selectedThreadId}
               draft={draft}
+              draftBody={draftBody}
+              onDraftBodyChange={setDraftBody}
               draftPosition={positions.get(DRAFT_TRACKING_ID)}
               draftNudge={draftNudge}
               onFrameLoad={handleFrameLoad}
@@ -554,6 +576,7 @@ export function HtmlArtifactWorkspace({
                 await runAction(async () => {
                   const result = await client.addThread(body, anchor);
                   setDraft(null);
+                  setDraftBody("");
                   setSelectedThreadId(result.thread.id);
                   return result;
                 });

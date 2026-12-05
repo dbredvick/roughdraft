@@ -235,7 +235,8 @@ describe("HtmlArtifactWorkspace", () => {
     expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
   });
 
-  it("says when a comment was made at another width and switches to it", async () => {
+  it("says when a comment was made at another width and restores that exact width", async () => {
+    // The stage is 1000px wide in these tests, so the frame shows 998px.
     currentReview = review([
       {
         id: "c1",
@@ -243,7 +244,16 @@ describe("HtmlArtifactWorkspace", () => {
         by: "user",
         at: "2026-12-05T12:00:00.000Z",
         status: "open",
-        anchor: { ...anchor, viewport: { width: 390, height: 844 } },
+        anchor: { ...anchor, viewport: { width: 500, height: 844 } },
+        replies: [],
+      },
+      {
+        id: "c2",
+        body: "Too much whitespace",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor: { ...anchor, viewport: { width: 1280, height: 800 } },
         replies: [],
       },
     ]);
@@ -256,7 +266,13 @@ describe("HtmlArtifactWorkspace", () => {
     });
 
     const madeAt = byTestId(container, "html-artifact-thread-c1-made-at");
-    expect(madeAt?.textContent).toBe("Made at 390px wide");
+    expect(madeAt?.textContent).toBe("Made at 500px wide");
+    // Wider than the window can show: say what fits instead of pretending.
+    const tooWide = byTestId(container, "html-artifact-thread-c2-made-at");
+    expect(tooWide?.tagName).toBe("DIV");
+    expect(tooWide?.textContent).toBe(
+      "Made at 1280px wide, only 998px fits here",
+    );
     expect(
       byTestId(container, "html-artifact-thread-c1-hidden"),
     ).not.toBeNull();
@@ -267,8 +283,60 @@ describe("HtmlArtifactWorkspace", () => {
       (madeAt as HTMLButtonElement).click();
     });
     const box = byTestId(container, "html-artifact-frame-box") as HTMLElement;
-    expect(box.getAttribute("data-frame-width")).toBe("mobile");
-    expect(box.style.maxWidth).toBe("392px");
+    expect(box.getAttribute("data-frame-width")).toBe("500");
+    expect(box.style.maxWidth).toBe("502px");
+    expect(byTestId(container, "html-artifact-width-custom")?.textContent).toBe(
+      "500px",
+    );
+    expect(byTestId(container, "html-artifact-thread-c1-made-at")).toBeNull();
+  });
+
+  it("keeps a half-written comment when a width change hides its element", async () => {
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
+    const typeInto = async (text: string) => {
+      const input = byTestId(
+        container,
+        "html-artifact-composer-input",
+      ) as HTMLTextAreaElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )?.set?.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await typeInto("Menu crowds the logo");
+
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "__draft", status: "hidden" }],
+    });
+    expect(byTestId(container, "html-artifact-composer-hidden")).not.toBeNull();
+    expect(
+      (
+        byTestId(
+          container,
+          "html-artifact-composer-input",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("Menu crowds the logo");
+
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "__draft", status: "anchored", rect: anchor.rect }],
+    });
+    expect(byTestId(container, "html-artifact-composer-hidden")).toBeNull();
+    expect(
+      (
+        byTestId(
+          container,
+          "html-artifact-composer-input",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("Menu crowds the logo");
   });
 
   it("keeps the draft's target when the reviewer clicks another element", async () => {

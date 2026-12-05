@@ -4,10 +4,8 @@ import {
   Check,
   ChevronRight,
   EyeOff,
-  Monitor,
+  MoveHorizontal,
   RotateCcw,
-  Smartphone,
-  Tablet,
   Trash2,
   User,
 } from "lucide-react";
@@ -17,7 +15,6 @@ import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
 import { ElementChip } from "./ArtifactFrame";
 import type { AnchorPosition } from "./artifact-protocol";
-import { layoutForWidth, madeAtDifferentWidth } from "./frame-width";
 import {
   type HtmlReviewReply,
   type HtmlReviewThread,
@@ -30,6 +27,8 @@ interface ArtifactCommentRailProps {
   frameReady: boolean;
   /** The width the artifact is rendered at now, once known. */
   frameWidth: number | null;
+  /** The widest the frame can be in this window. */
+  availableWidth: number | null;
   /** Switch the frame to the layout a comment was made at. */
   onShowAtWidth: (width: number) => void;
   selectedThreadId: string | null;
@@ -45,6 +44,7 @@ export function ArtifactCommentRail({
   positions,
   frameReady,
   frameWidth,
+  availableWidth,
   onShowAtWidth,
   selectedThreadId,
   onSelectThread,
@@ -65,7 +65,9 @@ export function ArtifactCommentRail({
       frameReady && !!thread.anchor && thread.status === "open"
         ? positions.get(thread.id)?.status
         : undefined;
-    const madeAt = thread.anchor?.viewport.width ?? 0;
+    // Any width difference can cross one of the artifact's own breakpoints,
+    // so compare pixels, not layout classes. 0 means unknown (older sidecars).
+    const madeAt = Math.round(thread.anchor?.viewport.width ?? 0);
     return (
       <ThreadCard
         key={thread.id}
@@ -73,8 +75,14 @@ export function ArtifactCommentRail({
         detached={located === "detached"}
         hidden={located === "hidden"}
         madeAtWidth={
-          frameReady && madeAtDifferentWidth(madeAt, frameWidth) ? madeAt : null
+          frameReady &&
+          madeAt > 0 &&
+          frameWidth !== null &&
+          madeAt !== Math.round(frameWidth)
+            ? madeAt
+            : null
         }
+        availableWidth={availableWidth}
         onShowAtWidth={() => onShowAtWidth(madeAt)}
         selected={thread.id === selectedThreadId}
         onSelect={() => onSelectThread(thread.id)}
@@ -131,17 +139,12 @@ export function ArtifactCommentRail({
   );
 }
 
-const LAYOUT_ICONS = {
-  desktop: Monitor,
-  tablet: Tablet,
-  mobile: Smartphone,
-};
-
 function ThreadCard({
   thread,
   detached,
   hidden,
   madeAtWidth,
+  availableWidth,
   onShowAtWidth,
   selected,
   onSelect,
@@ -156,6 +159,7 @@ function ThreadCard({
   hidden: boolean;
   /** Set when the comment was made at a different layout than shown now. */
   madeAtWidth: number | null;
+  availableWidth: number | null;
   onShowAtWidth: () => void;
   selected: boolean;
   onSelect: () => void;
@@ -226,6 +230,7 @@ function ThreadCard({
         <MadeAtWidth
           threadId={thread.id}
           width={madeAtWidth}
+          availableWidth={availableWidth}
           onShow={onShowAtWidth}
         />
       ) : null}
@@ -330,29 +335,49 @@ function ThreadCard({
 }
 
 /**
- * "Made at 390px": a comment about the phone layout can read as nonsense on
- * the desktop one. Clicking switches the frame to the width it was made at.
+ * "Made at 390px wide": a comment about the phone layout can read as nonsense
+ * on the desktop one. Clicking restores that exact width; when the window is
+ * too narrow for it, the note says how much fits instead.
  */
 function MadeAtWidth({
   threadId,
   width,
+  availableWidth,
   onShow,
 }: {
   threadId: string;
   width: number;
+  availableWidth: number | null;
   onShow: () => void;
 }) {
-  const Icon = LAYOUT_ICONS[layoutForWidth(width)];
+  const fits = availableWidth === null || width <= availableWidth;
+  const className =
+    "mt-1.5 flex items-center gap-1 rounded-[5px] px-1 py-0.5 text-[11px] leading-4 font-medium text-stone-500 dark:text-slate-400";
+  if (!fits) {
+    return (
+      <div
+        data-testid={`html-artifact-thread-${threadId}-made-at`}
+        className={className}
+      >
+        <MoveHorizontal className="size-3.5 shrink-0" />
+        Made at {width}px wide, only {Math.floor(availableWidth ?? 0)}px fits
+        here
+      </div>
+    );
+  }
   return (
     <button
       type="button"
       data-testid={`html-artifact-thread-${threadId}-made-at`}
-      title="Show the page at this width"
-      className="mt-1.5 flex items-center gap-1 rounded-[5px] px-1 py-0.5 text-[11px] leading-4 font-medium text-stone-500 hover:bg-[#EEE9E1] hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+      title={`Show the page at ${width}px`}
+      className={cn(
+        className,
+        "hover:bg-[#EEE9E1] hover:text-stone-800 dark:hover:bg-slate-700 dark:hover:text-slate-100",
+      )}
       onClick={onShow}
     >
-      <Icon className="size-3.5" />
-      Made at {Math.round(width)}px wide
+      <MoveHorizontal className="size-3.5 shrink-0" />
+      Made at {width}px wide
     </button>
   );
 }

@@ -205,7 +205,19 @@
       matches[0] && (!tag || matches[0].tagName.toLowerCase() === tag)
         ? matches[0]
         : null;
-    if (bySelector && (!text || elementText(bySelector) === text)) {
+    if (bySelector && text && elementText(bySelector) === text) {
+      return bySelector;
+    }
+    // An element with no text (an icon button, an image) has nothing to tell
+    // it apart from whatever else now sits at a structural position, so it
+    // also has to match the markup captured with the comment.
+    if (
+      bySelector &&
+      !text &&
+      typeof anchor.html === "string" &&
+      anchor.html.length > 0 &&
+      bySelector.outerHTML.slice(0, MAX_HTML_LENGTH) === anchor.html
+    ) {
       return bySelector;
     }
 
@@ -250,7 +262,10 @@
   function resolveTracked() {
     for (const { id, anchor } of tracked) {
       const cached = resolved.get(id);
-      if (!domChanged && cached && cached.isConnected) continue;
+      // The same node is the best evidence there is: keep it through reflows
+      // and DOM changes elsewhere for as long as it stays in the document.
+      if (cached?.isConnected) continue;
+      if (!domChanged && resolved.has(id)) continue;
       resolved.set(id, resolveAnchor(anchor));
     }
     domChanged = false;

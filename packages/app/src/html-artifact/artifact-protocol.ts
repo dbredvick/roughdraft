@@ -51,7 +51,7 @@ export type AppMessage =
       type: "track";
       anchors: Array<{
         id: string;
-        anchor: Pick<ElementAnchor, "selector" | "tag" | "text">;
+        anchor: Pick<ElementAnchor, "selector" | "tag" | "text" | "html">;
       }>;
     }
   | { type: "reveal"; id: string };
