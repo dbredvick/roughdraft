@@ -35,7 +35,7 @@ I reopened the same Austin Christmas Light Co draft and v1 sidecar used in the P
 
 With the review open, I swapped the first two figures on disk. The first photo changed, the legacy pin detached, and the rail kept the thread. **I'm done** showed **Sent** and the waiting worktree CLI received the comment, its original image selector and the 466 px capture width. Restoring the original bytes brought the pin back. SHA-256 matched the original for both the HTML and its sidecar after the run. The stdio MCP read returned the same saved feedback.
 
-Legacy pins with truncated markup can recover when their saved position and a unique prefix match. The old sidecar has too little information to distinguish a single replacement at that position with the same saved prefix. New pins on long, textless elements compare full-markup fingerprints. In `~/.factory/runs/f1510fbb/qa-evidence/`, compare `editorial-pr7-detached.jpg`, `editorial-fixed-pin.jpg`, and `editorial-fixed-detached-after-reorder.jpg`. The CLI receipt is `editorial-fixed-cli.log`. This follow-up used the editorial artifact and the browser suite. The other real-artifact results above are from the earlier QA pass.
+Legacy pins with truncated markup can recover when their saved position and prefix match. The old sidecar has too little information to distinguish a replacement at that position with the same saved prefix. New pins on long elements compare full-markup fingerprints. In `~/.factory/runs/f1510fbb/qa-evidence/`, compare `editorial-pr7-detached.jpg`, `editorial-fixed-pin.jpg`, and `editorial-fixed-detached-after-reorder.jpg`. The CLI receipt is `editorial-fixed-cli.log`. This follow-up used the editorial artifact and the browser suite. The other real-artifact results above are from the earlier QA pass.
 
 ## Repeated controls without IDs
 
@@ -45,7 +45,12 @@ On the rebuilt branch with fork main at `5fd03f5`, I pinned both buttons at Tabl
 
 I rechecked the legacy roofline photo at all three presets and after reload. Its note reached the waiting CLI with the original 466 px capture width, and the HTML and sidecar checksums matched before and after. On the Lighthouse report, I picked the Tools SVG path with the pointer, replied, resolved, reopened and reloaded. **I'm done** showed **Sent**, and the CLI received the note, reply and SVG selector. The scratch README also delivered its overall comment and saved it in YAML endmatter. The broader artifact and resource matrix above comes from the earlier QA passes. The before-fix screenshot, Lighthouse screenshots and CLI receipts are in `~/.factory/runs/f1510fbb/qa-evidence/`.
 
-The matcher requires distinguishing evidence captured with a new pin. If even the surrounding markup and text cannot distinguish identical controls, the thread remains detached. Sidecars created before this fix did not capture the extra ancestor context, so they cannot use it to identify a moved target.
+## Legacy sidecar and identical-card replay
+
+- **Legacy North and South cards.** I copied `legacy-labeled.html` and its v1 sidecar from `~/.factory/runs/f1510fbb/qa-evidence/` and opened them through `roughdraft-dev-f1510fbb`. The note stayed on North’s **Details** button at Desktop (61% scale), Tablet and Mobile, and after a Chrome reload. Both files matched their originals after the upgrade replay. I then deleted North from the scratch HTML. The rail reported a detached note, South had no pin, and the sidecar still matched the original. See [the v1 pin at scaled Desktop](html-artifact-review/legacy-card-attached.png) and [the detached note after deletion](html-artifact-review/legacy-card-detached.png).
+- **Two identical Service cards.** In Chrome I pressed `C`, switched to Mobile, clicked the first **Details** button and submitted a note with the keyboard and pointer. After reload the pin sat on the first card at scaled Desktop and showed its original 390 px capture width. Deleting the first card detached the note and left the surviving card without a pin. **I'm done** showed **Sent**. The waiting `open --json` command and the stdio MCP read returned the note, its original selector and viewport, and the two matches recorded at capture. See [the new pin after reload](html-artifact-review/identical-card-reloaded.png).
+
+A v1 sidecar lacks the neighboring evidence needed to follow an unkeyed control to a new position. The legacy North note detaches when the matching branch collapses to one card. A same-position replacement with the same saved evidence can still look unchanged to that older sidecar. New captures detect changes in the number of matching controls, including deletion from three identical cards to two. A byte-identical swap with the same membership count has no observable identity for a positional pin to follow.
 
 ## Checks
 
@@ -53,6 +58,8 @@ The matcher requires distinguishing evidence captured with a new pin. If even th
 - `pnpm test:e2e packages/app/e2e/html-artifact-review.spec.ts --workers=1` passed 11 Chromium cases, including the repeated footer buttons, upgrade from a v1 sidecar, disclosure collapse and reopen, and scaled Desktop and phone layouts.
 - `pnpm test:smoke --workers=1` passed 14 cases, including Markdown save and handoff.
 - `pnpm test:coverage` passed on a standalone rerun. The run alongside two browser suites hit a five-second timeout in the homepage clipboard test.
+
+The final anchor replay added a table of saved evidence and rewrites to `test/html-artifact-bridge.test.ts`. Its 68 tests passed. `pnpm check` passed lint, selector checks, 482 tests, typechecking and build. The HTML Chromium suite passed all 12 cases, including a real sidecar reload and deletion of the middle of three identical cards. The smoke suite passed all 14 cases, including Markdown review handoff, and `pnpm test:coverage` passed. The broader artifact matrix above comes from the earlier hands-on passes.
 
 ## Try it locally
 

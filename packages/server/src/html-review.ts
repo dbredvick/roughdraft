@@ -39,6 +39,7 @@ export interface HtmlElementAnchor {
   /** A distinguishing ancestor for repeated targets, or null if ambiguous. */
   ancestorContext?: { depth: number; tag: string; text: string } | null;
   markupFingerprint?: string;
+  matchCount?: number;
   /** Element box in CSS pixels, relative to the top-left of the page. */
   rect: HtmlRect;
   /** Viewport size when the comment was made; layout depends on it. */
@@ -326,6 +327,11 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
     ...(ancestorContext !== undefined ? { ancestorContext } : {}),
     ...(typeof value.markupFingerprint === "string"
       ? { markupFingerprint: truncate(value.markupFingerprint, 64) }
+      : {}),
+    ...(typeof value.matchCount === "number" &&
+    Number.isSafeInteger(value.matchCount) &&
+    value.matchCount > 0
+      ? { matchCount: value.matchCount }
       : {}),
     rect: {
       x: finiteNumber(rect.x),

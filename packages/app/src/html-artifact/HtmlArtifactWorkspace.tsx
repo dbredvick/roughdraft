@@ -342,6 +342,7 @@ export function HtmlArtifactWorkspace({
           parentText: anchor.parentText,
           ancestorContext: anchor.ancestorContext,
           markupFingerprint: anchor.markupFingerprint,
+          matchCount: anchor.matchCount,
         },
       })),
     });

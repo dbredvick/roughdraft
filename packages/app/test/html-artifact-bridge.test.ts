@@ -19,6 +19,7 @@ interface Anchor {
   text: string;
   html?: string;
   parentText?: string;
+  ancestorContext?: { depth: number; tag: string; text: string } | null;
 }
 
 interface Bridge {
@@ -43,6 +44,98 @@ function query(selector: string): Element {
   if (!element) throw new Error(`missing ${selector}`);
   return element;
 }
+
+function details(label = "Details") {
+  return `<button type="button">${label}</button>`;
+}
+
+function photo(color: string) {
+  return `<img src="data:image/svg+xml,${color}${"x".repeat(1_100)}">`;
+}
+
+const anchorCases = [
+  {
+    name: "v1 truncated photo markup",
+    version: "v1",
+    target: photo("gold"),
+    peer: photo("blue"),
+    edited: photo("red"),
+    reorder: "detached",
+  },
+  {
+    name: "v1 truncated photo markup with card IDs",
+    version: "v1",
+    target: photo("gold"),
+    peer: photo("blue"),
+    edited: photo("red"),
+    ids: true,
+    reorder: "last",
+  },
+  {
+    name: "v1 unique button label",
+    version: "v1",
+    peer: details("Export"),
+    reorder: "detached",
+  },
+  {
+    name: "v1 shared button evidence without parent context",
+    version: "v1",
+    // The saved anchor has no evidence that distinguishes a swap of these cards.
+  },
+  {
+    name: "v1 shared button evidence with card IDs",
+    version: "v1",
+    ids: true,
+    reorder: "last",
+  },
+  {
+    name: "previous capture with explicitly null ancestor context",
+    version: "null context",
+    identical: true,
+  },
+  {
+    name: "current unique button label",
+    version: "current",
+    peer: details("Export"),
+    reorder: "last",
+  },
+  {
+    name: "current shared button evidence with card IDs",
+    version: "current",
+    identical: true,
+    ids: true,
+    reorder: "last",
+  },
+  {
+    name: "current shared button evidence with distinct card labels",
+    version: "current",
+    reorder: "last",
+  },
+  {
+    name: "current indistinguishable cards",
+    version: "current",
+    identical: true,
+  },
+  {
+    name: "current three indistinguishable cards",
+    version: "current",
+    identical: true,
+    extraPeer: true,
+  },
+] as const;
+
+const anchorRewrites = anchorCases.flatMap((scenario) => {
+  const cases = [
+    { scenario, rewrite: "unchanged", expected: "first" },
+    { scenario, rewrite: "edited", expected: "detached" },
+    { scenario, rewrite: "deleted", expected: "detached" },
+    { scenario, rewrite: "regenerated", expected: "detached" },
+  ];
+  if ("reorder" in scenario) {
+    cases.push({ scenario, rewrite: "reordered", expected: scenario.reorder });
+  }
+  return cases;
+});
 
 describe("artifact bridge", () => {
   let bridge: Bridge;
@@ -131,7 +224,7 @@ describe("artifact bridge", () => {
     const menu =
       '<button aria-label="Menu"><svg viewBox="0 0 8 8"></svg></button>';
     const anchor = {
-      selector: "body > header > button:nth-of-type(1)",
+      selector: "body > header > button",
       tag: "button",
       text: "",
       html: close,
@@ -192,11 +285,11 @@ describe("artifact bridge", () => {
     expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
-  it("detaches a legacy pin when multiple marks share its saved prefix", () => {
+  it("keeps a legacy pin at its saved position while marks share its prefix", () => {
     const prefix = `M 0 0 ${"L 10 10 ".repeat(150)}`;
-    bridge = loadPage(
-      `<svg><path d="${prefix}L 20 10"></path><path d="${prefix}L 10 20"></path></svg>`,
-    );
+    const original = `<path d="${prefix}L 20 10"></path>`;
+    const peer = `<path d="${prefix}L 10 20"></path>`;
+    bridge = loadPage(`<svg>${original}${peer}</svg>`);
     const anchor = {
       selector: "body > svg > path:nth-of-type(1)",
       tag: "path",
@@ -204,6 +297,9 @@ describe("artifact bridge", () => {
       html: query("path").outerHTML.slice(0, 1_000),
     };
 
+    expect.soft(bridge.resolveAnchor(anchor)).toBe(query("path:first-child"));
+
+    loadPage(`<svg>${peer}</svg>`);
     expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
@@ -265,14 +361,64 @@ describe("artifact bridge", () => {
     expect(bridge.resolveAnchor(southAnchor)).toBe(query("#south button"));
   });
 
-  it("keeps an indistinguishable pin detached when one of its copies is removed", () => {
-    const card = "<article><footer><button>Details</button></footer></article>";
-    bridge = loadPage(`${card}${card}`);
-    const anchor = bridge.describeElement(query("article:first-child button"));
-    expect(bridge.resolveAnchor(anchor)).toBeNull();
+  it.each(
+    anchorRewrites,
+  )("resolves $scenario.name on $rewrite HTML as $expected", ({
+    scenario,
+    rewrite,
+    expected,
+  }) => {
+    const targetMarkup = "target" in scenario ? scenario.target : details();
+    const peerMarkup = "peer" in scenario ? scenario.peer : details();
+    const editedMarkup =
+      "edited" in scenario ? scenario.edited : details("More");
+    const card = (region: "North" | "South", control: string) => {
+      const id = "ids" in scenario ? ` id="${region.toLowerCase()}"` : "";
+      const label = "identical" in scenario ? "Service" : region;
+      return `<article${id}><h2>${label}</h2><footer>${control}</footer></article>`;
+    };
+    const north = card("North", targetMarkup);
+    const south = card("South", peerMarkup);
+    const peers = "extraPeer" in scenario ? south + south : south;
+    bridge = loadPage(north + peers);
+    const target = query("article:first-child footer > *");
+    const tag = target.tagName.toLowerCase();
+    const legacySelector =
+      "ids" in scenario
+        ? `#north > footer > ${tag}`
+        : `body > article:nth-of-type(1) > footer > ${tag}`;
+    const legacy = {
+      selector: legacySelector,
+      tag,
+      text: target.textContent ?? "",
+      html: target.outerHTML.slice(0, 1_000),
+    };
+    const captured = {
+      v1: () => legacy,
+      "null context": () => ({
+        ...legacy,
+        parentText: "Details",
+        ancestorContext: null,
+      }),
+      current: () => bridge.describeElement(target),
+    }[scenario.version]();
+    const anchor = JSON.parse(JSON.stringify(captured)) as Anchor;
 
-    loadPage(card);
-    expect(bridge.resolveAnchor(anchor)).toBeNull();
+    loadPage(
+      {
+        unchanged: north + peers,
+        reordered: peers + north,
+        edited: card("North", editedMarkup) + peers,
+        deleted: peers,
+        regenerated:
+          '<main><section><button type="button" class="regenerated">Details</button></section></main>',
+      }[rewrite] ?? "",
+    );
+    const element =
+      expected === "detached"
+        ? null
+        : query(`article:${expected}-child footer > ${tag}`);
+    expect(bridge.resolveAnchor(anchor)).toBe(element);
   });
 
   it("still requires distinguishing button markup after only one label remains", () => {

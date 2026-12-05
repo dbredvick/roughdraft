@@ -223,6 +223,48 @@ test.describe("HTML artifact review", () => {
     await expect(pin).toHaveCount(0);
   });
 
+  test("restores a pin on identical cards and detaches it when its card is removed", async ({
+    page,
+  }) => {
+    const card =
+      '<article><h2>Service</h2><footer><button type="button">Details</button></footer></article>';
+    const artifact = "identical-cards.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, card.repeat(3));
+    await openArtifact(page, artifactPath);
+
+    const details = artifactFrame(page).getByRole("button", {
+      name: "Details",
+    });
+    const original = details.nth(1);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await original.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Review the middle Details button");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    await expect(pin).toBeVisible();
+    await page.reload();
+    await expect(pin).toBeVisible();
+    const [pinBounds, buttonBounds] = await Promise.all([
+      pin.boundingBox(),
+      original.boundingBox(),
+    ]);
+    if (!pinBounds || !buttonBounds) throw new Error("Missing pin or button");
+    expect(pinBounds.y + pinBounds.height).toBeGreaterThan(buttonBounds.y);
+    expect(pinBounds.y + pinBounds.height).toBeLessThan(
+      buttonBounds.y + buttonBounds.height,
+    );
+
+    writeProjectFile(projectDir, artifact, card.repeat(2));
+    await expect(details).toHaveCount(2);
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
   test("hides a pin while its native disclosure is closed", async ({
     page,
   }) => {

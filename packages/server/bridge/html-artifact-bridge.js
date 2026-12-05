@@ -121,7 +121,10 @@
   function buildSelector(element) {
     const direct = idSelector(element) || attributeSelector(element);
     if (direct) return direct;
+    return structuralSelector(element);
+  }
 
+  function structuralSelector(element) {
     const segments = [];
     let current = element;
     while (current && current !== document.documentElement) {
@@ -217,7 +220,9 @@
         markup.startsWith(html) && fingerprintMarkup(markup) === fingerprint
       );
     }
-    return html.length < MAX_HTML_LENGTH && markup === html;
+    return html.length === MAX_HTML_LENGTH
+      ? markup.startsWith(html)
+      : markup === html;
   }
 
   function anchorScope(selector) {
@@ -234,10 +239,10 @@
   }
 
   function matchingElements(scope, tag, text, html, fingerprint) {
-    return Array.from(scope.getElementsByTagName(tag)).filter((candidate) =>
-      text
-        ? elementText(candidate) === text
-        : hasMatchingMarkup(candidate, html, fingerprint),
+    return Array.from(scope.getElementsByTagName(tag)).filter(
+      (candidate) =>
+        (!text || elementText(candidate) === text) &&
+        (html ? hasMatchingMarkup(candidate, html, fingerprint) : !!text),
     );
   }
 
@@ -248,33 +253,26 @@
     const text = elementText(element);
     const markup = element.outerHTML;
     const html = markup.slice(0, MAX_HTML_LENGTH);
-    let markupFingerprint =
-      !text && markup.length >= MAX_HTML_LENGTH
-        ? fingerprintMarkup(markup)
-        : null;
+    const markupFingerprint =
+      markup.length >= MAX_HTML_LENGTH ? fingerprintMarkup(markup) : null;
     const scope = !isStableSelector(selector) && anchorScope(selector);
     const candidates = scope
       ? matchingElements(scope, tag, text, html, markupFingerprint)
       : [];
     const context =
       candidates.length > 1 ? contextText(element.parentElement) : null;
-    let ancestorContext;
-    if (context !== null) {
-      let peers = candidates.filter(
-        (candidate) =>
-          candidate !== element &&
-          contextText(candidate.parentElement) === context,
-      );
-      if (text && peers.length > 0) {
-        markupFingerprint = fingerprintMarkup(markup);
-        peers = peers.filter((peer) =>
-          hasMatchingMarkup(peer, html, markupFingerprint),
-        );
-      }
-      if (peers.length > 0) {
-        ancestorContext = findAncestorContext(element, peers, scope);
-      }
-    }
+    const peers =
+      context === null
+        ? []
+        : candidates.filter(
+            (candidate) =>
+              candidate !== element &&
+              contextText(candidate.parentElement) === context,
+          );
+    const ancestorContext = peers.length
+      ? findAncestorContext(element, peers, scope)
+      : undefined;
+    const matchCount = ancestorContext ? 1 : peers.length + 1;
     const pointX =
       rect.width > 0 && typeof clientX === "number"
         ? (clientX - rect.left) / rect.width
@@ -291,6 +289,7 @@
       ...(context !== null ? { parentText: context } : {}),
       ...(ancestorContext !== undefined ? { ancestorContext } : {}),
       ...(markupFingerprint ? { markupFingerprint } : {}),
+      ...(scope ? { matchCount } : {}),
       rect: {
         x: rect.left + window.scrollX,
         y: rect.top + window.scrollY,
@@ -309,7 +308,10 @@
   // itself; a structural path (`body > main > button:nth-of-type(2)`) only
   // names a position, which some other element can take over after a rewrite.
   function isStableSelector(selector) {
-    return !selector.includes(" > ");
+    return !(
+      selector.startsWith("body > ") ||
+      (selector.startsWith("#") && selector.includes(" > "))
+    );
   }
 
   function elementBySelector(selector, tag) {
@@ -322,8 +324,6 @@
     return null;
   }
 
-  // A stable identity survives a text edit. A positional selector only says
-  // where the element used to be, so find a unique content match instead.
   function resolveAnchor(anchor) {
     if (!anchor || typeof anchor.selector !== "string") return null;
     const tag = String(anchor.tag || "").toLowerCase();
@@ -332,24 +332,16 @@
     }
 
     const scope = anchorScope(anchor.selector);
-    if (!scope || anchor.ancestorContext === null) return null;
+    if (!scope) return null;
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
     const html = anchor.html;
-    if (
-      !text &&
+    const hasParentContext = typeof anchor.parentText === "string";
+    const legacyMarkup =
+      !!html &&
+      anchor.matchCount === undefined &&
+      !hasParentContext &&
       !anchor.markupFingerprint &&
-      html?.length === MAX_HTML_LENGTH
-    ) {
-      // Older sidecars only had a prefix for long markup. Use it at the
-      // saved position if no other element in the original scope shares it.
-      const element = elementBySelector(anchor.selector, tag);
-      if (!element?.outerHTML.startsWith(html)) return null;
-      const ambiguous = Array.from(scope.getElementsByTagName(tag)).some(
-        (candidate) =>
-          candidate !== element && candidate.outerHTML.startsWith(html),
-      );
-      return ambiguous ? null : element;
-    }
+      anchor.ancestorContext === undefined;
 
     let candidates = matchingElements(
       scope,
@@ -358,16 +350,9 @@
       html,
       anchor.markupFingerprint,
     );
-    if (typeof anchor.parentText === "string") {
+    if (hasParentContext) {
       candidates = candidates.filter(
         (element) => contextText(element.parentElement) === anchor.parentText,
-      );
-    }
-    // A text anchor carries a fingerprint when its label and parent text
-    // were insufficient at capture. Keep requiring it as peers disappear.
-    if (candidates.length > 1 || (text && anchor.markupFingerprint)) {
-      candidates = candidates.filter((element) =>
-        hasMatchingMarkup(element, html, anchor.markupFingerprint),
       );
     }
     if (anchor.ancestorContext) {
@@ -375,7 +360,29 @@
         matchesAncestorContext(element, anchor.ancestorContext, scope),
       );
     }
-    return candidates.length === 1 ? candidates[0] : null;
+    if (
+      anchor.matchCount !== undefined &&
+      candidates.length !== anchor.matchCount
+    ) {
+      return null;
+    }
+
+    if (
+      legacyMarkup ||
+      anchor.ancestorContext === null ||
+      candidates.length > 1
+    ) {
+      // The index was part of the captured structure. On deletion a CSS
+      // query with :nth-of-type(1) can still match a former sibling that is
+      // now alone, but its canonical selector will have lost that index.
+      const atPosition = elementBySelector(anchor.selector, tag);
+      return atPosition &&
+        candidates.includes(atPosition) &&
+        structuralSelector(atPosition) === anchor.selector
+        ? atPosition
+        : null;
+    }
+    return candidates[0] ?? null;
   }
 
   Object.defineProperty(window, "__roughdraftArtifactBridge", {

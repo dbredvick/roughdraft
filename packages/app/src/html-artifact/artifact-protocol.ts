@@ -30,6 +30,7 @@ export interface ElementAnchor {
   parentText?: string;
   ancestorContext?: { depth: number; tag: string; text: string } | null;
   markupFingerprint?: string;
+  matchCount?: number;
   rect: FrameRect;
   viewport: { width: number; height: number };
   point: { x: number; y: number };
@@ -63,6 +64,7 @@ export type AppMessage =
           | "parentText"
           | "ancestorContext"
           | "markupFingerprint"
+          | "matchCount"
         >;
       }>;
     }
@@ -130,6 +132,11 @@ function parseAnchor(value: unknown): ElementAnchor | null {
     ancestorContext: parseAncestorContext(value.ancestorContext),
     ...(typeof value.markupFingerprint === "string"
       ? { markupFingerprint: text(value.markupFingerprint, 64) }
+      : {}),
+    ...(typeof value.matchCount === "number" &&
+    Number.isSafeInteger(value.matchCount) &&
+    value.matchCount > 0
+      ? { matchCount: value.matchCount }
       : {}),
     rect,
     viewport: {
