@@ -114,7 +114,17 @@ test.describe("HTML artifact review", () => {
     // Roughdraft never writes to the artifact itself.
     expect(readProjectFile(projectDir, "pricing.html")).toBe(dashboardFixture);
 
-    // The pin stays with the element when the artifact scrolls.
+    // The pin stays with the element when the artifact scrolls. A narrow
+    // window shows the desktop layout scaled down, so 60 artifact pixels can
+    // be fewer on screen.
+    const frameScale = await page
+      .getByTestId("html-artifact-frame")
+      .evaluate((element) => {
+        const frameElement = element as HTMLIFrameElement;
+        return (
+          frameElement.getBoundingClientRect().width / frameElement.offsetWidth
+        );
+      });
     const pinBefore = await page
       .getByTestId("html-artifact-pin-c1")
       .boundingBox();
@@ -127,7 +137,7 @@ test.describe("HTML artifact review", () => {
         async () =>
           (await page.getByTestId("html-artifact-pin-c1").boundingBox())?.y,
       )
-      .toBeCloseTo((pinBefore?.y ?? 0) - 60, 0);
+      .toBeCloseTo((pinBefore?.y ?? 0) - 60 * frameScale, 0);
 
     // Leave comment mode: the artifact is interactive again.
     await page.keyboard.press("Escape");
@@ -272,9 +282,11 @@ test.describe("HTML artifact review", () => {
     await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
       "Like 'Monthly prices'",
     );
-    expect(
-      readReview(projectDir, "pricing.html").threads[0].replies,
-    ).toHaveLength(1);
+    await expect
+      .poll(
+        () => readReview(projectDir, "pricing.html").threads[0].replies.length,
+      )
+      .toBe(1);
   });
 
   test("comments on the phone layout and re-anchors pins at each frame width @smoke", async ({
@@ -393,6 +405,127 @@ test.describe("HTML artifact review", () => {
     await expect(
       page.getByTestId("html-artifact-width-mobile"),
     ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("shows the true desktop layout on a laptop-width window, scaled to fit, with pins on their elements", async ({
+    page,
+  }) => {
+    // A 1280px window leaves the stage ~900px after the comment rail. Desktop
+    // must still lay the artifact out at 1280px, not fall into its tablet
+    // breakpoint.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "layout.html",
+      `<!doctype html><title>Layout</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { margin: 0; font: 16px system-ui; }
+  main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; padding: 24px; }
+  @media (max-width: 1023px) { main { grid-template-columns: 1fr; } }
+</style>
+<main><section data-testid="layout-one">One</section>
+<section data-testid="layout-two">Two</section>
+<section data-testid="layout-three">Three</section></main>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await expect(frame.getByTestId("layout-three")).toBeVisible();
+
+    // Playwright's boundingBox() ignores the iframe's CSS transform, so work
+    // out where an artifact element is drawn on screen from the frame's own
+    // rect and the scale.
+    const screenBox = async (testId: string) => {
+      const outer = await page
+        .getByTestId("html-artifact-frame")
+        .evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return { x: rect.x, y: rect.y, width: rect.width };
+        });
+      const inner = await frame.getByTestId(testId).evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          viewport: window.innerWidth,
+        };
+      });
+      const scale = outer.width / inner.viewport;
+      return {
+        x: outer.x + inner.x * scale,
+        y: outer.y + inner.y * scale,
+        width: inner.width * scale,
+        height: inner.height * scale,
+        scale,
+      };
+    };
+    const innerWidth = () =>
+      frame.getByTestId("layout-one").evaluate(() => window.innerWidth);
+    expect(await innerWidth()).toBe(1280);
+    const stage = await page.getByTestId("html-artifact-stage").boundingBox();
+    expect(stage?.width).toBeLessThan(1280);
+    await expect(page.getByTestId("html-artifact-frame-scale")).toBeVisible();
+
+    // Three columns side by side: the desktop layout, not the stacked one.
+    const one = await frame.getByTestId("layout-one").boundingBox();
+    const three = await frame.getByTestId("layout-three").boundingBox();
+    expect(one && three && Math.abs(one.y - three.y) < 1).toBe(true);
+
+    // Hover and pick land on the element under the pointer, and the pin
+    // sits on it in screen space.
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    const target = frame.getByTestId("layout-three");
+    const highlight = page.getByTestId("html-artifact-hover-highlight");
+    // Comment mode reaches the frame asynchronously; move until it reports.
+    await expect(async () => {
+      await target.hover({ position: { x: 4, y: 4 } });
+      await target.hover();
+      await expect(highlight).toBeVisible({ timeout: 500 });
+    }).toPass();
+    const targetBox = await screenBox("layout-three");
+    expect(targetBox.scale).toBeLessThan(0.9);
+    const hover = await highlight.boundingBox();
+    expect(hover).toBeTruthy();
+    if (!hover) return;
+    expect(Math.abs(hover.x - targetBox.x)).toBeLessThan(2);
+    expect(Math.abs(hover.width - targetBox.width)).toBeLessThan(2);
+    await target.click();
+    await expect(frame.getByTestId("layout-three")).toBeVisible();
+    const composer = await page
+      .getByTestId("html-artifact-composer")
+      .boundingBox();
+    const stageBox = await page
+      .getByTestId("html-artifact-stage")
+      .boundingBox();
+    expect(composer && stageBox).toBeTruthy();
+    if (!composer || !stageBox) return;
+    expect(composer.x + composer.width).toBeLessThanOrEqual(
+      stageBox.x + stageBox.width + 1,
+    );
+    await page.getByTestId("html-artifact-composer-input").fill("Tighten");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    const pin = await page.getByTestId("html-artifact-pin-c1").boundingBox();
+    expect(pin).toBeTruthy();
+    if (!pin) return;
+    expect(pin.x).toBeGreaterThan(targetBox.x - 2);
+    expect(pin.x).toBeLessThan(targetBox.x + targetBox.width + 2);
+    expect(pin.y + pin.height).toBeGreaterThan(targetBox.y - 2);
+    expect(pin.y + pin.height).toBeLessThan(targetBox.y + targetBox.height + 2);
+    // The handoff tells the agent the comment was made on the desktop layout.
+    await expect
+      .poll(
+        () =>
+          readReview(projectDir, "layout.html")?.threads[0]?.anchor.viewport
+            .width,
+      )
+      .toBe(1280);
+
+    // Mobile fits as is, so it renders at actual size.
+    await page.getByTestId("html-artifact-width-mobile").click();
+    await expect.poll(innerWidth).toBe(390);
+    await expect(page.getByTestId("html-artifact-frame-scale")).toBeHidden();
   });
 
   test("keeps review on the opened artifact when the page links or navigates elsewhere", async ({

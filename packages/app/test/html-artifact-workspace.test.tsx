@@ -267,12 +267,9 @@ describe("HtmlArtifactWorkspace", () => {
 
     const madeAt = byTestId(container, "html-artifact-thread-c1-made-at");
     expect(madeAt?.textContent).toBe("Made at 500px wide");
-    // Wider than the window can show: say what fits instead of pretending.
-    const tooWide = byTestId(container, "html-artifact-thread-c2-made-at");
-    expect(tooWide?.tagName).toBe("DIV");
-    expect(tooWide?.textContent).toBe(
-      "Made at 1280px wide. This window fits up to 998px.",
-    );
+    // Desktop is laid out at 1280px even on this 998px stage (scaled down to
+    // fit), so a comment made at 1280px needs no note.
+    expect(byTestId(container, "html-artifact-thread-c2-made-at")).toBeNull();
     expect(
       byTestId(container, "html-artifact-thread-c1-hidden"),
     ).not.toBeNull();
@@ -289,6 +286,55 @@ describe("HtmlArtifactWorkspace", () => {
       "500px",
     );
     expect(byTestId(container, "html-artifact-thread-c1-made-at")).toBeNull();
+  });
+
+  it("lays Desktop out at its full width and scales it, pins and all, to fit the stage", async () => {
+    // The stage is 1000px wide in these tests: 998px inside its border.
+    const scale = 998 / 1280;
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Too much whitespace",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor: { ...anchor, viewport: { width: 1280, height: 800 } },
+        replies: [],
+      },
+    ]);
+    const frame = await render();
+    expect(frame.style.width).toBe("1280px");
+    expect(frame.style.transform).toBe(`scale(${scale})`);
+    const box = byTestId(container, "html-artifact-frame-box") as HTMLElement;
+    expect(box.style.maxWidth).toBe("1000px");
+    expect(byTestId(container, "html-artifact-frame-scale")?.textContent).toBe(
+      "78%",
+    );
+
+    await fromFrame(frame, ARTIFACT_READY);
+    const rect = { x: 400, y: 200, width: 100, height: 40 };
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "c1", status: "anchored", rect }],
+    });
+    // The bridge reports artifact pixels; the pin is drawn in screen pixels.
+    const pin = byTestId(container, "html-artifact-pin-c1") as HTMLElement;
+    const point = {
+      x: (rect.x + rect.width * anchor.point.x) * scale,
+      y: (rect.y + rect.height * anchor.point.y) * scale,
+    };
+    expect(Number.parseFloat(pin.style.left)).toBeCloseTo(point.x, 3);
+    expect(Number.parseFloat(pin.style.top)).toBeCloseTo(point.y, 3);
+
+    // Mobile fits as is: actual size, no scale.
+    await act(async () => {
+      (
+        byTestId(container, "html-artifact-width-mobile") as HTMLButtonElement
+      ).click();
+    });
+    expect(frame.style.width).toBe("390px");
+    expect(frame.style.transform).toBe("");
+    expect(byTestId(container, "html-artifact-frame-scale")).toBeNull();
   });
 
   it("keeps a half-written comment when a width change hides its element", async () => {
