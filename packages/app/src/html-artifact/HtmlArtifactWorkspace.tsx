@@ -272,6 +272,7 @@ export function HtmlArtifactWorkspace({
     : null;
 
   const leaveArtifact = useCallback((next: FrameLocation) => {
+    frameLocationRef.current = next;
     setFrameLocation(next);
     setHoverRect(null);
     setDraft(null);
@@ -293,6 +294,9 @@ export function HtmlArtifactWorkspace({
 
       if (message.type === "ready") {
         if (expectedFramePath && samePath(message.path, expectedFramePath)) {
+          // Messages that follow in the same task (the page's parts, first
+          // pin positions) must not wait for a render to be accepted.
+          frameLocationRef.current = "artifact";
           setFrameLocation("artifact");
         } else {
           leaveArtifact("elsewhere");

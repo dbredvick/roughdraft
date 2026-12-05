@@ -141,7 +141,7 @@ Before creating or updating a PR:
 
 ## Plan Writing Workflow
 
-When the user asks for a plan, write the plan as a Markdown file in `.context/` so it is easy to review, revise, and keep out of commits.
+When the user asks for a plan, write the plan as a single self-contained HTML artifact in `.context/` so it is easy to review, revise, and keep out of commits. Run `"$roughdraft_cmd" help plan` (below) for how to write one and an example. If the user asks for a Markdown plan, write Markdown instead and use the CriticMarkup flow.
 
 Before writing the plan:
 
@@ -151,10 +151,11 @@ Before writing the plan:
 
 Plan file guidelines:
 
-- Use a concrete, task-specific filename such as `.context/markdown-smoke-tests-plan.md`.
+- Use a concrete, task-specific filename such as `.context/markdown-smoke-tests-plan.html`.
 - Include goals, non-goals, proposed file changes, test strategy, risks, and suggested implementation order.
 - Keep product-boundary decisions aligned with the ADRs; if the plan needs to change a recorded decision, call that out explicitly.
-- Use CriticMarkup for inline review notes when helpful.
+- Put a stable `id` on every section, list item, table row, figure and option, and keep those ids when you revise the plan, so review comments follow them.
+- In a Markdown plan, use CriticMarkup for inline review notes when helpful.
 
 After writing the plan, open it in Roughdraft for review:
 
@@ -163,10 +164,10 @@ worktree_root="$(git rev-parse --show-toplevel)"
 worktree_name="$(basename "$worktree_root")"
 roughdraft_cmd="roughdraft-dev-$worktree_name"
 "$roughdraft_cmd" start
-"$roughdraft_cmd" open "$worktree_root/.context/<plan-file>.md"
+"$roughdraft_cmd" open "$worktree_root/.context/<plan-file>.html"
 ```
 
-After the user finishes reviewing in Roughdraft, read the plan file from disk and address any CriticMarkup feedback before implementing.
+When the review comes back, the waiting command prints the open comments. Revise the plan, reply to every thread and resolve the ones you handled (`"$roughdraft_cmd" reply` / `resolve`), then open it again. Go around until the review comes back with no open comments before implementing. For a Markdown plan, read the file from disk and address the CriticMarkup feedback instead.
 
 ## Implementation Notes Workflow
 

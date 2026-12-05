@@ -243,9 +243,11 @@
     const heading = element.querySelector(
       "h1, h2, h3, h4, h5, h6, summary, caption, figcaption, legend",
     );
+    // Rendered text keeps table cells and blocks apart ("2 Add the route",
+    // not "2Add the route").
     const label =
       normalizeText(heading?.textContent) ||
-      normalizeText(element.textContent) ||
+      elementText(element) ||
       element.getAttribute("aria-label") ||
       element.getAttribute("title") ||
       "";
