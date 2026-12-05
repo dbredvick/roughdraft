@@ -707,6 +707,26 @@ describe("artifact bridge, parts between review rounds", () => {
     expect(byId(bridge.describeParts()).note?.hash).toBe(before.note?.hash);
   });
 
+  // QA on PR #9: un-indenting one line of code changes what it means, so it
+  // must read as a change even though the words are the same.
+  it.each([
+    ["a <pre> block", "<pre><code>", "</code></pre>"],
+    [
+      "an element styled white-space: pre",
+      '<div style="white-space: pre">',
+      "</div>",
+    ],
+  ])("counts whitespace inside %s as content", (_name, open, close) => {
+    const code = (body: string) =>
+      `<section id="snapshot"><h2>Snapshot</h2>${open}${body}${close}</section>`;
+    bridge = loadPage(code("if retry:\n    reload()\n    save_snapshot()"));
+    const before = byId(bridge.describeParts());
+    loadPage(code("if retry:\n    reload()\nsave_snapshot()"));
+    expect(byId(bridge.describeParts()).snapshot?.hash).not.toBe(
+      before.snapshot?.hash,
+    );
+  });
+
   it("leaves out ids that are duplicated", () => {
     bridge = loadPage('<p id="a">One</p><p id="a">Two</p><p id="b">Three</p>');
     expect(bridge.describeParts().map((part) => part.id)).toEqual(["b"]);

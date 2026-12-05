@@ -82,3 +82,7 @@ So: roughly one comment in four wanted a text selection, and those were the nits
 ## QA retest on PR #9: a one-section plan
 
 QA found that `<main><section id="summary">…</section></main>` lost its id. The section is the only child of `<main>`, and the page-frame rule then treated it as the frame, so a comment on its paragraph saved no `id`, and it came loose when the paragraph was rewritten. The frame exception is now tag-based: any `<main>`, plus generic `<div>`s in `<body>`'s single-child chain. A section, article, list item or figure is always a part. On the worktree CLI with QA's fixture, the sidecar now saves `id: summary`, the handoff prints it, and after the rewrite the pin widens to the section with the "rewritten" note. See [the reopened view](html-planning-loop/one-section-plan-widened.png).
+
+## QA retest on PR #9: indentation in code
+
+QA un-indented one line inside a `<pre><code>` block, which moved `save_snapshot()` out of an `if`. Round 2 said "No changes to the page." because the fingerprint collapsed whitespace everywhere. Whitespace is now kept as content wherever the page renders it (`<pre>`, `<textarea>`, `white-space: pre…`). On the worktree CLI, the same edit now shows "Page: 1 changed." with the section listed. Replaying the five drafts from the real session gives exactly the counts reported above, so the change adds no noise. The same retest found the round label clipped to "Ro…" next to a long filename at 390 px. Now the filename truncates and "Round N" stays whole.
