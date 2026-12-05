@@ -69,6 +69,14 @@ interface ArtifactFrameProps {
   frameKey: number;
   title: string;
   frameRef: React.RefObject<HTMLIFrameElement | null>;
+  /** The width the artifact is laid out at, once the stage is measured. */
+  layoutWidth: number | null;
+  /**
+   * Screen pixels per artifact pixel. Below 1 the frame is drawn smaller than
+   * its layout width; rects from the bridge are in artifact pixels and are
+   * multiplied by this before anything is drawn over the frame.
+   */
+  scale: number;
   commenting: boolean;
   hoverRect: FrameRect | null;
   positions: Map<string, AnchorPosition>;
@@ -98,6 +106,8 @@ export function ArtifactFrame({
   frameKey,
   title,
   frameRef,
+  layoutWidth,
+  scale,
   commenting,
   hoverRect,
   positions,
@@ -135,12 +145,19 @@ export function ArtifactFrame({
   const insideFrame = (x: number, y: number) =>
     x >= 0 && y >= 0 && x <= overlaySize.width && y <= overlaySize.height;
 
+  const toScreen = (rect: FrameRect): FrameRect => ({
+    x: rect.x * scale,
+    y: rect.y * scale,
+    width: rect.width * scale,
+    height: rect.height * scale,
+  });
+  const hoverBox = hoverRect ? toScreen(hoverRect) : null;
   const highlightedPosition = highlightedThreadId
     ? positions.get(highlightedThreadId)
     : undefined;
   const draftPoint =
     draft && draftPosition?.status === "anchored"
-      ? pinPoint(draftPosition.rect, draft.anchor.point)
+      ? pinPoint(toScreen(draftPosition.rect), draft.anchor.point)
       : null;
 
   return (
@@ -162,22 +179,32 @@ export function ArtifactFrame({
         sandbox={ARTIFACT_FRAME_SANDBOX}
         referrerPolicy="no-referrer"
         onLoad={onFrameLoad}
-        className="block h-full w-full border-0 bg-white"
+        className="block h-full w-full origin-top-left border-0 bg-white"
+        style={
+          layoutWidth === null
+            ? undefined
+            : {
+                width: layoutWidth,
+                // Tall enough that, once scaled, it still fills the stage.
+                height: `${100 / scale}%`,
+                transform: scale === 1 ? undefined : `scale(${scale})`,
+              }
+        }
       />
       <div
         ref={overlayRef}
         data-testid="html-artifact-overlay"
         className="pointer-events-none absolute inset-0 overflow-hidden"
       >
-        {commenting && hoverRect ? (
+        {commenting && hoverBox ? (
           <div
             data-testid="html-artifact-hover-highlight"
             className={highlightStyle}
             style={{
-              left: hoverRect.x,
-              top: hoverRect.y,
-              width: hoverRect.width,
-              height: hoverRect.height,
+              left: hoverBox.x,
+              top: hoverBox.y,
+              width: hoverBox.width,
+              height: hoverBox.height,
             }}
           />
         ) : null}
@@ -186,17 +213,17 @@ export function ArtifactFrame({
             data-testid="html-artifact-thread-highlight"
             className={highlightStyle}
             style={{
-              left: highlightedPosition.rect.x,
-              top: highlightedPosition.rect.y,
-              width: highlightedPosition.rect.width,
-              height: highlightedPosition.rect.height,
+              left: highlightedPosition.rect.x * scale,
+              top: highlightedPosition.rect.y * scale,
+              width: highlightedPosition.rect.width * scale,
+              height: highlightedPosition.rect.height * scale,
             }}
           />
         ) : null}
         {openThreads.map((thread) => {
           const position = positions.get(thread.id);
           if (!thread.anchor || position?.status !== "anchored") return null;
-          const point = pinPoint(position.rect, thread.anchor.point);
+          const point = pinPoint(toScreen(position.rect), thread.anchor.point);
           if (!insideFrame(point.x, point.y)) return null;
           const isSelected = thread.id === selectedThreadId;
           return (
