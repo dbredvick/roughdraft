@@ -746,6 +746,56 @@ describe("createApp", () => {
     ).toBe("png bytes");
   });
 
+  it("serves images from dot-directories but never dotfiles", async () => {
+    // Plans often live under dot-directories (~/.claude/plans, .context/), and
+    // pasted images land in .roughdraft-assets/. Those must load; secrets such
+    // as .env must not.
+    const dotProjectDir = path.join(projectDir, ".claude", "plans");
+    fs.mkdirSync(path.join(dotProjectDir, ".context"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dotProjectDir, ".context", "diagram.png"),
+      "diagram bytes",
+    );
+    fs.writeFileSync(path.join(dotProjectDir, ".env"), "SECRET=1\n");
+
+    const { app } = createApp({ homeDir, staticDirPath: projectDir });
+    const getText = (url: string) =>
+      request(app)
+        .get(url)
+        .buffer(true)
+        .parse((res, done) => {
+          let body = "";
+          res.on("data", (chunk) => {
+            body += chunk;
+          });
+          res.on("end", () => done(null, body));
+        });
+    const getFile = (filePath: string) =>
+      getText(
+        `/api/files?projectPath=${encodeURIComponent(dotProjectDir)}&path=${encodeURIComponent(filePath)}`,
+      );
+
+    const image = await getFile(".context/diagram.png");
+    expect(image.status).toBe(200);
+    expect(image.body).toBe("diagram bytes");
+
+    const upload = await request(app)
+      .post("/api/assets")
+      .send({
+        projectPath: dotProjectDir,
+        filename: "sketch.png",
+        mimeType: "image/png",
+        dataBase64: Buffer.from("png bytes").toString("base64"),
+      });
+    expect(upload.status).toBe(201);
+    const uploaded = await getText(upload.body.previewUrl);
+    expect(uploaded.status).toBe(200);
+    expect(uploaded.body).toBe("png bytes");
+
+    expect((await getFile(".env")).status).toBe(404);
+    expect((await getFile(".context")).status).toBe(404);
+  });
+
   it("advertises remote-document support in the status capabilities", async () => {
     const { app } = createApp({ homeDir, staticDirPath: projectDir });
     const response = await request(app).get("/api/status");
