@@ -78,9 +78,15 @@ export function ArtifactCommentRail({
 }: ArtifactCommentRailProps) {
   const [showResolved, setShowResolved] = useState(false);
   const openThreads = threads.filter((thread) => thread.status === "open");
-  const resolvedThreads = threads.filter(
-    (thread) => thread.status === "resolved",
-  );
+  // Threads the agent resolved since the last round come first, ahead of
+  // ones settled in earlier rounds.
+  const resolvedThreads = threads
+    .filter((thread) => thread.status === "resolved")
+    .sort(
+      (left, right) =>
+        Number(roundStatuses.get(right.id) === "resolved") -
+        Number(roundStatuses.get(left.id) === "resolved"),
+    );
   // What the agent resolved since the reviewer's last round is half of what
   // they came back to see, so it is never tucked away behind the toggle.
   const resolvedThisRound = resolvedThreads.filter(
@@ -320,7 +326,11 @@ function ThreadCard({
           className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[11.5px] leading-4 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
         >
           <AlertTriangle className="mt-px size-3.5 shrink-0" />
-          <span>Couldn't find where this comment was pinned.</span>
+          <span>
+            {thread.anchor?.id
+              ? "The part this was pinned to is no longer on the page."
+              : "Couldn't find where this comment was pinned."}
+          </span>
         </div>
       ) : null}
       <div className="mt-2 space-y-2.5">
@@ -523,6 +533,11 @@ function RoundTag({
   );
 }
 
+// A long list of changed parts would push the threads out of sight, and the
+// threads are what the reviewer came back to answer. The bars on the page
+// still mark every change.
+const COLLAPSED_PART_ROWS = 6;
+
 const PART_CHANGE_STYLES = {
   changed: { label: "Changed", bar: "bg-sky-500" },
   added: { label: "New", bar: "bg-emerald-500" },
@@ -553,6 +568,7 @@ function RoundSummary({
   onSelectPart: (partId: string) => void;
   onHoverPart: (partId: string | null) => void;
 }) {
+  const [listExpanded, setListExpanded] = useState(false);
   const counts = { answered: 0, resolved: 0, unanswered: 0 };
   for (const status of roundStatuses.values()) counts[status] += 1;
   const threadParts = [
@@ -560,16 +576,17 @@ function RoundSummary({
     counts.answered ? `${counts.answered} replied to` : null,
     counts.unanswered ? `${counts.unanswered} without a reply` : null,
   ].filter(Boolean);
+  // New and removed parts first: they change the shape of the plan.
   const rows = partChanges
     ? [
-        ...partChanges.changed.map((part) => ({
-          part,
-          kind: "changed" as const,
-        })),
         ...partChanges.added.map((part) => ({ part, kind: "added" as const })),
         ...partChanges.removed.map((part) => ({
           part,
           kind: "removed" as const,
+        })),
+        ...partChanges.changed.map((part) => ({
+          part,
+          kind: "changed" as const,
         })),
       ]
     : [];
@@ -618,10 +635,25 @@ function RoundSummary({
       {rows.length > 0 ? (
         <div className="mt-2">
           <div className="flex items-center gap-2">
-            <span className="flex-1 text-[11px] font-medium text-stone-500 dark:text-slate-400">
-              {rows.length === 1
-                ? "1 part of the page"
-                : `${rows.length} parts of the page`}
+            <span
+              data-testid="html-artifact-round-page-counts"
+              className="flex-1 text-[12px] leading-5 text-stone-600 dark:text-slate-300"
+            >
+              Page:{" "}
+              {[
+                partChanges?.changed.length
+                  ? `${partChanges.changed.length} changed`
+                  : null,
+                partChanges?.added.length
+                  ? `${partChanges.added.length} new`
+                  : null,
+                partChanges?.removed.length
+                  ? `${partChanges.removed.length} removed`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(", ")}
+              .
             </span>
             <button
               type="button"
@@ -634,56 +666,70 @@ function RoundSummary({
             </button>
           </div>
           <ul data-testid="html-artifact-round-parts" className="mt-1 -mx-1">
-            {rows.map(({ part, kind }) => {
-              const style = PART_CHANGE_STYLES[kind];
-              const content = (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "h-3.5 w-[3px] shrink-0 rounded-full",
-                      style.bar,
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate",
-                      kind === "removed" && "line-through decoration-stone-400",
-                    )}
-                    title={part.label || `#${part.id}`}
-                  >
-                    {part.label || `#${part.id}`}
-                  </span>
-                  <span className="shrink-0 text-[10.5px] text-stone-400 dark:text-slate-500">
-                    {style.label}
-                  </span>
-                </>
-              );
-              return (
-                <li
-                  key={`${kind}-${part.id}`}
-                  data-testid={`html-artifact-round-part-${part.id}`}
-                  data-change={kind}
-                >
-                  {kind === "removed" ? (
-                    <div className="flex items-center gap-2 px-1 py-0.5 text-[12px] leading-5 text-stone-500 dark:text-slate-400">
-                      {content}
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className="flex w-full items-center gap-2 rounded-[5px] px-1 py-0.5 text-left text-[12px] leading-5 text-stone-700 hover:bg-[#EEE9E1] dark:text-slate-200 dark:hover:bg-slate-700"
-                      onClick={() => onSelectPart(part.id)}
-                      onMouseEnter={() => onHoverPart(part.id)}
-                      onMouseLeave={() => onHoverPart(null)}
+            {(listExpanded ? rows : rows.slice(0, COLLAPSED_PART_ROWS)).map(
+              ({ part, kind }) => {
+                const style = PART_CHANGE_STYLES[kind];
+                const content = (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "h-3.5 w-[3px] shrink-0 rounded-full",
+                        style.bar,
+                      )}
+                    />
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate",
+                        kind === "removed" &&
+                          "line-through decoration-stone-400",
+                      )}
+                      title={part.label || `#${part.id}`}
                     >
-                      {content}
-                    </button>
-                  )}
-                </li>
-              );
-            })}
+                      {part.label || `#${part.id}`}
+                    </span>
+                    <span className="shrink-0 text-[10.5px] text-stone-400 dark:text-slate-500">
+                      {style.label}
+                    </span>
+                  </>
+                );
+                return (
+                  <li
+                    key={`${kind}-${part.id}`}
+                    data-testid={`html-artifact-round-part-${part.id}`}
+                    data-change={kind}
+                  >
+                    {kind === "removed" ? (
+                      <div className="flex items-center gap-2 px-1 py-0.5 text-[12px] leading-5 text-stone-500 dark:text-slate-400">
+                        {content}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="flex w-full items-center gap-2 rounded-[5px] px-1 py-0.5 text-left text-[12px] leading-5 text-stone-700 hover:bg-[#EEE9E1] dark:text-slate-200 dark:hover:bg-slate-700"
+                        onClick={() => onSelectPart(part.id)}
+                        onMouseEnter={() => onHoverPart(part.id)}
+                        onMouseLeave={() => onHoverPart(null)}
+                      >
+                        {content}
+                      </button>
+                    )}
+                  </li>
+                );
+              },
+            )}
           </ul>
+          {rows.length > COLLAPSED_PART_ROWS ? (
+            <button
+              type="button"
+              data-testid="html-artifact-round-parts-toggle"
+              aria-expanded={listExpanded}
+              className="mt-1 rounded-[5px] px-1 text-[11px] font-medium text-stone-500 hover:bg-[#EEE9E1] hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+              onClick={() => setListExpanded((current) => !current)}
+            >
+              {listExpanded ? "Show fewer" : `Show all ${rows.length}`}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>
