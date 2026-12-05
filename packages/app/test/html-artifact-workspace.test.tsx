@@ -109,11 +109,11 @@ describe("HtmlArtifactWorkspace", () => {
     vi.restoreAllMocks();
   });
 
-  async function render() {
+  async function render(storage = backend) {
     await act(async () => {
       root.render(
         <HtmlArtifactWorkspace
-          backend={backend}
+          backend={storage}
           projectPath="/p"
           relativePath="pricing.html"
           filenameLabel="pricing.html"
@@ -158,6 +158,28 @@ describe("HtmlArtifactWorkspace", () => {
     const frame = await render();
     await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect }, window);
     expect(byTestId(container, "html-artifact-composer")).toBeNull();
+  });
+
+  it("offers to finish the review when reopened with saved feedback and a waiting agent", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Make this the primary action",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: true, watcherCount: 1 }),
+    });
+
+    expect(byTestId(container, "review-handoff-button")?.textContent).toBe(
+      "I'm done",
+    );
   });
 
   it("turns a pick into a saved, pinned comment", async () => {

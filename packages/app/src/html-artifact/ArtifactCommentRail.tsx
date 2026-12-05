@@ -240,7 +240,7 @@ function ThreadCard({
           className="mt-2 flex items-start gap-1.5 rounded-lg bg-stone-100 px-2 py-1.5 text-[11.5px] leading-4 text-stone-600 dark:bg-slate-800 dark:text-slate-300"
         >
           <EyeOff className="mt-px size-3.5 shrink-0" />
-          <span>Not shown at this width.</span>
+          <span>The pinned element is hidden.</span>
         </div>
       ) : null}
       {detached ? (

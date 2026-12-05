@@ -27,6 +27,10 @@ export interface ElementAnchor {
   tag: string;
   text: string;
   html: string;
+  parentText?: string;
+  ancestorContext?: { depth: number; tag: string; text: string } | null;
+  markupFingerprint?: string;
+  matchCount?: number;
   rect: FrameRect;
   viewport: { width: number; height: number };
   point: { x: number; y: number };
@@ -51,7 +55,18 @@ export type AppMessage =
       type: "track";
       anchors: Array<{
         id: string;
-        anchor: Pick<ElementAnchor, "selector" | "tag" | "text" | "html">;
+        active: boolean;
+        anchor: Pick<
+          ElementAnchor,
+          | "selector"
+          | "tag"
+          | "text"
+          | "html"
+          | "parentText"
+          | "ancestorContext"
+          | "markupFingerprint"
+          | "matchCount"
+        >;
       }>;
     }
   | { type: "reveal"; id: string };
@@ -78,6 +93,25 @@ function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.slice(0, max) : "";
 }
 
+function parseAncestorContext(
+  value: unknown,
+): ElementAnchor["ancestorContext"] {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const { depth, tag, text: contextText } = value;
+  if (
+    typeof depth !== "number" ||
+    !Number.isSafeInteger(depth) ||
+    depth < 1 ||
+    typeof tag !== "string" ||
+    !/^[a-z][a-z0-9-]{0,63}$/.test(tag) ||
+    typeof contextText !== "string"
+  ) {
+    return null;
+  }
+  return { depth, tag, text: text(contextText, MAX_TEXT_LENGTH) };
+}
+
 function parseAnchor(value: unknown): ElementAnchor | null {
   if (!isRecord(value)) return null;
   const selector = text(value.selector, MAX_SELECTOR_LENGTH + 1);
@@ -93,6 +127,18 @@ function parseAnchor(value: unknown): ElementAnchor | null {
     tag,
     text: text(value.text, MAX_TEXT_LENGTH),
     html: text(value.html, MAX_HTML_LENGTH),
+    ...(typeof value.parentText === "string"
+      ? { parentText: text(value.parentText, MAX_TEXT_LENGTH) }
+      : {}),
+    ancestorContext: parseAncestorContext(value.ancestorContext),
+    ...(typeof value.markupFingerprint === "string"
+      ? { markupFingerprint: text(value.markupFingerprint, 64) }
+      : {}),
+    ...(typeof value.matchCount === "number" &&
+    Number.isSafeInteger(value.matchCount) &&
+    value.matchCount > 0
+      ? { matchCount: value.matchCount }
+      : {}),
     rect,
     viewport: {
       width: Math.max(0, finite(viewport.width)),

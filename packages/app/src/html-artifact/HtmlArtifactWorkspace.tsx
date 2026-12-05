@@ -153,7 +153,7 @@ export function HtmlArtifactWorkspace({
     (preset) => preset.width === frameTarget,
   );
 
-  const threads = review?.threads ?? [];
+  const threads = useMemo(() => review?.threads ?? [], [review?.threads]);
   const openThreads = useMemo(
     () => threads.filter((thread) => thread.status === "open"),
     [threads],
@@ -326,23 +326,44 @@ export function HtmlArtifactWorkspace({
 
   useEffect(() => {
     if (!frameReady) return;
-    const tracked = openThreads.flatMap((thread) =>
-      thread.anchor ? [{ id: thread.id, anchor: thread.anchor }] : [],
+    // Keep resolved threads in the bridge's tracking list so reopening a
+    // thread can use the same live node. Only open threads display pins.
+    const tracked = threads.flatMap((thread) =>
+      thread.anchor
+        ? [
+            {
+              id: thread.id,
+              anchor: thread.anchor,
+              active: thread.status === "open",
+            },
+          ]
+        : [],
     );
-    if (draft) tracked.push({ id: DRAFT_TRACKING_ID, anchor: draft.anchor });
+    if (draft) {
+      tracked.push({
+        id: DRAFT_TRACKING_ID,
+        anchor: draft.anchor,
+        active: true,
+      });
+    }
     postToFrame(frameRef.current, {
       type: "track",
-      anchors: tracked.map(({ id, anchor }) => ({
+      anchors: tracked.map(({ id, anchor, active }) => ({
         id,
+        active,
         anchor: {
           selector: anchor.selector,
           tag: anchor.tag,
           text: anchor.text,
           html: anchor.html,
+          parentText: anchor.parentText,
+          ancestorContext: anchor.ancestorContext,
+          markupFingerprint: anchor.markupFingerprint,
+          matchCount: anchor.matchCount,
         },
       })),
     });
-  }, [draft, frameReady, openThreads]);
+  }, [draft, frameReady, threads]);
 
   // C toggles comment mode, Escape leaves it: the Vercel preview comments
   // muscle memory. Keys typed inside the artifact stay with the artifact.
@@ -527,7 +548,7 @@ export function HtmlArtifactWorkspace({
           resetKey={relativePath}
           saveState="saved"
           documentDiskChangeState="clean"
-          documentChangedSinceOpen={changedSinceOpen}
+          documentChangedSinceOpen={changedSinceOpen || openThreads.length > 0}
           onCompleteReview={handleCompleteReview}
         />
       </header>

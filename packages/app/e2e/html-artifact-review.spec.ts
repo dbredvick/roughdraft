@@ -40,6 +40,345 @@ test.describe("HTML artifact review", () => {
     removeMarkdownProject(projectDir);
   });
 
+  test("restores a legacy photo pin without following a truncated match to a new position", async ({
+    page,
+  }) => {
+    const photo = (color: string, label: string) => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="120" height="60" fill="${color}"/><!--${"padding".repeat(160)}--></svg>`;
+      return `<img width="120" height="60" src="data:image/svg+xml,${encodeURIComponent(svg)}" alt="${label}">`;
+    };
+    const original = photo("gold", "Warm white roofline");
+    const other = photo("blue", "Cool white roofline");
+    const renderArtifact = (first: string, second: string) =>
+      `<!doctype html><main>${first}${second}</main>`;
+    const artifact = "photos.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      renderArtifact(original, other),
+    );
+    writeProjectFile(
+      projectDir,
+      `${artifact}.roughdraft.json`,
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        artifact,
+        lastIds: { thread: 1, reply: 0 },
+        threads: [
+          {
+            id: "c1",
+            body: "Crop this roofline photo",
+            by: "user",
+            at: "2026-12-05T14:00:00Z",
+            status: "open",
+            replies: [],
+            anchor: {
+              selector: "body > main > img:nth-of-type(1)",
+              tag: "img",
+              text: "",
+              html: original.slice(0, 1_000),
+              rect: { x: 8, y: 8, width: 120, height: 60 },
+              viewport: { width: 1280, height: 720 },
+              point: { x: 0.5, y: 0.5 },
+            },
+          },
+        ],
+      }),
+    );
+
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const warmPhoto = frame.getByRole("img", { name: "Warm white roofline" });
+    await expect(warmPhoto).toBeVisible();
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    await expect(pin).toBeVisible();
+    await pin.click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Crop this roofline photo",
+    );
+
+    writeProjectFile(projectDir, artifact, renderArtifact(other, original));
+    await expect(warmPhoto).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
+  test("detaches removed SVG marks and keeps repeated labels in the original card", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1680, height: 900 });
+    const blue = `<path d="M 0 0 H 60 V 60 H 0 Z ${"M 0 0 ".repeat(190)}" fill="blue"/>`;
+    const green = '<path d="M 70 0 H 130 V 60 H 70 Z" fill="green"/>';
+    const north =
+      "<article><h2>North</h2><footer><button>Export</button></footer></article>";
+    const south =
+      "<article><h2>South</h2><footer><button>Export</button></footer></article>";
+    const renderArtifact = (marks: string, cards: string) =>
+      `<svg width="130" height="60" role="img" aria-label="Chart">${marks}</svg>${cards}`;
+    const artifact = "chart.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      renderArtifact(blue + green, north + south),
+    );
+    await openArtifact(page, artifactPath);
+
+    const frame = artifactFrame(page);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    const addComment = async (body: string) => {
+      await page.getByTestId("html-artifact-composer-input").fill(body);
+      await page.getByTestId("html-artifact-composer-submit").click();
+    };
+    await frame.getByRole("img", { name: "Chart" }).click({
+      position: { x: 30, y: 30 },
+    });
+    await addComment("Label the blue mark");
+    const southExport = frame
+      .getByRole("article")
+      .filter({ hasText: "South" })
+      .getByRole("button", { name: "Export" });
+    await southExport.click();
+    await addComment("Clarify the South export");
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    const southPin = page.getByTestId("html-artifact-pin-c2");
+    await expect(southPin).toBeVisible();
+    await page.reload();
+    await expect(southPin).toBeVisible();
+
+    writeProjectFile(
+      projectDir,
+      artifact,
+      renderArtifact(green, south + north),
+    );
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toHaveCount(0);
+    await expect(southPin).toBeVisible();
+    await expect
+      .poll(async () => {
+        const [pin, button] = await Promise.all([
+          southPin.boundingBox(),
+          southExport.boundingBox(),
+        ]);
+        return !!(
+          pin &&
+          button &&
+          pin.y + pin.height >= button.y &&
+          pin.y + pin.height <= button.y + button.height
+        );
+      })
+      .toBe(true);
+
+    writeProjectFile(projectDir, artifact, renderArtifact(green, north));
+    await expect(
+      page.getByTestId("html-artifact-thread-c2-detached"),
+    ).toBeVisible();
+  });
+
+  test("keeps distinguishing button markup through a sidecar reload", async ({
+    page,
+  }) => {
+    const north =
+      '<section aria-label="North"><footer><button class="north">Details</button></footer></section>';
+    const south =
+      '<section aria-label="South"><footer><button class="south">Details</button></footer></section>';
+    const artifact = "regions.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      `<main id="regions">${north}${south}</main>`,
+    );
+    await openArtifact(page, artifactPath);
+
+    const frame = artifactFrame(page);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await frame
+      .getByRole("region", { name: "North" })
+      .getByRole("button", { name: "Details" })
+      .click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Add the North service details");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    await expect(pin).toBeVisible();
+    await page.reload();
+    await expect(pin).toBeVisible();
+
+    writeProjectFile(
+      projectDir,
+      artifact,
+      `<main id="regions">${south}</main>`,
+    );
+    await expect(frame.getByRole("region", { name: "North" })).toHaveCount(0);
+    await expect(frame.getByRole("button", { name: "Details" })).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
+  test("restores a pin on identical cards and detaches it when its card is removed", async ({
+    page,
+  }) => {
+    const card =
+      '<article><h2>Service</h2><footer><button type="button">Details</button></footer></article>';
+    const artifact = "identical-cards.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, card.repeat(3));
+    await openArtifact(page, artifactPath);
+
+    const details = artifactFrame(page).getByRole("button", {
+      name: "Details",
+    });
+    const original = details.nth(1);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await original.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Review the middle Details button");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    await expect(pin).toBeVisible();
+    await page.reload();
+    await expect(pin).toBeVisible();
+    const [pinBounds, buttonBounds] = await Promise.all([
+      pin.boundingBox(),
+      original.boundingBox(),
+    ]);
+    if (!pinBounds || !buttonBounds) throw new Error("Missing pin or button");
+    expect(pinBounds.y + pinBounds.height).toBeGreaterThan(buttonBounds.y);
+    expect(pinBounds.y + pinBounds.height).toBeLessThan(
+      buttonBounds.y + buttonBounds.height,
+    );
+
+    writeProjectFile(projectDir, artifact, card.repeat(2));
+    await expect(details).toHaveCount(2);
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
+  test("hides a pin while its native disclosure is closed", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "disclosure.html",
+      '<details><summary>More details</summary><p id="note">Stable note</p><p>Plain note</p></details><p>Below the disclosure</p>',
+    );
+    await openArtifact(page, artifactPath);
+
+    const frame = artifactFrame(page);
+    const summary = frame.getByText("More details");
+    const commentMode = page.getByTestId("html-artifact-comment-toggle");
+    await summary.click();
+    await commentMode.click();
+    for (const note of ["Stable note", "Plain note"]) {
+      await frame.getByText(note).click();
+      await page
+        .getByTestId("html-artifact-composer-input")
+        .fill(`Clarify ${note}`);
+      await page.getByTestId("html-artifact-composer-submit").click();
+    }
+    const pins = page.getByTestId(/^html-artifact-pin-c[12]$/);
+    await expect(pins).toHaveCount(2);
+    await commentMode.click();
+    await summary.click();
+    await expect(pins).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Clarify Stable note",
+    );
+    await expect(page.getByTestId("html-artifact-thread-c2")).toContainText(
+      "Clarify Plain note",
+    );
+    await expect(
+      page.getByTestId(/^html-artifact-thread-c[12]-detached$/),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId(/^html-artifact-thread-c[12]-hidden$/),
+    ).toHaveCount(2);
+
+    await summary.click();
+    await expect(pins).toHaveCount(2);
+  });
+
+  test("keeps a pin on a disclosure button whose label and expanded state change", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "toggle.html",
+      `<main>
+        <button type="button" aria-expanded="false">Show details</button>
+        <p id="panel" hidden>Details about this report.</p>
+        <button id="replace" type="button">Replace control</button>
+      </main>
+      <script>
+        const [button] = document.getElementsByTagName("button");
+        const panel = document.getElementById("panel");
+        button.addEventListener("click", () => {
+          panel.hidden = !panel.hidden;
+          button.textContent = panel.hidden ? "Show details" : "Hide details";
+          button.setAttribute("aria-expanded", String(!panel.hidden));
+        });
+        document.getElementById("replace").addEventListener("click", () => {
+          button.replaceWith(button.cloneNode(true));
+        });
+      </script>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const commentMode = page.getByTestId("html-artifact-comment-toggle");
+    const showDetails = frame.getByRole("button", { name: "Show details" });
+    await commentMode.click();
+    await expect(showDetails).toHaveCSS("cursor", "crosshair");
+    await showDetails.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Check this toggle");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    const thread = page.getByTestId("html-artifact-thread-c1");
+    await expect(pin).toBeVisible();
+    await commentMode.click();
+    await expect(showDetails).not.toHaveCSS("cursor", "crosshair");
+    await showDetails.press("Enter");
+    await expect(frame.getByText("Details about this report.")).toBeVisible();
+
+    await thread
+      .getByRole("textbox", { name: "Reply" })
+      .fill("The toggle works");
+    await thread.getByRole("button", { name: "Reply" }).click();
+    await expect(thread).toContainText("The toggle works");
+    await thread.getByRole("button", { name: "Resolve" }).click();
+    await expect(pin).toHaveCount(0);
+    await page.getByTestId("html-artifact-resolved-toggle").click();
+    await thread.getByRole("button", { name: "Reopen" }).click();
+    await expect(pin).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toHaveCount(0);
+
+    // Restore the captured label and attributes, then remove the original
+    // node. Its identically marked-up replacement should have no pin.
+    await frame.getByRole("button", { name: "Hide details" }).press("Enter");
+    await expect(showDetails).toBeVisible();
+    await frame.getByRole("button", { name: "Replace control" }).click();
+    await expect(showDetails).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
   test("pins a comment to an element, keeps it across reloads, and hands it to the agent @smoke", async ({
     page,
     request,
@@ -569,6 +908,9 @@ test.describe("HTML artifact review", () => {
     await frame.getByTestId("report-heading").click();
     await page.getByTestId("html-artifact-composer-input").fill("Bigger title");
     await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Bigger title",
+    );
     expect(readReview(projectDir, "report.html").threads[0].anchor.text).toBe(
       "Report",
     );

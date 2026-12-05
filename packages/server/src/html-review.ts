@@ -34,6 +34,12 @@ export interface HtmlElementAnchor {
   tag: string;
   text: string;
   html: string;
+  /** Text around a structural anchor whose content occurred more than once. */
+  parentText?: string;
+  /** A distinguishing ancestor for repeated targets, or null if ambiguous. */
+  ancestorContext?: { depth: number; tag: string; text: string } | null;
+  markupFingerprint?: string;
+  matchCount?: number;
   /** Element box in CSS pixels, relative to the top-left of the page. */
   rect: HtmlRect;
   /** Viewport size when the comment was made; layout depends on it. */
@@ -302,6 +308,7 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
   const rect = isRecord(value.rect) ? value.rect : {};
   const viewport = isRecord(value.viewport) ? value.viewport : {};
   const point = isRecord(value.point) ? value.point : {};
+  const ancestorContext = normalizeAncestorContext(value.ancestorContext);
 
   return {
     selector,
@@ -314,6 +321,18 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
       typeof value.html === "string" ? value.html : "",
       MAX_HTML_LENGTH,
     ),
+    ...(typeof value.parentText === "string"
+      ? { parentText: truncate(value.parentText, MAX_TEXT_LENGTH) }
+      : {}),
+    ...(ancestorContext !== undefined ? { ancestorContext } : {}),
+    ...(typeof value.markupFingerprint === "string"
+      ? { markupFingerprint: truncate(value.markupFingerprint, 64) }
+      : {}),
+    ...(typeof value.matchCount === "number" &&
+    Number.isSafeInteger(value.matchCount) &&
+    value.matchCount > 0
+      ? { matchCount: value.matchCount }
+      : {}),
     rect: {
       x: finiteNumber(rect.x),
       y: finiteNumber(rect.y),
@@ -329,6 +348,25 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
       y: clamp01(finiteNumber(point.y, 0.5)),
     },
   };
+}
+
+function normalizeAncestorContext(
+  value: unknown,
+): HtmlElementAnchor["ancestorContext"] {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const { depth, tag, text } = value;
+  if (
+    typeof depth !== "number" ||
+    !Number.isSafeInteger(depth) ||
+    depth < 1 ||
+    typeof tag !== "string" ||
+    !/^[a-z][a-z0-9-]{0,63}$/.test(tag) ||
+    typeof text !== "string"
+  ) {
+    return null;
+  }
+  return { depth, tag, text: truncate(text, MAX_TEXT_LENGTH) };
 }
 
 function normalizeCommentBody(value: unknown): string {

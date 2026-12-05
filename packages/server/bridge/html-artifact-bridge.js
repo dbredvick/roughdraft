@@ -59,10 +59,12 @@
   }
 
   function elementText(element) {
+    const rendered = element.innerText;
     const raw =
-      typeof element.innerText === "string"
-        ? element.innerText
-        : element.textContent;
+      typeof rendered !== "string" ||
+      (!rendered && element.checkVisibility?.() === false)
+        ? element.textContent
+        : rendered;
     return normalizeText(raw).slice(0, MAX_TEXT_LENGTH);
   }
 
@@ -119,7 +121,10 @@
   function buildSelector(element) {
     const direct = idSelector(element) || attributeSelector(element);
     if (direct) return direct;
+    return structuralSelector(element);
+  }
 
+  function structuralSelector(element) {
     const segments = [];
     let current = element;
     while (current && current !== document.documentElement) {
@@ -138,6 +143,10 @@
   }
 
   function viewportRect(element) {
+    // Closed disclosures can report a nonzero rectangle for hidden content.
+    if (element.checkVisibility?.() === false) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
     const rect = element.getBoundingClientRect();
     return {
       x: rect.left,
@@ -147,8 +156,156 @@
     };
   }
 
+  function contextText(element) {
+    return normalizeText(element?.textContent).slice(0, MAX_TEXT_LENGTH);
+  }
+
+  function matchesContext(element, context) {
+    return (
+      element?.tagName.toLowerCase() === context.tag &&
+      contextText(element) === context.text
+    );
+  }
+
+  function ancestorWithin(element, scope) {
+    const parent = element?.parentElement;
+    return parent === scope || parent === document.body ? null : parent;
+  }
+
+  function surroundingText(ancestor, element) {
+    const range = document.createRange();
+    range.selectNodeContents(ancestor);
+    range.setEndBefore(element);
+    const before = range.toString();
+    range.selectNodeContents(ancestor);
+    range.setStartAfter(element);
+    return normalizeText(before + range.toString()).slice(0, MAX_TEXT_LENGTH);
+  }
+
+  function findAncestorContext(element, peers, scope) {
+    let ancestor = ancestorWithin(element, scope);
+    let placements = peers.map((peer) => ({
+      peer,
+      ancestor: ancestorWithin(peer, scope),
+    }));
+    for (let depth = 1; ancestor; depth += 1) {
+      // Peers that share this node also share every ancestor above it.
+      placements = placements.filter(
+        (placement) => placement.ancestor !== ancestor,
+      );
+      if (placements.length === 0) break;
+      const tag = ancestor.tagName;
+      // A different button label alone cannot distinguish two cards. Find
+      // context outside the control, then store the existing context format.
+      const surrounding = surroundingText(ancestor, element);
+      const shared = placements.some(
+        ({ peer, ancestor: other }) =>
+          other?.tagName === tag &&
+          surroundingText(other, peer) === surrounding,
+      );
+      if (!shared) {
+        return { depth, tag: tag.toLowerCase(), text: contextText(ancestor) };
+      }
+      ancestor = ancestorWithin(ancestor, scope);
+      placements = placements.map(({ peer, ancestor: other }) => ({
+        peer,
+        ancestor: ancestorWithin(other, scope),
+      }));
+    }
+    return null;
+  }
+
+  function matchesAncestorContext(element, context, scope) {
+    let ancestor = element;
+    for (let level = 0; level < context.depth && ancestor; level += 1) {
+      ancestor = ancestorWithin(ancestor, scope);
+    }
+    return matchesContext(ancestor, context);
+  }
+
+  function fingerprintMarkup(markup) {
+    // Keep image data and long SVG paths out of the sidecar while comparing
+    // the full markup. Two rolling hashes distinguish incidental changes.
+    let fnv = 0x811c9dc5;
+    let polynomial = 0;
+    for (let index = 0; index < markup.length; index += 1) {
+      const code = markup.charCodeAt(index);
+      fnv = Math.imul(fnv ^ code, 0x01000193);
+      polynomial = (Math.imul(polynomial, 31) + code) | 0;
+    }
+    return `${markup.length}:${fnv >>> 0}:${polynomial >>> 0}`;
+  }
+
+  function hasMatchingMarkup(element, html, fingerprint) {
+    if (!html) return false;
+    const markup = element.outerHTML;
+    if (fingerprint) {
+      return (
+        markup.startsWith(html) && fingerprintMarkup(markup) === fingerprint
+      );
+    }
+    return html.length === MAX_HTML_LENGTH
+      ? markup.startsWith(html)
+      : markup === html;
+  }
+
+  function anchorScope(selector) {
+    // Structural selectors already store their nearest unique ancestor ID
+    // as the first segment, including in anchors saved by earlier builds.
+    const separator = selector.indexOf(" > ");
+    if (separator < 0 || !selector.startsWith("#")) return document;
+    try {
+      const matches = document.querySelectorAll(selector.slice(0, separator));
+      return matches.length === 1 ? matches[0] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function matchingElements(elements, text, html, fingerprint) {
+    return elements.filter(
+      (candidate) =>
+        (!text || elementText(candidate) === text) &&
+        (html ? hasMatchingMarkup(candidate, html, fingerprint) : !!text),
+    );
+  }
+
   function describeElement(element, clientX, clientY) {
     const rect = element.getBoundingClientRect();
+    const selector = buildSelector(element);
+    const tag = element.tagName.toLowerCase();
+    const text = elementText(element);
+    const markup = element.outerHTML;
+    const html = markup.slice(0, MAX_HTML_LENGTH);
+    const markupFingerprint =
+      markup.length >= MAX_HTML_LENGTH ? fingerprintMarkup(markup) : null;
+    const scope = !isStableSelector(selector) && anchorScope(selector);
+    const elements = scope ? Array.from(scope.getElementsByTagName(tag)) : [];
+    const candidates = matchingElements(
+      elements,
+      text,
+      html,
+      markupFingerprint,
+    );
+    const parentText =
+      candidates.length > 1 ? contextText(element.parentElement) : null;
+    const matchingParents =
+      parentText === null
+        ? candidates
+        : candidates.filter(
+            (candidate) => contextText(candidate.parentElement) === parentText,
+          );
+    // A different control can acquire the same markup in a rewrite. Compare
+    // placements even when only the clicked control matches today.
+    const peers = elements.filter((candidate) => candidate !== element);
+    const context = peers.length
+      ? findAncestorContext(element, peers, scope)
+      : null;
+    const matchCount = context
+      ? matchingParents.filter((candidate) =>
+          matchesAncestorContext(candidate, context, scope),
+        ).length
+      : matchingParents.length;
     const pointX =
       rect.width > 0 && typeof clientX === "number"
         ? (clientX - rect.left) / rect.width
@@ -158,10 +315,14 @@
         ? (clientY - rect.top) / rect.height
         : 0.5;
     return {
-      selector: buildSelector(element),
-      tag: element.tagName.toLowerCase(),
-      text: elementText(element),
-      html: element.outerHTML.slice(0, MAX_HTML_LENGTH),
+      selector,
+      tag,
+      text,
+      html,
+      ...(parentText !== null ? { parentText } : {}),
+      ...(context || matchCount > 1 ? { ancestorContext: context } : {}),
+      ...(markupFingerprint ? { markupFingerprint } : {}),
+      ...(matchCount > 0 ? { matchCount } : {}),
       rect: {
         x: rect.left + window.scrollX,
         y: rect.top + window.scrollY,
@@ -180,62 +341,80 @@
   // itself; a structural path (`body > main > button:nth-of-type(2)`) only
   // names a position, which some other element can take over after a rewrite.
   function isStableSelector(selector) {
-    return !selector.includes(" > ");
+    return !(
+      selector.startsWith("body > ") ||
+      (selector.startsWith("#") && selector.includes(" > "))
+    );
   }
 
-  // Finds the element an anchor was captured from, in the page as it is now.
-  // 1. The selector lands on the same kind of element with the same text.
-  // 2. Exactly one element of that tag has exactly that text: it moved there.
-  // 3. A stable selector (id or attribute) still names exactly one element of
-  //    that tag: keep it even though its text changed, since changing the text
-  //    is often what the comment asked for.
-  // A structural selector whose text no longer matches proves nothing (delete
-  // "Export" from a row of buttons and its position now holds "Delete"), so
-  // without one of the matches above the comment has lost its anchor.
+  function elementBySelector(selector, tag) {
+    try {
+      const matches = document.querySelectorAll(selector);
+      if (matches.length === 1 && matches[0].tagName.toLowerCase() === tag) {
+        return matches[0];
+      }
+    } catch {}
+    return null;
+  }
+
   function resolveAnchor(anchor) {
     if (!anchor || typeof anchor.selector !== "string") return null;
     const tag = String(anchor.tag || "").toLowerCase();
+    if (isStableSelector(anchor.selector)) {
+      return elementBySelector(anchor.selector, tag);
+    }
+
+    const scope = anchorScope(anchor.selector);
+    if (!scope) return null;
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
+    const html = anchor.html;
+    const hasParentContext = typeof anchor.parentText === "string";
+    const legacyMarkup =
+      !!html &&
+      anchor.matchCount === undefined &&
+      !hasParentContext &&
+      !anchor.markupFingerprint &&
+      anchor.ancestorContext === undefined;
 
-    let matches = [];
-    try {
-      matches = Array.from(document.querySelectorAll(anchor.selector));
-    } catch {}
-    const bySelector =
-      matches[0] && (!tag || matches[0].tagName.toLowerCase() === tag)
-        ? matches[0]
-        : null;
-    if (bySelector && text && elementText(bySelector) === text) {
-      return bySelector;
-    }
-    // An element with no text (an icon button, an image) has nothing to tell
-    // it apart from whatever else now sits at a structural position, so it
-    // also has to match the markup captured with the comment.
-    if (
-      bySelector &&
-      !text &&
-      typeof anchor.html === "string" &&
-      anchor.html.length > 0 &&
-      bySelector.outerHTML.slice(0, MAX_HTML_LENGTH) === anchor.html
-    ) {
-      return bySelector;
-    }
-
-    if (text && tag) {
-      const sameText = Array.from(document.getElementsByTagName(tag)).filter(
-        (candidate) => elementText(candidate) === text,
+    let candidates = matchingElements(
+      Array.from(scope.getElementsByTagName(tag)),
+      text,
+      html,
+      anchor.markupFingerprint,
+    );
+    if (hasParentContext) {
+      candidates = candidates.filter(
+        (element) => contextText(element.parentElement) === anchor.parentText,
       );
-      if (sameText.length === 1) return sameText[0];
+    }
+    if (anchor.ancestorContext) {
+      candidates = candidates.filter((element) =>
+        matchesAncestorContext(element, anchor.ancestorContext, scope),
+      );
+    }
+    if (
+      anchor.matchCount !== undefined &&
+      candidates.length !== anchor.matchCount
+    ) {
+      return null;
     }
 
     if (
-      bySelector &&
-      matches.length === 1 &&
-      isStableSelector(anchor.selector)
+      legacyMarkup ||
+      anchor.ancestorContext === null ||
+      candidates.length > 1
     ) {
-      return bySelector;
+      // The index was part of the captured structure. On deletion a CSS
+      // query with :nth-of-type(1) can still match a former sibling that is
+      // now alone, but its canonical selector will have lost that index.
+      const atPosition = elementBySelector(anchor.selector, tag);
+      return atPosition &&
+        candidates.includes(atPosition) &&
+        structuralSelector(atPosition) === anchor.selector
+        ? atPosition
+        : null;
     }
-    return null;
+    return candidates[0] ?? null;
   }
 
   Object.defineProperty(window, "__roughdraftArtifactBridge", {
@@ -246,8 +425,7 @@
 
   let commenting = false;
   let hovered = null;
-  let tracked = [];
-  const resolved = new Map();
+  let tracked = new Map();
   let domChanged = true;
   let reportScheduled = false;
 
@@ -260,34 +438,46 @@
   }
 
   function resolveTracked() {
-    for (const { id, anchor } of tracked) {
-      const cached = resolved.get(id);
-      // The same node is the best evidence there is: keep it through reflows
-      // and DOM changes elsewhere for as long as it stays in the document.
-      if (cached?.isConnected) continue;
-      if (!domChanged && resolved.has(id)) continue;
-      resolved.set(id, resolveAnchor(anchor));
+    for (const item of tracked.values()) {
+      // Once found, the node is authoritative for this document. A widget can
+      // change in place, and a replacement node can copy its saved markup.
+      if (
+        !item.active ||
+        item.element ||
+        (item.element === null && !domChanged)
+      ) {
+        continue;
+      }
+      item.element = resolveAnchor(item.anchor);
     }
     domChanged = false;
+  }
+
+  function connectedElement(element) {
+    return element?.isConnected && element.ownerDocument === document
+      ? element
+      : null;
   }
 
   function reportPositions() {
     if (!document.body) return;
     resolveTracked();
-    post({
-      type: "anchors",
-      positions: tracked.map(({ id }) => {
-        const element = resolved.get(id);
-        if (!element) return { id, status: "detached" };
-        // Still on the page but not laid out (display: none), usually because
-        // the comment was made at another width: a nav that only exists on
-        // phones, a sidebar that only exists on desktop.
-        if (element.getClientRects().length === 0) {
-          return { id, status: "hidden" };
-        }
-        return { id, status: "anchored", rect: viewportRect(element) };
-      }),
-    });
+    const positions = [];
+    for (const [id, item] of tracked) {
+      if (!item.active) continue;
+      const element = connectedElement(item.element);
+      if (!element) {
+        positions.push({ id, status: "detached" });
+        continue;
+      }
+      // Width presets, tabs and native disclosures can hide a target.
+      const rect = viewportRect(element);
+      const hidden = rect.width === 0 && rect.height === 0;
+      positions.push(
+        hidden ? { id, status: "hidden" } : { id, status: "anchored", rect },
+      );
+    }
+    post({ type: "anchors", positions });
     if (commenting && hovered) reportHover();
   }
 
@@ -428,7 +618,11 @@
   });
   // Transitions and animations move elements without a DOM mutation.
   setInterval(() => {
-    if (tracked.length > 0) scheduleReport();
+    for (const item of tracked.values()) {
+      if (!item.active) continue;
+      scheduleReport();
+      break;
+    }
   }, 500);
 
   window.addEventListener("message", (event) => {
@@ -442,10 +636,19 @@
     }
 
     if (message.type === "track" && Array.isArray(message.anchors)) {
-      tracked = message.anchors.filter(
-        (item) => item && typeof item.id === "string" && item.anchor,
-      );
-      resolved.clear();
+      const next = new Map();
+      for (const item of message.anchors) {
+        if (!item || typeof item.id !== "string" || !item.anchor) continue;
+        const key = JSON.stringify(item.anchor);
+        const previous = tracked.get(item.id);
+        next.set(item.id, {
+          anchor: item.anchor,
+          active: item.active !== false,
+          key,
+          element: previous?.key === key ? previous.element : undefined,
+        });
+      }
+      tracked = next;
       domChanged = true;
       scheduleReport();
       return;
@@ -453,7 +656,7 @@
 
     if (message.type === "reveal" && typeof message.id === "string") {
       resolveTracked();
-      const element = resolved.get(message.id);
+      const element = connectedElement(tracked.get(message.id)?.element);
       if (element) {
         element.scrollIntoView({ block: "center", behavior: "smooth" });
       }
