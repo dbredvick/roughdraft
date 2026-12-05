@@ -1,0 +1,410 @@
+// Roughdraft HTML artifact bridge.
+//
+// The server injects this script at the top of an HTML artifact before serving
+// it into a sandboxed, opaque-origin iframe. It is the only Roughdraft code that
+// runs inside the artifact. It never sees comment bodies and has no access to
+// the Roughdraft API; it only answers three questions for the parent window
+// over postMessage: which element is under the pointer, which element did the
+// reviewer click, and where are the elements that comments are pinned to now.
+//
+// Artifact scripts share this realm and can forge any message this bridge
+// sends, so the parent treats every message as untrusted input.
+(() => {
+  if (window.__roughdraftArtifactBridge) return;
+
+  const SOURCE = "roughdraft-artifact";
+  const MAX_TEXT_LENGTH = 500;
+  const MAX_HTML_LENGTH = 1000;
+  const STABLE_ATTRIBUTES = [
+    "data-testid",
+    "data-test",
+    "data-id",
+    "name",
+    "aria-label",
+  ];
+
+  // Opaque-origin documents throw on localStorage/sessionStorage access. Many
+  // artifacts read a saved theme on load, so give them an in-memory stand-in
+  // instead of letting the whole page fail.
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try {
+      void window[name];
+    } catch {
+      try {
+        Object.defineProperty(window, name, {
+          configurable: true,
+          value: createMemoryStorage(),
+        });
+      } catch {}
+    }
+  }
+
+  function createMemoryStorage() {
+    const values = new Map();
+    return {
+      get length() {
+        return values.size;
+      },
+      key: (index) => Array.from(values.keys())[index] ?? null,
+      getItem: (key) =>
+        values.has(String(key)) ? values.get(String(key)) : null,
+      setItem: (key, value) => values.set(String(key), String(value)),
+      removeItem: (key) => values.delete(String(key)),
+      clear: () => values.clear(),
+    };
+  }
+
+  function normalizeText(value) {
+    return (value || "").replace(/\s+/g, " ").trim();
+  }
+
+  function elementText(element) {
+    const raw =
+      typeof element.innerText === "string"
+        ? element.innerText
+        : element.textContent;
+    return normalizeText(raw).slice(0, MAX_TEXT_LENGTH);
+  }
+
+  function cssEscape(value) {
+    if (window.CSS && typeof window.CSS.escape === "function") {
+      return window.CSS.escape(value);
+    }
+    return value.replace(/[^a-zA-Z0-9_-]/g, (character) => `\\${character}`);
+  }
+
+  function selectsOnly(selector, element) {
+    try {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === element;
+    } catch {
+      return false;
+    }
+  }
+
+  function idSelector(element) {
+    if (!element.id) return null;
+    const selector = `#${cssEscape(element.id)}`;
+    return selectsOnly(selector, element) ? selector : null;
+  }
+
+  function attributeSelector(element) {
+    const tag = element.tagName.toLowerCase();
+    for (const attribute of STABLE_ATTRIBUTES) {
+      const value = element.getAttribute(attribute);
+      if (!value) continue;
+      const selector = `${tag}[${attribute}="${value.replace(/["\\]/g, "\\$&")}"]`;
+      if (selectsOnly(selector, element)) return selector;
+    }
+    return null;
+  }
+
+  function positionalSegment(element) {
+    const tag = element.tagName.toLowerCase();
+    const parent = element.parentElement;
+    if (!parent) return tag;
+    let index = 0;
+    let total = 0;
+    for (const sibling of parent.children) {
+      if (sibling.tagName !== element.tagName) continue;
+      total += 1;
+      if (sibling === element) index = total;
+    }
+    return total > 1 ? `${tag}:nth-of-type(${index})` : tag;
+  }
+
+  // Prefer what an author is likely to keep across a rewrite (an id, a test
+  // id, a name), and fall back to a structural path anchored at the nearest
+  // unique id or at <body>.
+  function buildSelector(element) {
+    const direct = idSelector(element) || attributeSelector(element);
+    if (direct) return direct;
+
+    const segments = [];
+    let current = element;
+    while (current && current !== document.documentElement) {
+      if (current !== element) {
+        const anchor = idSelector(current);
+        if (anchor) {
+          segments.unshift(anchor);
+          break;
+        }
+      }
+      segments.unshift(positionalSegment(current));
+      if (current === document.body) break;
+      current = current.parentElement;
+    }
+    return segments.join(" > ");
+  }
+
+  function viewportRect(element) {
+    const rect = element.getBoundingClientRect();
+    return {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
+  function describeElement(element, clientX, clientY) {
+    const rect = element.getBoundingClientRect();
+    const pointX =
+      rect.width > 0 && typeof clientX === "number"
+        ? (clientX - rect.left) / rect.width
+        : 0.5;
+    const pointY =
+      rect.height > 0 && typeof clientY === "number"
+        ? (clientY - rect.top) / rect.height
+        : 0.5;
+    return {
+      selector: buildSelector(element),
+      tag: element.tagName.toLowerCase(),
+      text: elementText(element),
+      html: element.outerHTML.slice(0, MAX_HTML_LENGTH),
+      rect: {
+        x: rect.left + window.scrollX,
+        y: rect.top + window.scrollY,
+        width: rect.width,
+        height: rect.height,
+      },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      point: {
+        x: Math.min(1, Math.max(0, pointX)),
+        y: Math.min(1, Math.max(0, pointY)),
+      },
+    };
+  }
+
+  // Finds the element an anchor was captured from, in the page as it is now.
+  // The selector wins when it still lands on the same kind of element with the
+  // same text. If the text no longer matches there, an element of the same tag
+  // with exactly that text elsewhere is a better match (the element moved).
+  // Otherwise the selector's element is kept even if its text changed, since
+  // changing the text is often what the comment asked for. No match at all
+  // means the comment lost its anchor.
+  function resolveAnchor(anchor) {
+    if (!anchor || typeof anchor.selector !== "string") return null;
+    const tag = String(anchor.tag || "").toLowerCase();
+    const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
+
+    let bySelector = null;
+    try {
+      bySelector = document.querySelector(anchor.selector);
+    } catch {}
+    if (bySelector && tag && bySelector.tagName.toLowerCase() !== tag) {
+      bySelector = null;
+    }
+    if (bySelector && (!text || elementText(bySelector) === text)) {
+      return bySelector;
+    }
+
+    if (text && tag) {
+      const sameText = Array.from(document.getElementsByTagName(tag)).filter(
+        (candidate) => elementText(candidate) === text,
+      );
+      if (sameText.length === 1) return sameText[0];
+    }
+
+    return bySelector;
+  }
+
+  Object.defineProperty(window, "__roughdraftArtifactBridge", {
+    value: Object.freeze({ buildSelector, describeElement, resolveAnchor }),
+  });
+
+  if (window.parent === window) return;
+
+  let commenting = false;
+  let hovered = null;
+  let tracked = [];
+  const resolved = new Map();
+  let domChanged = true;
+  let reportScheduled = false;
+
+  const cursorStyle = document.createElement("style");
+  cursorStyle.textContent = "*, *::before, *::after { cursor: crosshair !important; }";
+
+  function post(message) {
+    window.parent.postMessage({ source: SOURCE, ...message }, "*");
+  }
+
+  function resolveTracked() {
+    for (const { id, anchor } of tracked) {
+      const cached = resolved.get(id);
+      if (!domChanged && cached && cached.isConnected) continue;
+      resolved.set(id, resolveAnchor(anchor));
+    }
+    domChanged = false;
+  }
+
+  function reportPositions() {
+    if (!document.body) return;
+    resolveTracked();
+    post({
+      type: "anchors",
+      positions: tracked.map(({ id }) => {
+        const element = resolved.get(id);
+        return element
+          ? { id, status: "anchored", rect: viewportRect(element) }
+          : { id, status: "detached" };
+      }),
+    });
+    if (commenting && hovered) reportHover();
+  }
+
+  function scheduleReport() {
+    if (reportScheduled) return;
+    reportScheduled = true;
+    requestAnimationFrame(() => {
+      reportScheduled = false;
+      reportPositions();
+    });
+  }
+
+  function reportHover() {
+    post({
+      type: "hover",
+      rect: hovered ? viewportRect(hovered) : null,
+      tag: hovered ? hovered.tagName.toLowerCase() : null,
+    });
+  }
+
+  function pickableElement(target) {
+    let element = target;
+    if (element && element.nodeType !== 1) element = element.parentElement;
+    if (!element || element === document.documentElement) return null;
+    return element;
+  }
+
+  function setCommenting(next) {
+    commenting = next;
+    if (commenting) {
+      (document.head || document.documentElement).appendChild(cursorStyle);
+    } else {
+      cursorStyle.remove();
+      hovered = null;
+      reportHover();
+    }
+  }
+
+  window.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!commenting) return;
+      const element = pickableElement(event.target);
+      if (element === hovered) return;
+      hovered = element;
+      reportHover();
+    },
+    true,
+  );
+
+  document.addEventListener("pointerleave", () => {
+    if (!commenting) return;
+    hovered = null;
+    reportHover();
+  });
+
+  // In comment mode a click picks an element instead of doing what the page
+  // would normally do, so swallow the whole press before artifact handlers.
+  for (const type of [
+    "pointerdown",
+    "pointerup",
+    "mousedown",
+    "mouseup",
+    "click",
+    "dblclick",
+    "auxclick",
+    "contextmenu",
+  ]) {
+    window.addEventListener(
+      type,
+      (event) => {
+        if (!commenting) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (type !== "click") return;
+        const element = pickableElement(event.target);
+        if (!element) return;
+        post({
+          type: "pick",
+          anchor: describeElement(element, event.clientX, event.clientY),
+          rect: viewportRect(element),
+        });
+      },
+      true,
+    );
+  }
+
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (commenting && event.key === "Escape") {
+        event.preventDefault();
+        post({ type: "escape" });
+      }
+    },
+    true,
+  );
+
+  window.addEventListener("scroll", scheduleReport, {
+    capture: true,
+    passive: true,
+  });
+  window.addEventListener("resize", scheduleReport);
+  new MutationObserver(() => {
+    domChanged = true;
+    scheduleReport();
+  }).observe(document.documentElement, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  // Transitions and animations move elements without a DOM mutation.
+  setInterval(() => {
+    if (tracked.length > 0) scheduleReport();
+  }, 500);
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const message = event.data;
+    if (!message || message.source !== "roughdraft-app") return;
+
+    if (message.type === "set-mode") {
+      setCommenting(message.commenting === true);
+      return;
+    }
+
+    if (message.type === "track" && Array.isArray(message.anchors)) {
+      tracked = message.anchors.filter(
+        (item) => item && typeof item.id === "string" && item.anchor,
+      );
+      resolved.clear();
+      domChanged = true;
+      scheduleReport();
+      return;
+    }
+
+    if (message.type === "reveal" && typeof message.id === "string") {
+      resolveTracked();
+      const element = resolved.get(message.id);
+      if (element) {
+        element.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }
+  });
+
+  function announceReady() {
+    post({ type: "ready", title: document.title });
+    scheduleReport();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", announceReady);
+  } else {
+    announceReady();
+  }
+  window.addEventListener("load", scheduleReport);
+})();
