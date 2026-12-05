@@ -611,12 +611,333 @@
     return candidates[0] ?? null;
   }
 
+  // ---------------------------------------------------------------------
+  // Quotes: comments on the exact words a reviewer selected.
+  //
+  // A quote is saved on an ordinary element anchor (the smallest element
+  // holding the whole selection), so finding the element again follows the
+  // rules above unchanged. The words are then looked for only inside that
+  // element, or inside the element with the comment's id, never anywhere
+  // else on the page: a short quote matching somewhere else is exactly the
+  // look-alike failure those rules exist to prevent.
+  //
+  // Capture and lookup read text the same way (textOf below), so they agree
+  // by construction, hidden text and all.
+
+  const MAX_QUOTE_LENGTH = 1000;
+  const QUOTE_CONTEXT_LENGTH = 32;
+  const MAX_QUOTE_RECTS = 40;
+  const SKIPPED_TEXT_TAGS = new Set([
+    "SCRIPT",
+    "STYLE",
+    "TEMPLATE",
+    "NOSCRIPT",
+    "TEXTAREA",
+    "SELECT",
+  ]);
+  const INLINE_TAGS = new Set([
+    "A",
+    "ABBR",
+    "B",
+    "BDI",
+    "BDO",
+    "CITE",
+    "CODE",
+    "DATA",
+    "DEL",
+    "DFN",
+    "EM",
+    "FONT",
+    "I",
+    "INS",
+    "KBD",
+    "LABEL",
+    "MARK",
+    "Q",
+    "S",
+    "SAMP",
+    "SMALL",
+    "SPAN",
+    "STRONG",
+    "SUB",
+    "SUP",
+    "TIME",
+    "U",
+    "VAR",
+    "WBR",
+  ]);
+
+  // The element's text with whitespace collapsed, as the reviewer reads it:
+  // block boundaries read as a space, so a selection across two paragraphs
+  // is "end of one. Start of next", not "end of one.Start of next". Each
+  // character keeps the DOM position it came from, so a match turns back
+  // into a Range.
+  function textOf(root) {
+    let text = "";
+    const nodes = [];
+    const offsets = [];
+    let pendingSpace = false;
+    const visit = (node) => {
+      if (node.nodeType === 3) {
+        const data = node.data;
+        for (let index = 0; index < data.length; index += 1) {
+          const character = data[index];
+          if (/\s/.test(character)) {
+            pendingSpace = true;
+            continue;
+          }
+          if (pendingSpace && text) {
+            text += " ";
+            nodes.push(node);
+            offsets.push(index);
+          }
+          pendingSpace = false;
+          text += character;
+          nodes.push(node);
+          offsets.push(index);
+        }
+        return;
+      }
+      if (node.nodeType !== 1 || SKIPPED_TEXT_TAGS.has(node.tagName)) return;
+      const block = !INLINE_TAGS.has(node.tagName);
+      if (block || node.tagName === "BR") pendingSpace = true;
+      for (const child of node.childNodes) visit(child);
+      if (block) pendingSpace = true;
+    };
+    visit(root);
+    return { text, nodes, offsets };
+  }
+
+  // Things agents change without meaning to: typographic quotes, dashes and
+  // ellipses. Letters, case and wording still have to match exactly.
+  const FOLDED_CHARACTERS = new Map([
+    ["‘", "'"],
+    ["’", "'"],
+    ["‚", "'"],
+    ["‛", "'"],
+    ["′", "'"],
+    ["“", '"'],
+    ["”", '"'],
+    ["„", '"'],
+    ["‟", '"'],
+    ["″", '"'],
+    ["‐", "-"],
+    ["‑", "-"],
+    ["‒", "-"],
+    ["–", "-"],
+    ["—", "-"],
+    ["―", "-"],
+    ["−", "-"],
+    ["…", "..."],
+  ]);
+
+  // Folded text, and for each folded character the index it came from.
+  function fold(text) {
+    let folded = "";
+    const origins = [];
+    for (let index = 0; index < text.length; index += 1) {
+      const replacement = FOLDED_CHARACTERS.get(text[index]) ?? text[index];
+      folded += replacement;
+      for (let count = 0; count < replacement.length; count += 1) {
+        origins.push(index);
+      }
+    }
+    return { folded, origins };
+  }
+
+  function foldedText(text) {
+    return fold(normalizeText(text)).folded;
+  }
+
+  function closestElement(node) {
+    return node?.nodeType === 1 ? node : node?.parentElement || null;
+  }
+
+  // Inputs, text areas and editable regions are the artifact's own UI; a
+  // selection in them is someone typing, not quoting.
+  function isEditableNode(node) {
+    const element = closestElement(node);
+    return (
+      !!element &&
+      (element.isContentEditable ||
+        !!element.closest("input, textarea, select, [contenteditable]"))
+    );
+  }
+
+  // The part of the element's text a Range covers, as indexes into textOf.
+  function rangeSpan(content, range) {
+    let first = -1;
+    let last = -1;
+    for (let index = 0; index < content.text.length; index += 1) {
+      const node = content.nodes[index];
+      const offset = content.offsets[index];
+      let inside = false;
+      try {
+        inside =
+          range.comparePoint(node, offset) >= 0 &&
+          range.comparePoint(node, offset + 1) <= 0;
+      } catch {}
+      if (!inside) continue;
+      if (first < 0) first = index;
+      last = index;
+    }
+    if (first < 0) return null;
+    // A selection never starts or ends on the space between two blocks.
+    while (first <= last && content.text[first] === " ") first += 1;
+    while (last >= first && content.text[last] === " ") last -= 1;
+    return first <= last ? { start: first, end: last + 1 } : null;
+  }
+
+  function rangeFor(content, start, end) {
+    const range = document.createRange();
+    range.setStart(content.nodes[start], content.offsets[start]);
+    range.setEnd(content.nodes[end - 1], content.offsets[end - 1] + 1);
+    return range;
+  }
+
+  // A selection as an anchor: the element anchor of the smallest element
+  // holding it, plus the words. Null when there are no words to quote.
+  function describeSelection(range, clientX, clientY) {
+    if (!range || range.collapsed) return null;
+    const container = closestElement(range.commonAncestorContainer);
+    if (
+      !container ||
+      container === document.documentElement ||
+      isEditableNode(range.startContainer) ||
+      isEditableNode(range.endContainer)
+    ) {
+      return null;
+    }
+    const content = textOf(container);
+    const span = rangeSpan(content, range);
+    if (!span) return null;
+    const full = content.text.slice(span.start, span.end);
+    const exact = full.slice(0, MAX_QUOTE_LENGTH).trimEnd();
+    const truncated = exact.length < full.length;
+    const end = span.start + exact.length;
+    const quote = {
+      exact,
+      prefix: content.text
+        .slice(Math.max(0, span.start - QUOTE_CONTEXT_LENGTH), span.start)
+        .trimStart(),
+      suffix: content.text.slice(end, end + QUOTE_CONTEXT_LENGTH).trimEnd(),
+      start: span.start,
+      ...(truncated ? { truncated: true } : {}),
+    };
+    // The pin falls back to where the words began if they are rewritten.
+    const firstBox = rangeFor(
+      content,
+      span.start,
+      span.start + 1,
+    ).getBoundingClientRect?.();
+    const anchor = describeElement(
+      container,
+      typeof clientX === "number" ? clientX : firstBox?.left,
+      typeof clientY === "number" ? clientY : firstBox?.top,
+    );
+    return { ...anchor, quote };
+  }
+
+  function commonPrefixLength(left, right) {
+    let length = 0;
+    while (
+      length < left.length &&
+      length < right.length &&
+      left[length] === right[length]
+    ) {
+      length += 1;
+    }
+    return length;
+  }
+
+  function commonSuffixLength(left, right) {
+    let length = 0;
+    while (
+      length < left.length &&
+      length < right.length &&
+      left[left.length - 1 - length] === right[right.length - 1 - length]
+    ) {
+      length += 1;
+    }
+    return length;
+  }
+
+  // The quoted words inside one element, as a Range, or null when they are
+  // not there or could be either of two places.
+  function locateQuote(element, quote) {
+    if (!element || !quote || typeof quote.exact !== "string") return null;
+    const needle = foldedText(quote.exact);
+    if (!needle) return null;
+    const content = textOf(element);
+    const { folded, origins } = fold(content.text);
+    const matches = [];
+    for (
+      let index = folded.indexOf(needle);
+      index >= 0;
+      index = folded.indexOf(needle, index + 1)
+    ) {
+      matches.push(index);
+    }
+    if (matches.length === 0) return null;
+    let chosen = matches[0];
+    if (matches.length > 1) {
+      // Several occurrences: the one whose surroundings still read like the
+      // text saved on either side. When none does, don't guess.
+      const prefix = foldedText(quote.prefix);
+      const suffix = foldedText(quote.suffix);
+      const scored = matches.map((index) => ({
+        index,
+        score:
+          commonSuffixLength(folded.slice(0, index).trimEnd(), prefix) +
+          commonPrefixLength(
+            folded.slice(index + needle.length).trimStart(),
+            suffix,
+          ),
+      }));
+      const best = Math.max(...scored.map((item) => item.score));
+      if (best === 0) return null;
+      const top = scored.filter((item) => item.score === best);
+      const start = typeof quote.start === "number" ? quote.start : 0;
+      top.sort(
+        (left, right) =>
+          Math.abs(origins[left.index] - start) -
+          Math.abs(origins[right.index] - start),
+      );
+      if (
+        top.length > 1 &&
+        Math.abs(origins[top[0].index] - start) ===
+          Math.abs(origins[top[1].index] - start)
+      ) {
+        return null;
+      }
+      chosen = top[0].index;
+    }
+    const start = origins[chosen];
+    const end = origins[chosen + needle.length - 1] + 1;
+    return rangeFor(content, start, end);
+  }
+
+  // Where a quote comment belongs now: the words if they are still in the
+  // element (or the id's element), otherwise that element with the words
+  // marked lost. Null when the element is gone too, as for any comment.
+  function locateQuoteAnchor(anchor) {
+    const located = locateAnchor(anchor);
+    if (!located || !anchor.quote) return located;
+    const range = locateQuote(located.element, anchor.quote);
+    return range
+      ? { ...located, widened: false, range }
+      : { ...located, quoteLost: true };
+  }
+
   Object.defineProperty(window, "__roughdraftArtifactBridge", {
     value: Object.freeze({
       buildSelector,
       describeElement,
       describeParts,
+      describeSelection,
       locateAnchor,
+      locateQuote,
+      locateQuoteAnchor,
       resolveAnchor,
     }),
   });
@@ -642,23 +963,113 @@
       // Once found, the node is authoritative for this document. A widget can
       // change in place, and a replacement node can copy its saved markup.
       if (
-        !item.active ||
-        item.element ||
-        (item.element === null && !domChanged)
+        item.active &&
+        !item.element &&
+        !(item.element === null && !domChanged)
       ) {
-        continue;
+        const located = locateAnchor(item.anchor);
+        item.element = located?.element ?? null;
+        item.widened = located?.widened === true;
+        item.range = undefined;
       }
-      const located = locateAnchor(item.anchor);
-      item.element = located?.element ?? null;
-      item.widened = located?.widened === true;
+      if (item.active && item.anchor.quote) resolveQuote(item);
     }
     domChanged = false;
+  }
+
+  // A found quote is held as a live Range, like a found element, and only
+  // looked for again once it collapses or leaves its element (the words were
+  // edited), so an animated page doesn't re-read a section's text each frame.
+  function resolveQuote(item) {
+    const element = connectedElement(item.element);
+    if (!element) {
+      item.range = undefined;
+      return;
+    }
+    const range = item.range;
+    if (
+      range &&
+      !range.collapsed &&
+      range.startContainer.isConnected &&
+      element.contains(range.commonAncestorContainer)
+    ) {
+      return;
+    }
+    if (range === null && !domChanged) return;
+    item.range = locateQuote(element, item.anchor.quote);
   }
 
   function connectedElement(element) {
     return element?.isConnected && element.ownerDocument === document
       ? element
       : null;
+  }
+
+  // The words' line boxes, one per line, so a highlight reads as marked
+  // text rather than a stack of per-node slivers.
+  function lineRects(range) {
+    const lines = [];
+    for (const rect of range.getClientRects()) {
+      if (rect.width < 0.5 || rect.height < 0.5) continue;
+      const line = lines.find(
+        (item) =>
+          Math.abs(item.y - rect.top) < 3 &&
+          Math.abs(item.y + item.height - rect.bottom) < 3,
+      );
+      if (line) {
+        const right = Math.max(line.x + line.width, rect.right);
+        line.x = Math.min(line.x, rect.left);
+        line.width = right - line.x;
+      } else {
+        if (lines.length >= MAX_QUOTE_RECTS) break;
+        lines.push({
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
+        });
+      }
+    }
+    return lines;
+  }
+
+  function boundingRect(rects) {
+    const left = Math.min(...rects.map((rect) => rect.x));
+    const top = Math.min(...rects.map((rect) => rect.y));
+    const right = Math.max(...rects.map((rect) => rect.x + rect.width));
+    const bottom = Math.max(...rects.map((rect) => rect.y + rect.height));
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  }
+
+  // The left edge of the text block a quote starts in. Its pin sits in the
+  // margin just left of it, so the pin never covers the words.
+  function gutterX(range) {
+    for (
+      let element = closestElement(range.startContainer);
+      element && element !== document.documentElement;
+      element = element.parentElement
+    ) {
+      const style = getComputedStyle(element);
+      if (style.display.startsWith("inline") || style.display === "contents") {
+        continue;
+      }
+      return (
+        element.getBoundingClientRect().left +
+        (Number.parseFloat(style.borderLeftWidth) || 0) +
+        (Number.parseFloat(style.paddingLeft) || 0)
+      );
+    }
+    return 0;
+  }
+
+  function quotePosition(range) {
+    const quoteRects = lineRects(range);
+    if (quoteRects.length === 0) return null;
+    return {
+      rect: boundingRect(quoteRects),
+      quoteRects,
+      gutterX: gutterX(range),
+    };
   }
 
   function reportPositions() {
@@ -672,18 +1083,31 @@
         positions.push({ id, status: "detached" });
         continue;
       }
+      const widened = item.widened ? { widened: true } : {};
+      if (item.anchor.quote && item.range) {
+        // Words inside a closed disclosure or a layout not showing have no
+        // line boxes; that reads as hidden, like any hidden target.
+        const quote = quotePosition(item.range);
+        positions.push(
+          quote
+            ? { id, status: "anchored", ...quote }
+            : { id, status: "hidden" },
+        );
+        continue;
+      }
       // Width presets, tabs and native disclosures can hide a target.
       const rect = viewportRect(element);
       const hidden = rect.width === 0 && rect.height === 0;
-      const widened = item.widened ? { widened: true } : {};
+      const lost = item.anchor.quote ? { quoteLost: true } : widened;
       positions.push(
         hidden
-          ? { id, status: "hidden", ...widened }
-          : { id, status: "anchored", rect, ...widened },
+          ? { id, status: "hidden", ...lost }
+          : { id, status: "anchored", rect, ...lost },
       );
     }
     post({ type: "anchors", positions });
     if (commenting && hovered) reportHover();
+    if (reportedSelection) reportSelection();
   }
 
   function scheduleReport() {
@@ -712,8 +1136,11 @@
 
   function setCommenting(next) {
     commenting = next;
+    drag = null;
     if (commenting) {
       (document.head || document.documentElement).appendChild(cursorStyle);
+      // A selection made before comment mode was turned on is not a comment.
+      clearSelection();
     } else {
       cursorStyle.remove();
       hovered = null;
@@ -724,7 +1151,7 @@
   window.addEventListener(
     "pointermove",
     (event) => {
-      if (!commenting) return;
+      if (!commenting || drag?.selecting) return;
       const element = pickableElement(event.target);
       if (element === hovered) return;
       hovered = element;
@@ -738,6 +1165,255 @@
     hovered = null;
     reportHover();
   });
+
+  // ---------------------------------------------------------------------
+  // Selecting words.
+  //
+  // In comment mode every press is swallowed (below), which also stops the
+  // browser from starting a selection. So the bridge builds the selection
+  // itself from the caret under the pointer: a drag across words quotes
+  // them, a second press quotes the word under it, and a press that doesn't
+  // move is still a click on an element. Outside comment mode selection is
+  // the browser's own, and the bridge only reports it once it settles.
+
+  const DRAG_THRESHOLD_PX = 4;
+  let drag = null;
+  let suppressClick = false;
+  let lastPointerType = "mouse";
+  let pointerDown = false;
+  let reportedSelection = null;
+  let copiedSelectionKey = null;
+  let settleTimer = 0;
+
+  function caretAt(clientX, clientY) {
+    let node = null;
+    let offset = 0;
+    if (typeof document.caretPositionFromPoint === "function") {
+      const position = document.caretPositionFromPoint(clientX, clientY);
+      node = position?.offsetNode ?? null;
+      offset = position?.offset ?? 0;
+    } else if (typeof document.caretRangeFromPoint === "function") {
+      const range = document.caretRangeFromPoint(clientX, clientY);
+      node = range?.startContainer ?? null;
+      offset = range?.startOffset ?? 0;
+    }
+    if (!node || !document.body?.contains(node) || isEditableNode(node)) {
+      return null;
+    }
+    return { node, offset };
+  }
+
+  // The word under the pointer, by the browser's own word boundaries.
+  function wordRangeAt(clientX, clientY) {
+    const caret = caretAt(clientX, clientY);
+    if (
+      !caret ||
+      caret.node.nodeType !== 3 ||
+      typeof Intl?.Segmenter !== "function"
+    ) {
+      return null;
+    }
+    const data = caret.node.data;
+    const segmenter = new Intl.Segmenter(
+      document.documentElement.lang || undefined,
+      {
+        granularity: "word",
+      },
+    );
+    for (const segment of segmenter.segment(data)) {
+      const end = segment.index + segment.segment.length;
+      if (caret.offset < segment.index || caret.offset > end) continue;
+      if (caret.offset === end && end < data.length) continue;
+      if (!segment.isWordLike) return null;
+      const range = document.createRange();
+      range.setStart(caret.node, segment.index);
+      range.setEnd(caret.node, end);
+      return range;
+    }
+    return null;
+  }
+
+  function currentRange() {
+    const selection = document.getSelection();
+    return selection && selection.rangeCount > 0 && !selection.isCollapsed
+      ? selection.getRangeAt(0)
+      : null;
+  }
+
+  function clearSelection() {
+    window.clearTimeout(settleTimer);
+    try {
+      document.getSelection()?.removeAllRanges();
+    } catch {}
+    if (reportedSelection) {
+      reportedSelection = null;
+      post({ type: "selection", selection: null });
+    }
+  }
+
+  function selectionKey(anchor) {
+    return `${anchor.selector}\n${anchor.quote.start}\n${anchor.quote.exact}`;
+  }
+
+  // What Roughdraft needs to offer a Comment button beside a selection.
+  function reportSelection() {
+    const range = currentRange();
+    const anchor =
+      !commenting && lastPointerType !== "touch" && range
+        ? describeSelection(range)
+        : null;
+    const position = anchor ? quotePosition(range) : null;
+    if (!anchor || !position || selectionKey(anchor) === copiedSelectionKey) {
+      if (reportedSelection) {
+        reportedSelection = null;
+        post({ type: "selection", selection: null });
+      }
+      return;
+    }
+    if (copiedSelectionKey && selectionKey(anchor) !== copiedSelectionKey) {
+      copiedSelectionKey = null;
+    }
+    reportedSelection = anchor;
+    post({
+      type: "selection",
+      selection: { anchor, ...position },
+    });
+  }
+
+  // Report once the selection has settled: the pointer was released, or a
+  // moment after the last key, not on every frame of a drag.
+  document.addEventListener("selectionchange", () => {
+    if (commenting) return;
+    window.clearTimeout(settleTimer);
+    if (pointerDown) return;
+    settleTimer = window.setTimeout(reportSelection, 120);
+  });
+
+  // Copying is what most selections are for; once a selection is copied,
+  // its Comment button stays away until the selection changes.
+  document.addEventListener(
+    "copy",
+    () => {
+      if (!reportedSelection) return;
+      copiedSelectionKey = selectionKey(reportedSelection);
+      reportedSelection = null;
+      post({ type: "selection", selection: null });
+    },
+    true,
+  );
+
+  // Which kind of pointer pressed last: a touch selection gets no Comment
+  // button in this version, and in comment mode a touch drag scrolls.
+  for (const type of ["pointerdown", "pointerup", "pointercancel"]) {
+    window.addEventListener(
+      type,
+      (event) => {
+        lastPointerType = event.pointerType || "mouse";
+        pointerDown = type === "pointerdown";
+        if (type !== "pointerdown" && !commenting) {
+          window.clearTimeout(settleTimer);
+          settleTimer = window.setTimeout(reportSelection, 0);
+        }
+      },
+      true,
+    );
+  }
+
+  window.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!commenting || !drag || (event.buttons & 1) === 0) return;
+      if (!drag.selecting) {
+        const distance = Math.hypot(
+          event.clientX - drag.x,
+          event.clientY - drag.y,
+        );
+        if (distance < DRAG_THRESHOLD_PX || !drag.caret) return;
+        drag.selecting = true;
+        // The element box would fight the selection for attention.
+        hovered = null;
+        reportHover();
+      }
+      const caret = caretAt(event.clientX, event.clientY);
+      if (!caret) return;
+      try {
+        document
+          .getSelection()
+          ?.setBaseAndExtent(
+            drag.caret.node,
+            drag.caret.offset,
+            caret.node,
+            caret.offset,
+          );
+      } catch {}
+    },
+    true,
+  );
+
+  function quotePick(range, clientX, clientY, refine) {
+    const anchor = describeSelection(range, clientX, clientY);
+    if (!anchor) return false;
+    const position = quotePosition(range);
+    if (!position) return false;
+    post({
+      type: "pick",
+      anchor,
+      ...position,
+      ...(refine ? { refine: true } : {}),
+    });
+    return true;
+  }
+
+  // Comment mode's own handling of a press, before it is swallowed. It runs
+  // on pointer events: preventing pointerdown also stops the browser from
+  // sending mousedown and mouseup at all, so those never arrive.
+  const DOUBLE_PRESS_MS = 500;
+  let lastPress = null;
+
+  function handleCommentPress(type, event) {
+    if (type === "pointerdown") {
+      suppressClick = false;
+      drag = null;
+      if (event.button !== 0 || event.pointerType === "touch") return;
+      const now = event.timeStamp;
+      const second =
+        lastPress &&
+        now - lastPress.at < DOUBLE_PRESS_MS &&
+        Math.hypot(event.clientX - lastPress.x, event.clientY - lastPress.y) <
+          DRAG_THRESHOLD_PX;
+      lastPress = second
+        ? null
+        : { at: now, x: event.clientX, y: event.clientY };
+      if (second) {
+        // The second press of a double-click narrows the composer the
+        // first click opened to the word under the pointer.
+        const word = wordRangeAt(event.clientX, event.clientY);
+        if (word) quotePick(word, event.clientX, event.clientY, true);
+        suppressClick = true;
+        return;
+      }
+      drag = {
+        x: event.clientX,
+        y: event.clientY,
+        caret: caretAt(event.clientX, event.clientY),
+        selecting: false,
+      };
+      return;
+    }
+    if (type === "pointerup" && drag) {
+      const finished = drag;
+      drag = null;
+      if (!finished.selecting) return;
+      lastPress = null;
+      const range = currentRange();
+      if (range && quotePick(range, finished.x, finished.y, false)) {
+        suppressClick = true;
+        return;
+      }
+      // Across an image or a gap: no words, so it is an ordinary click.
+      clearSelection();
+    }
+  }
 
   // In comment mode a click picks an element instead of doing what the page
   // would normally do, so swallow the whole press before artifact handlers.
@@ -757,7 +1433,14 @@
         if (!commenting) return;
         event.preventDefault();
         event.stopImmediatePropagation();
+        handleCommentPress(type, event);
         if (type !== "click") return;
+        // A drag that quoted words, or the second click of a double-click,
+        // already said what it picked.
+        if (suppressClick) {
+          suppressClick = false;
+          return;
+        }
         const element = pickableElement(event.target);
         if (!element) return;
         post({
@@ -802,6 +1485,24 @@
       if (commenting && event.key === "Escape") {
         event.preventDefault();
         post({ type: "escape" });
+        return;
+      }
+      // Selecting words moves keyboard focus into this frame, where
+      // Roughdraft's own C shortcut can't hear it. Forward a plain C, and
+      // only while there is a selection to comment on, so copy still works.
+      if (
+        !commenting &&
+        reportedSelection &&
+        (event.key === "c" || event.key === "C") &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !isEditableNode(event.target)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        post({ type: "comment-selection" });
       }
     },
     true,
@@ -852,6 +1553,7 @@
           key,
           element: previous?.key === key ? previous.element : undefined,
           widened: previous?.key === key ? previous.widened : false,
+          range: previous?.key === key ? previous.range : undefined,
         });
       }
       tracked = next;
@@ -869,9 +1571,18 @@
       return;
     }
 
+    if (message.type === "clear-selection") {
+      clearSelection();
+      return;
+    }
+
     if (message.type === "reveal" && typeof message.id === "string") {
       resolveTracked();
-      const element = connectedElement(tracked.get(message.id)?.element);
+      const item = tracked.get(message.id);
+      // A quote scrolls to its words, not to the top of a long section.
+      const element = connectedElement(
+        item?.range ? closestElement(item.range.startContainer) : item?.element,
+      );
       if (element) {
         element.scrollIntoView({ block: "center", behavior: "smooth" });
       }

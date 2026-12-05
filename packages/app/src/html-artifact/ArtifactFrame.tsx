@@ -1,4 +1,4 @@
-import { EyeOff } from "lucide-react";
+import { EyeOff, MessageSquarePlus } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
@@ -7,7 +7,9 @@ import {
   type AnchorPosition,
   type ElementAnchor,
   type FrameRect,
+  type FrameSelection,
   pinPoint,
+  quotePinPoint,
 } from "./artifact-protocol";
 import { type HtmlReviewThread, threadNumber } from "./html-artifact-api";
 
@@ -62,7 +64,16 @@ function topCenterPlacement(frame: { width: number }) {
 
 export interface CommentDraft {
   anchor: ElementAnchor;
+  /**
+   * A double-click narrowed this draft from the element to a word. The
+   * composer stays where it opened; only its chip and the marking change.
+   */
+  refined?: boolean;
 }
+
+// How long a selection sits before its Comment button fades in, so select
+// then copy never sees it.
+const SELECTION_BUTTON_DELAY_MS = 450;
 
 const PART_MARK_LABELS = { changed: "Changed", added: "New", moved: "Moved" };
 // Matches the round summary in the rail: sky for the agent's edits, emerald
@@ -101,6 +112,9 @@ interface ArtifactFrameProps {
   selectedThreadId: string | null;
   highlightedThreadId: string | null;
   draft: CommentDraft | null;
+  /** Words selected outside comment mode, offered a Comment button. */
+  selection: FrameSelection | null;
+  onCommentOnSelection: () => void;
   draftBody: string;
   onDraftBodyChange: (body: string) => void;
   draftPosition: AnchorPosition | undefined;
@@ -119,6 +133,23 @@ interface ArtifactFrameProps {
 const highlightStyle =
   "pointer-events-none absolute rounded-[3px] border-2 border-[#ffd000] bg-[#ffd000]/10 shadow-[0_0_0_1px_rgba(43,36,32,0.85),inset_0_0_0_1px_rgba(43,36,32,0.85)]";
 
+/** Where a comment's pin sits: in the margin for a quote, else where clicked. */
+function threadPinPoint(
+  position: Extract<AnchorPosition, { status: "anchored" }>,
+  anchor: ElementAnchor,
+  toScreen: (rect: FrameRect) => FrameRect,
+  scale: number,
+) {
+  const firstLine = position.quoteRects?.[0];
+  if (firstLine) {
+    return quotePinPoint(
+      toScreen(firstLine),
+      position.gutterX === undefined ? undefined : position.gutterX * scale,
+    );
+  }
+  return pinPoint(toScreen(position.rect), anchor.point);
+}
+
 export function ArtifactFrame({
   frameUrl,
   frameKey,
@@ -133,6 +164,8 @@ export function ArtifactFrame({
   selectedThreadId,
   highlightedThreadId,
   draft,
+  selection,
+  onCommentOnSelection,
   draftBody,
   onDraftBodyChange,
   draftPosition,
@@ -176,8 +209,40 @@ export function ArtifactFrame({
     : undefined;
   const draftPoint =
     draft && draftPosition?.status === "anchored"
-      ? pinPoint(toScreen(draftPosition.rect), draft.anchor.point)
+      ? threadPinPoint(draftPosition, draft.anchor, toScreen, scale)
       : null;
+  const draftQuoteRects =
+    draft?.anchor.quote && draftPosition?.status === "anchored"
+      ? (draftPosition.quoteRects ?? [])
+      : [];
+  // When a double-click narrows a draft to a word, its pin moves to the
+  // margin but the composer stays where the first click opened it.
+  const composerShift = useRef({ x: 0, y: 0 });
+  const lastDraft = useRef<{
+    anchor: ElementAnchor;
+    point: { x: number; y: number };
+  } | null>(null);
+  if (!draft) {
+    composerShift.current = { x: 0, y: 0 };
+    lastDraft.current = null;
+  } else if (draftPoint) {
+    const last = lastDraft.current;
+    if (last && last.anchor !== draft.anchor && draft.refined) {
+      composerShift.current = {
+        x: composerShift.current.x + last.point.x - draftPoint.x,
+        y: composerShift.current.y + last.point.y - draftPoint.y,
+      };
+    }
+    lastDraft.current = { anchor: draft.anchor, point: draftPoint };
+  }
+  const composerPoint = draftPoint
+    ? {
+        x: draftPoint.x + composerShift.current.x,
+        y: draftPoint.y + composerShift.current.y,
+      }
+    : null;
+  // While words are being quoted, they are the only thing marked.
+  const showHoverBox = commenting && hoverBox && !draft?.anchor.quote;
 
   return (
     <div
@@ -240,7 +305,34 @@ export function ArtifactFrame({
             />
           );
         })}
-        {commenting && hoverBox ? (
+        {openThreads.map((thread) => {
+          // A quote keeps a faint wash over its words, stronger while its
+          // card or pin is hovered or selected.
+          const position = positions.get(thread.id);
+          if (position?.status !== "anchored" || !position.quoteRects) {
+            return null;
+          }
+          const strong = thread.id === highlightedThreadId;
+          return position.quoteRects.map((line, index) => (
+            <QuoteMark
+              // biome-ignore lint/suspicious/noArrayIndexKey: line boxes have no identity
+              key={`${thread.id}-${index}`}
+              testId={`html-artifact-quote-${thread.id}`}
+              box={toScreen(line)}
+              strong={strong}
+            />
+          ));
+        })}
+        {draftQuoteRects.map((line, index) => (
+          <QuoteMark
+            // biome-ignore lint/suspicious/noArrayIndexKey: line boxes have no identity
+            key={`draft-${index}`}
+            testId="html-artifact-quote-draft"
+            box={toScreen(line)}
+            strong
+          />
+        ))}
+        {showHoverBox && hoverBox ? (
           <div
             data-testid="html-artifact-hover-highlight"
             className={highlightStyle}
@@ -252,7 +344,8 @@ export function ArtifactFrame({
             }}
           />
         ) : null}
-        {highlightedPosition?.status === "anchored" ? (
+        {highlightedPosition?.status === "anchored" &&
+        !highlightedPosition.quoteRects ? (
           <div
             data-testid="html-artifact-thread-highlight"
             className={highlightStyle}
@@ -267,7 +360,12 @@ export function ArtifactFrame({
         {openThreads.map((thread) => {
           const position = positions.get(thread.id);
           if (!thread.anchor || position?.status !== "anchored") return null;
-          const point = pinPoint(toScreen(position.rect), thread.anchor.point);
+          const point = threadPinPoint(
+            position,
+            thread.anchor,
+            toScreen,
+            scale,
+          );
           if (!insideFrame(point.x, point.y)) return null;
           const isSelected = thread.id === selectedThreadId;
           return (
@@ -297,6 +395,14 @@ export function ArtifactFrame({
             style={{ left: draftPoint.x, top: draftPoint.y }}
           />
         ) : null}
+        {selection && !draft ? (
+          <SelectionCommentButton
+            selection={selection}
+            toScreen={toScreen}
+            frame={overlaySize}
+            onComment={onCommentOnSelection}
+          />
+        ) : null}
         {draft ? (
           <CommentComposer
             anchor={draft.anchor}
@@ -304,8 +410,8 @@ export function ArtifactFrame({
             // keep the composer up at the top so the comment can still be
             // finished or cancelled.
             placement={
-              draftPoint
-                ? composerPlacement(draftPoint, overlaySize)
+              composerPoint
+                ? composerPlacement(composerPoint, overlaySize)
                 : topCenterPlacement(overlaySize)
             }
             elementShown={!!draftPoint}
@@ -318,6 +424,98 @@ export function ArtifactFrame({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function QuoteMark({
+  testId,
+  box,
+  strong,
+}: {
+  testId: string;
+  box: FrameRect;
+  strong: boolean;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      data-strong={strong || undefined}
+      className={cn(
+        "pointer-events-none absolute rounded-[2px] transition-colors duration-150",
+        strong
+          ? "bg-[#ffd000]/45 shadow-[inset_0_-2px_0_#e0b800]"
+          : "bg-[#ffd000]/20 shadow-[inset_0_-1px_0_rgba(224,184,0,0.7)]",
+      )}
+      style={{
+        left: box.x - 1,
+        top: box.y,
+        width: box.width + 2,
+        height: box.height,
+      }}
+    />
+  );
+}
+
+/**
+ * A small Comment button at the end of a selection, after a short pause.
+ * It takes no focus, so selecting to copy is never interrupted.
+ */
+function SelectionCommentButton({
+  selection,
+  toScreen,
+  frame,
+  onComment,
+}: {
+  selection: FrameSelection;
+  toScreen: (rect: FrameRect) => FrameRect;
+  frame: { width: number; height: number };
+  onComment: () => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  const key = `${selection.anchor.selector}\n${selection.anchor.quote.start}\n${selection.anchor.quote.exact}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection restarts the pause
+  useEffect(() => {
+    setVisible(false);
+    const timer = window.setTimeout(
+      () => setVisible(true),
+      SELECTION_BUTTON_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [key]);
+  const lastLine = selection.quoteRects[selection.quoteRects.length - 1];
+  if (!lastLine) return null;
+  const end = toScreen(lastLine);
+  const width = 104;
+  const left = Math.min(
+    Math.max(4, end.x + end.width - 8),
+    Math.max(4, frame.width - width - 4),
+  );
+  const below = end.y + end.height + 6;
+  const top = below + 32 <= frame.height ? below : end.y - 38;
+  if (top < 0 || top > frame.height) return null;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      data-testid="html-artifact-selection-comment"
+      data-visible={visible || undefined}
+      aria-keyshortcuts="C"
+      tabIndex={-1}
+      // Keep the press from clearing the selection it is about.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onComment}
+      className={cn(
+        "pointer-events-auto absolute h-7 gap-1.5 rounded-[7px] bg-[#2B2420] px-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_rgba(0,0,0,0.25)] transition-opacity duration-150 hover:bg-[#3a322b] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white",
+        visible ? "opacity-100" : "pointer-events-none opacity-0",
+      )}
+      style={{ left, top }}
+    >
+      <MessageSquarePlus className="size-3.5" />
+      Comment
+      <kbd className="rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70">
+        C
+      </kbd>
+    </Button>
   );
 }
 
@@ -383,7 +581,7 @@ function CommentComposer({
       data-testid="html-artifact-composer"
       data-nudged={nudged || undefined}
       className={cn(
-        "pointer-events-auto absolute rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] transition-shadow duration-200 dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]",
+        "pointer-events-auto absolute animate-in fade-in-0 rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] transition-shadow duration-200 dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]",
         nudged &&
           "shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(57,47,38,0.22)] dark:shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(0,0,0,0.5)]",
       )}
@@ -439,14 +637,34 @@ function CommentComposer({
   );
 }
 
-/** `<button> Export CSV` — which element a comment is about. */
+/**
+ * `<button> Export CSV` — which element a comment is about, or for a
+ * comment on selected words, the words themselves.
+ */
 export function ElementChip({
   anchor,
   className,
 }: {
-  anchor: Pick<ElementAnchor, "tag" | "text"> | null;
+  anchor: Pick<ElementAnchor, "tag" | "text" | "quote"> | null;
   className?: string;
 }) {
+  if (anchor?.quote) {
+    return (
+      <div
+        data-testid="html-artifact-quote-chip"
+        title={anchor.quote.exact}
+        className={cn(
+          "min-w-0 border-l-2 border-[#ffd000] pl-2 text-[12px] leading-[1.35rem] text-stone-700 dark:text-slate-200",
+          className,
+        )}
+      >
+        <span className="line-clamp-2">
+          “{anchor.quote.exact}
+          {anchor.quote.truncated ? "…" : ""}”
+        </span>
+      </div>
+    );
+  }
   return (
     <div
       className={cn(

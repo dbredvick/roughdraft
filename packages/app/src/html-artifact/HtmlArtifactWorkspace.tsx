@@ -20,6 +20,7 @@ import {
   type AnchorPosition,
   type ArtifactPart,
   type FrameRect,
+  type FrameSelection,
   parseFrameMessage,
   postToFrame,
 } from "./artifact-protocol";
@@ -133,6 +134,11 @@ export function HtmlArtifactWorkspace({
     () => new Map(),
   );
   const [draft, setDraft] = useState<CommentDraft | null>(null);
+  // Words selected in the artifact outside comment mode, offered a Comment
+  // button. Dropped when the frame leaves the artifact, when comment mode
+  // turns on and when a draft opens.
+  const [pendingSelection, setPendingSelection] =
+    useState<FrameSelection | null>(null);
   // Kept here rather than in the composer so the text survives the composer
   // remounting, e.g. when a width change moves or hides its element.
   const [draftBody, setDraftBody] = useState("");
@@ -283,8 +289,46 @@ export function HtmlArtifactWorkspace({
     setFrameLocation(next);
     setHoverRect(null);
     setDraft(null);
+    setPendingSelection(null);
     setPositions(new Map());
   }, []);
+
+  const openDraft = useCallback(
+    (
+      anchor: CommentDraft["anchor"],
+      geometry: {
+        rect: FrameRect;
+        quoteRects?: FrameRect[];
+        gutterX?: number;
+      },
+      refined = false,
+    ) => {
+      setDraft({ anchor, ...(refined ? { refined: true } : {}) });
+      setDraftBody("");
+      setSelectedThreadId(null);
+      setPendingSelection(null);
+      setPositions((current) =>
+        new Map(current).set(DRAFT_TRACKING_ID, {
+          id: DRAFT_TRACKING_ID,
+          status: "anchored",
+          rect: geometry.rect,
+          ...(geometry.quoteRects
+            ? { quoteRects: geometry.quoteRects, gutterX: geometry.gutterX }
+            : {}),
+        }),
+      );
+      // Roughdraft's own highlight takes over from the native selection,
+      // so the words stay marked while focus is in the composer.
+      if (anchor.quote)
+        postToFrame(frameRef.current, { type: "clear-selection" });
+    },
+    [],
+  );
+
+  const commentOnSelection = useCallback(() => {
+    if (!pendingSelection || draft) return;
+    openDraft(pendingSelection.anchor, pendingSelection);
+  }, [draft, openDraft, pendingSelection]);
 
   // Everything the bridge says arrives here. Only messages from our own frame
   // are considered, and parseFrameMessage drops anything malformed.
@@ -323,19 +367,24 @@ export function HtmlArtifactWorkspace({
           return;
         case "pick":
           if (draft) {
+            // The second press of a double-click narrows a composer that
+            // was just opened to the word under it. Once the reviewer has
+            // typed, the target stays put, as for any other click.
+            if (message.refine && !draftBody.trim()) {
+              openDraft(message.anchor, message, true);
+              return;
+            }
             setDraftNudge((count) => count + 1);
             return;
           }
-          setDraft({ anchor: message.anchor });
-          setDraftBody("");
-          setSelectedThreadId(null);
-          setPositions((current) =>
-            new Map(current).set(DRAFT_TRACKING_ID, {
-              id: DRAFT_TRACKING_ID,
-              status: "anchored",
-              rect: message.rect,
-            }),
-          );
+          openDraft(message.anchor, message);
+          return;
+        case "selection":
+          // While a comment is being written, selecting is for copying.
+          setPendingSelection(draft || commenting ? null : message.selection);
+          return;
+        case "comment-selection":
+          commentOnSelection();
           return;
         case "anchors":
           setPositions(
@@ -363,7 +412,15 @@ export function HtmlArtifactWorkspace({
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [draft, expectedFramePath, leaveArtifact]);
+  }, [
+    commentOnSelection,
+    commenting,
+    draft,
+    draftBody,
+    expectedFramePath,
+    leaveArtifact,
+    openDraft,
+  ]);
 
   // A document without the bridge (another site, a file) never announces
   // itself; treat the frame as having left the artifact.
@@ -383,6 +440,7 @@ export function HtmlArtifactWorkspace({
     if (!frameReady) return;
     postToFrame(frameRef.current, { type: "set-mode", commenting });
     if (!commenting) setHoverRect(null);
+    else setPendingSelection(null);
   }, [commenting, frameReady]);
 
   // The widest the artifact can be shown in this window.
@@ -454,6 +512,7 @@ export function HtmlArtifactWorkspace({
             ancestorContext: anchor.ancestorContext,
             markupFingerprint: anchor.markupFingerprint,
             matchCount: anchor.matchCount,
+            quote: anchor.quote,
           },
         })),
       ],
@@ -469,7 +528,9 @@ export function HtmlArtifactWorkspace({
       }
       if (event.key === "c" || event.key === "C") {
         event.preventDefault();
-        setCommenting((current) => !current);
+        // With words selected in the artifact, C comments on them.
+        if (pendingSelection && !draft) commentOnSelection();
+        else setCommenting((current) => !current);
       } else if (event.key === "Escape") {
         if (draft) setDraft(null);
         else setCommenting(false);
@@ -477,7 +538,7 @@ export function HtmlArtifactWorkspace({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [draft]);
+  }, [commentOnSelection, draft, pendingSelection]);
 
   const handleSelectThread = useCallback((threadId: string) => {
     setSelectedThreadId(threadId);
@@ -788,6 +849,8 @@ export function HtmlArtifactWorkspace({
                   : []
               }
               draft={draft}
+              selection={draft || commenting ? null : pendingSelection}
+              onCommentOnSelection={commentOnSelection}
               draftBody={draftBody}
               onDraftBodyChange={setDraftBody}
               draftPosition={positions.get(DRAFT_TRACKING_ID)}
