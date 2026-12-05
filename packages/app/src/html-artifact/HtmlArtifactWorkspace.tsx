@@ -328,6 +328,7 @@ export function HtmlArtifactWorkspace({
           text: anchor.text,
           html: anchor.html,
           parentText: anchor.parentText,
+          ancestorContext: anchor.ancestorContext,
           markupFingerprint: anchor.markupFingerprint,
         },
       })),

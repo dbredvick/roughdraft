@@ -109,10 +109,13 @@ test.describe("HTML artifact review", () => {
   test("detaches removed SVG marks and keeps repeated labels in the original card", async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1680, height: 900 });
     const blue = `<path d="M 0 0 H 60 V 60 H 0 Z ${"M 0 0 ".repeat(190)}" fill="blue"/>`;
     const green = '<path d="M 70 0 H 130 V 60 H 70 Z" fill="green"/>';
-    const north = "<article><h2>North</h2><button>Export</button></article>";
-    const south = "<article><h2>South</h2><button>Export</button></article>";
+    const north =
+      "<article><h2>North</h2><footer><button>Export</button></footer></article>";
+    const south =
+      "<article><h2>South</h2><footer><button>Export</button></footer></article>";
     const renderArtifact = (marks: string, cards: string) =>
       `<svg width="130" height="60" role="img" aria-label="Chart">${marks}</svg>${cards}`;
     const artifact = "chart.html";
@@ -133,14 +136,17 @@ test.describe("HTML artifact review", () => {
       position: { x: 30, y: 30 },
     });
     await addComment("Label the blue mark");
-    await frame
+    const southExport = frame
       .getByRole("article")
       .filter({ hasText: "South" })
-      .getByRole("button", { name: "Export" })
-      .click();
+      .getByRole("button", { name: "Export" });
+    await southExport.click();
     await addComment("Clarify the South export");
     await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
-    await expect(page.getByTestId("html-artifact-pin-c2")).toBeVisible();
+    const southPin = page.getByTestId("html-artifact-pin-c2");
+    await expect(southPin).toBeVisible();
+    await page.reload();
+    await expect(southPin).toBeVisible();
 
     writeProjectFile(
       projectDir,
@@ -151,10 +157,21 @@ test.describe("HTML artifact review", () => {
       page.getByTestId("html-artifact-thread-c1-detached"),
     ).toBeVisible();
     await expect(page.getByTestId("html-artifact-pin-c1")).toHaveCount(0);
-    await expect(page.getByTestId("html-artifact-pin-c2")).toBeVisible();
-    expect(
-      readReview(projectDir, artifact).threads[1].anchor.parentText,
-    ).toContain("South");
+    await expect(southPin).toBeVisible();
+    await expect
+      .poll(async () => {
+        const [pin, button] = await Promise.all([
+          southPin.boundingBox(),
+          southExport.boundingBox(),
+        ]);
+        return !!(
+          pin &&
+          button &&
+          pin.y + pin.height >= button.y &&
+          pin.y + pin.height <= button.y + button.height
+        );
+      })
+      .toBe(true);
 
     writeProjectFile(projectDir, artifact, renderArtifact(green, north));
     await expect(

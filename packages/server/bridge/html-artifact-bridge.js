@@ -153,11 +153,47 @@
     };
   }
 
-  function parentText(element) {
-    return normalizeText(element.parentElement?.textContent).slice(
-      0,
-      MAX_TEXT_LENGTH,
+  function contextText(element) {
+    return normalizeText(element?.textContent).slice(0, MAX_TEXT_LENGTH);
+  }
+
+  function matchesContext(element, context) {
+    return (
+      element?.tagName.toLowerCase() === context.tag &&
+      contextText(element) === context.text
     );
+  }
+
+  function ancestorWithin(element, scope) {
+    const parent = element?.parentElement;
+    return parent === scope || parent === document.body ? null : parent;
+  }
+
+  function findAncestorContext(element, peers, scope) {
+    let ancestor = ancestorWithin(element, scope);
+    let peerAncestors = peers.map((peer) => ancestorWithin(peer, scope));
+    for (let depth = 1; ancestor; depth += 1) {
+      if (peerAncestors.includes(ancestor)) break;
+      const context = {
+        depth,
+        tag: ancestor.tagName.toLowerCase(),
+        text: contextText(ancestor),
+      };
+      if (!peerAncestors.some((peer) => matchesContext(peer, context))) {
+        return context;
+      }
+      ancestor = ancestorWithin(ancestor, scope);
+      peerAncestors = peerAncestors.map((peer) => ancestorWithin(peer, scope));
+    }
+    return null;
+  }
+
+  function matchesAncestorContext(element, context, scope) {
+    let ancestor = element;
+    for (let level = 0; level < context.depth && ancestor; level += 1) {
+      ancestor = ancestorWithin(ancestor, scope);
+    }
+    return matchesContext(ancestor, context);
   }
 
   function fingerprintMarkup(markup) {
@@ -220,17 +256,24 @@
     const candidates = scope
       ? matchingElements(scope, tag, text, html, markupFingerprint)
       : [];
-    const repeated = candidates.length > 1;
-    const context = repeated ? parentText(element) : null;
-    if (
-      text &&
-      repeated &&
-      candidates.some(
+    const context =
+      candidates.length > 1 ? contextText(element.parentElement) : null;
+    let ancestorContext;
+    if (context !== null) {
+      let peers = candidates.filter(
         (candidate) =>
-          candidate !== element && parentText(candidate) === context,
-      )
-    ) {
-      markupFingerprint = fingerprintMarkup(markup);
+          candidate !== element &&
+          contextText(candidate.parentElement) === context,
+      );
+      if (text && peers.length > 0) {
+        markupFingerprint = fingerprintMarkup(markup);
+        peers = peers.filter((peer) =>
+          hasMatchingMarkup(peer, html, markupFingerprint),
+        );
+      }
+      if (peers.length > 0) {
+        ancestorContext = findAncestorContext(element, peers, scope);
+      }
     }
     const pointX =
       rect.width > 0 && typeof clientX === "number"
@@ -246,6 +289,7 @@
       text,
       html,
       ...(context !== null ? { parentText: context } : {}),
+      ...(ancestorContext !== undefined ? { ancestorContext } : {}),
       ...(markupFingerprint ? { markupFingerprint } : {}),
       rect: {
         x: rect.left + window.scrollX,
@@ -288,7 +332,7 @@
     }
 
     const scope = anchorScope(anchor.selector);
-    if (!scope) return null;
+    if (!scope || anchor.ancestorContext === null) return null;
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
     const html = anchor.html;
     if (
@@ -316,7 +360,7 @@
     );
     if (typeof anchor.parentText === "string") {
       candidates = candidates.filter(
-        (element) => parentText(element) === anchor.parentText,
+        (element) => contextText(element.parentElement) === anchor.parentText,
       );
     }
     // A text anchor carries a fingerprint when its label and parent text
@@ -324,6 +368,11 @@
     if (candidates.length > 1 || (text && anchor.markupFingerprint)) {
       candidates = candidates.filter((element) =>
         hasMatchingMarkup(element, html, anchor.markupFingerprint),
+      );
+    }
+    if (anchor.ancestorContext) {
+      candidates = candidates.filter((element) =>
+        matchesAncestorContext(element, anchor.ancestorContext, scope),
       );
     }
     return candidates.length === 1 ? candidates[0] : null;

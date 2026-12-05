@@ -207,19 +207,32 @@ describe("artifact bridge", () => {
     expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
-  it("follows a repeated button label only while its original card is present", () => {
-    const hobby = "<article><h2>Hobby</h2><button>Details</button></article>";
-    const pro = "<article><h2>Pro</h2><button>Details</button></article>";
-    bridge = loadPage(`<main>${hobby}${pro}</main>`);
-    const anchor = bridge.describeElement(query("article:last-child button"));
-
-    loadPage(`<main>${pro}${hobby}</main>`);
-    expect(bridge.resolveAnchor(anchor)).toBe(
+  it("follows an identical footer button only while its original card is present", () => {
+    const north =
+      "<article><h2>North</h2><footer><button>Details</button></footer></article>";
+    const south =
+      "<article><h2>South</h2><footer><button>Details</button></footer></article>";
+    bridge = loadPage(`<main>${north}${south}</main>`);
+    const northAnchor = bridge.describeElement(
       query("article:first-child button"),
     );
+    const southAnchor = bridge.describeElement(
+      query("article:last-child button"),
+    );
 
-    loadPage(`<main>${hobby}</main>`);
-    expect(bridge.resolveAnchor(anchor)).toBeNull();
+    loadPage(`<main>${north}${south}</main>`);
+    expect
+      .soft(bridge.resolveAnchor(northAnchor))
+      .toBe(query("article:first-child button"));
+
+    loadPage(`<main>${south}${north}</main>`);
+    expect
+      .soft(bridge.resolveAnchor(northAnchor))
+      .toBe(query("article:last-child button"));
+
+    loadPage(`<main>${south}</main>`);
+    expect.soft(bridge.resolveAnchor(northAnchor)).toBeNull();
+    expect(bridge.resolveAnchor(southAnchor)).toBe(query("button"));
   });
 
   it("detaches a repeated button when its identified card is deleted", () => {
@@ -250,6 +263,16 @@ describe("artifact bridge", () => {
     loadPage(`<main>${south}${north}</main>`);
     expect(bridge.resolveAnchor(northAnchor)).toBe(query("#north button"));
     expect(bridge.resolveAnchor(southAnchor)).toBe(query("#south button"));
+  });
+
+  it("keeps an indistinguishable pin detached when one of its copies is removed", () => {
+    const card = "<article><footer><button>Details</button></footer></article>";
+    bridge = loadPage(`${card}${card}`);
+    const anchor = bridge.describeElement(query("article:first-child button"));
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+
+    loadPage(card);
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
   it("still requires distinguishing button markup after only one label remains", () => {

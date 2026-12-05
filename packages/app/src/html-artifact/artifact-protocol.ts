@@ -28,6 +28,7 @@ export interface ElementAnchor {
   text: string;
   html: string;
   parentText?: string;
+  ancestorContext?: { depth: number; tag: string; text: string } | null;
   markupFingerprint?: string;
   rect: FrameRect;
   viewport: { width: number; height: number };
@@ -60,6 +61,7 @@ export type AppMessage =
           | "text"
           | "html"
           | "parentText"
+          | "ancestorContext"
           | "markupFingerprint"
         >;
       }>;
@@ -88,6 +90,25 @@ function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.slice(0, max) : "";
 }
 
+function parseAncestorContext(
+  value: unknown,
+): ElementAnchor["ancestorContext"] {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const { depth, tag, text: contextText } = value;
+  if (
+    typeof depth !== "number" ||
+    !Number.isSafeInteger(depth) ||
+    depth < 1 ||
+    typeof tag !== "string" ||
+    !/^[a-z][a-z0-9-]{0,63}$/.test(tag) ||
+    typeof contextText !== "string"
+  ) {
+    return null;
+  }
+  return { depth, tag, text: text(contextText, MAX_TEXT_LENGTH) };
+}
+
 function parseAnchor(value: unknown): ElementAnchor | null {
   if (!isRecord(value)) return null;
   const selector = text(value.selector, MAX_SELECTOR_LENGTH + 1);
@@ -106,6 +127,7 @@ function parseAnchor(value: unknown): ElementAnchor | null {
     ...(typeof value.parentText === "string"
       ? { parentText: text(value.parentText, MAX_TEXT_LENGTH) }
       : {}),
+    ancestorContext: parseAncestorContext(value.ancestorContext),
     ...(typeof value.markupFingerprint === "string"
       ? { markupFingerprint: text(value.markupFingerprint, 64) }
       : {}),
