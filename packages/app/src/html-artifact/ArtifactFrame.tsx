@@ -64,11 +64,20 @@ export interface CommentDraft {
   anchor: ElementAnchor;
 }
 
-/** A part of the page the agent changed or added since the last round. */
+const PART_MARK_LABELS = { changed: "Changed", added: "New", moved: "Moved" };
+// Matches the round summary in the rail: sky for the agent's edits, emerald
+// for new parts like Markdown insertions, a quiet stone for a move.
+const PART_MARK_COLORS = {
+  changed: "bg-sky-500",
+  added: "bg-emerald-500",
+  moved: "bg-stone-400",
+};
+
+/** A part of the page the agent changed, added or moved since the last round. */
 interface PartMark {
   /** The tracking id its position is reported under. */
   trackingId: string;
-  kind: "changed" | "added";
+  kind: "changed" | "added" | "moved";
   label: string;
 }
 
@@ -218,10 +227,10 @@ export function ArtifactFrame({
               key={mark.trackingId}
               data-testid={`html-artifact-change-${mark.trackingId.slice(5)}`}
               data-change={mark.kind}
-              title={`${mark.kind === "added" ? "New" : "Changed"} since your last review`}
+              title={`${PART_MARK_LABELS[mark.kind]} since your last review`}
               className={cn(
                 "absolute w-[3px] rounded-full opacity-80",
-                mark.kind === "added" ? "bg-emerald-500" : "bg-sky-500",
+                PART_MARK_COLORS[mark.kind],
               )}
               style={{
                 left: Math.max(2, box.x - 7),

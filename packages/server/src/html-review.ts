@@ -89,6 +89,8 @@ export interface HtmlReviewPart {
   tag: string;
   label: string;
   hash: string;
+  /** Id of the closest enclosing part, "" at the top level. */
+  parent?: string;
 }
 
 /** Written each time the reviewer finishes a round (I'm done / Approve). */
@@ -325,7 +327,7 @@ export function normalizeParts(value: unknown): HtmlReviewPart[] {
   const seen = new Set<string>();
   for (const item of value.slice(0, MAX_PARTS)) {
     if (!isRecord(item)) continue;
-    const { id, tag, label, hash } = item;
+    const { id, tag, label, hash, parent } = item;
     if (
       typeof id !== "string" ||
       !id ||
@@ -345,6 +347,9 @@ export function normalizeParts(value: unknown): HtmlReviewPart[] {
       tag: tag.toLowerCase(),
       label: truncate(typeof label === "string" ? label : "", MAX_LABEL_LENGTH),
       hash,
+      ...(typeof parent === "string" && parent.length <= MAX_ID_LENGTH
+        ? { parent }
+        : {}),
     });
   }
   return parts;

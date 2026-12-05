@@ -26,7 +26,7 @@ When a comment is made, the bridge records `anchor.id`: the clicked element's ow
 3. If the comment was on something inside it, the ADR 0005 evidence matcher looks for that part within the element. Found: the pin goes on it. Not found (the agent rewrote it): the pin **widens** to the element with the id, and the rail says so.
 4. Without an `id`, ADR 0005's evidence matching is the whole story, and the terminal handoff tells the agent the comment had no id near it so the next version can add one.
 
-An id that wraps the page (an element that contains every other id on the page and most of its text, such as `<main id="plan">` or a script's `<div id="root">`) does not count as "near". Holding a comment on it would let a deleted paragraph fall back onto the whole page.
+The closest id always wins, with one explicit exception: an id on the page's own frame. That is any `<main>`, and each element that is the only content child of `<body>` (and of that element, and so on down), such as `<div id="root">` or an `<article id="plan">` around everything. Holding a comment on the frame would let a deleted paragraph fall back onto the whole page. The rule is structural, so adding an unrelated id or changing how much prose a section holds never changes where a comment belongs.
 
 The rules from ADR 0005 still stand: on an unchanged page a comment resolves to the element that was clicked; a removed element detaches the comment; a comment never moves to a look-alike. Ids make those rules cheap to keep, because the agent states identity instead of Roughdraft inferring it. The known failure this closes is two cards where the rewrite removed North and enabled South's identical button; with card ids North's comment detaches because `north` is gone, and without ids the evidence matcher still detaches it.
 
@@ -40,7 +40,7 @@ Done Reviewing (I'm done or Approve) on an HTML artifact writes `lastReview` int
 "lastReview": {
   "round": 2,
   "at": "2026-12-05T22:49:55.529Z",
-  "parts": [{ "id": "risks", "tag": "section", "label": "Risks", "hash": "412:…" }],
+  "parts": [{ "id": "risks", "tag": "section", "label": "Risks", "hash": "412:…", "parent": "" }],
   "threads": [{ "id": "c4", "status": "open", "replies": 1 }]
 }
 ```
@@ -48,7 +48,7 @@ Done Reviewing (I'm done or Approve) on an HTML artifact writes `lastReview` int
 - `parts` comes from the bridge at the moment the reviewer pressed the button: every element with a unique id (excluding SVG definitions, scripts and templates), a label (its first heading, otherwise its text), and a fingerprint of its **own** content. Descendants that have ids of their own are left out of the fingerprint, so a changed list item marks that item and not its section, and an added item shows as new without marking its parent changed. Attributes are sorted and whitespace collapsed first, so a regenerated file that only reformats does not read as changed. `parts` is `null` when the frame was not showing the artifact.
 - `threads` is each thread's status and reply count at that moment. What the agent did is read from the difference: a thread that was open and is now resolved by someone other than the reviewer was **resolved**; one that gained a reply from someone other than the reviewer was **replied to**; one that is still open with no new agent reply got **no reply**. A snapshot is used instead of timestamps because agents may edit the sidecar by hand and write whatever `at` they like.
 
-The bridge sends its parts again whenever the page loads. The app compares them with `lastReview.parts`, and the rail opens with a "Since your last review" summary: the round number, how many threads were resolved, replied to or left without a reply, and the page's counts (changed, new, removed) followed by the parts themselves, new and removed first, collapsed when the list is long so the threads stay in view (clicking one scrolls to it). The card is left out when nothing happened since the last round. Changed and new parts get a thin bar in the left margin of the frame (sky for changed, emerald for new, matching the agent's color and Markdown's insertion color); removed parts appear only in the list, struck through. Each thread card carries a Replied, Resolved or No reply tag. Threads the agent resolved this round open the Resolved section automatically. The reviewer can hide the bars.
+The bridge sends its parts again whenever the page loads. The app compares them with `lastReview.parts`, and the rail opens with a "Since your last review" summary: the round number, how many threads were resolved, replied to or left without a reply, and the page's counts (changed, new, removed, moved) followed by the parts themselves, new, removed and moved first, collapsed when the list is long so the threads stay in view (clicking one scrolls to it). The card is left out when nothing happened since the last round. Changed, new and moved parts get a thin bar in the left margin of the frame (sky for changed, emerald for new, matching the agent's color and Markdown's insertion color, a quiet stone for moved); removed parts appear only in the list, struck through. Each thread card carries a Replied, Resolved or No reply tag. Threads the agent resolved this round open the Resolved section automatically. The reviewer can hide the bars; the rows in the summary still scroll to their parts.
 
 The header shows the round number. Pressing I'm done again resets the comparison: the next round compares against what the reviewer saw this time.
 
@@ -59,7 +59,7 @@ The bridge reports resources that failed to load (an `error` event on an element
 ## Consequences
 
 - The agent carries part of the anchoring contract. An agent that ignores the guidance gets ADR 0005 behavior plus a nudge in the handoff, not something worse.
-- Reordering parts is not shown as a change: a parent's fingerprint ignores its id-carrying children. Moves are visible only when the moved part's own content changed.
+- A parent's fingerprint ignores its id-carrying children, so reordering a list doesn't mark the list changed. Each part's snapshot records its closest enclosing part instead, and the comparison reports a part as **moved** when it changed parents, or fell outside the longest run of its siblings that kept their old order. Swapping two steps marks one of them; moving a section marks the section, not every item inside it. A part whose own content also changed is reported as changed.
 - An agent that reuses an id for something new will carry old comments onto it. The guidance says why not to; Roughdraft cannot detect it.
 - The review file gains one top-level field. The format version stays 1; readers that ignore unknown fields are unaffected, and Roughdraft drops a malformed `lastReview` rather than refusing the file.
 - Comments still pin to elements. A plan is mostly prose, and pinning a whole paragraph is coarser than the Markdown flow's text selection; `docs/qa/html-planning-loop.md` records how often that mattered in a real session (about one comment in four).

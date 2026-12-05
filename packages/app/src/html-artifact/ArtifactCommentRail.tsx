@@ -542,6 +542,7 @@ const PART_CHANGE_STYLES = {
   changed: { label: "Changed", bar: "bg-sky-500" },
   added: { label: "New", bar: "bg-emerald-500" },
   removed: { label: "Removed", bar: "bg-rose-400" },
+  moved: { label: "Moved", bar: "bg-stone-400" },
 } as const;
 
 /**
@@ -576,7 +577,7 @@ function RoundSummary({
     counts.answered ? `${counts.answered} replied to` : null,
     counts.unanswered ? `${counts.unanswered} without a reply` : null,
   ].filter(Boolean);
-  // New and removed parts first: they change the shape of the plan.
+  // New, removed and moved parts first: they change the shape of the plan.
   const rows = partChanges
     ? [
         ...partChanges.added.map((part) => ({ part, kind: "added" as const })),
@@ -584,6 +585,7 @@ function RoundSummary({
           part,
           kind: "removed" as const,
         })),
+        ...partChanges.moved.map((part) => ({ part, kind: "moved" as const })),
         ...partChanges.changed.map((part) => ({
           part,
           kind: "changed" as const,
@@ -659,6 +661,9 @@ function RoundSummary({
                   : null,
                 partChanges?.removed.length
                   ? `${partChanges.removed.length} removed`
+                  : null,
+                partChanges?.moved.length
+                  ? `${partChanges.moved.length} moved`
                   : null,
               ]
                 .filter(Boolean)

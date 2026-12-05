@@ -165,30 +165,42 @@
     }
   }
 
-  function textLength(element) {
-    let length = 0;
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const parent = node.parentElement?.tagName;
-      if (parent === "SCRIPT" || parent === "STYLE") continue;
-      length += normalizeText(node.data).length;
-    }
-    return length;
+  const FRAME_ONLY_TAGS = new Set([
+    "SCRIPT",
+    "STYLE",
+    "TEMPLATE",
+    "NOSCRIPT",
+    "LINK",
+    "META",
+  ]);
+
+  function contentChildren(element) {
+    return Array.from(element.children).filter(
+      (child) => !FRAME_ONLY_TAGS.has(child.tagName),
+    );
   }
 
-  // `<div id="app">` or `<main id="plan">` around everything names the page,
-  // not a part of it. Holding a comment on such an id would let a paragraph
-  // that was deleted fall back onto the whole page, so it does not count.
-  function namesThePage(element) {
-    if (!document.body) return false;
-    for (const other of document.body.querySelectorAll("[id]")) {
-      if (other !== element && !element.contains(other)) return false;
+  // An id on the page's own frame names the whole page, not a part of it:
+  // any <main>, and each element that is the only content child of <body>
+  // (and of that element, and so on down), like <div id="root"> or
+  // <article id="plan"> around everything. Holding a comment on such an id
+  // would let a deleted paragraph fall back onto the whole page. The rule is
+  // structural on purpose: adding an unrelated id elsewhere, or changing how
+  // much prose a section holds, never changes where a comment belongs.
+  function isPageWrapper(element) {
+    if (element.tagName === "MAIN") return true;
+    let current = document.body;
+    while (current) {
+      const children = contentChildren(current);
+      if (children.length !== 1) return false;
+      current = children[0];
+      if (current === element) return true;
     }
-    return textLength(element) * 2 > textLength(document.body);
+    return false;
   }
 
   // The id a new comment holds on to: the clicked element's own id, or the
-  // nearest ancestor's when that names a part of the page.
+  // closest ancestor's, unless that closest id is the page's own frame.
   function owningIdElement(element) {
     if (element.id && elementById(element.id) === element) return element;
     for (
@@ -199,7 +211,7 @@
       current = current.parentElement
     ) {
       if (!current.id || elementById(current.id) !== current) continue;
-      return namesThePage(current) ? null : current;
+      return isPageWrapper(current) ? null : current;
     }
     return null;
   }
@@ -265,6 +277,20 @@
       // Duplicate ids name nothing reliably; leave them out.
       seen.set(element.id, seen.has(element.id) ? null : element);
     }
+    // Each part's closest enclosing part, so the next round can tell a
+    // reordered list from an unchanged one.
+    const parentOf = (element) => {
+      for (
+        let current = element.parentElement;
+        current && current !== document.body;
+        current = current.parentElement
+      ) {
+        if (isPartElement(current) && seen.get(current.id) === current) {
+          return current.id;
+        }
+      }
+      return "";
+    };
     const parts = [];
     for (const [id, element] of seen) {
       if (!element) continue;
@@ -273,6 +299,7 @@
         tag: element.tagName.toLowerCase(),
         label: partLabel(element),
         hash: fingerprintMarkup(ownMarkup(element, element)),
+        parent: parentOf(element),
       });
       if (parts.length >= MAX_PARTS) break;
     }

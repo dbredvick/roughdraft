@@ -1030,6 +1030,19 @@ test.describe("HTML artifact review", () => {
     ).toHaveCount(0);
     await expect(page.getByTestId("html-artifact-change-opt-c")).toBeVisible();
 
+    // Hiding the margin bars leaves the rows working: a row still scrolls to
+    // its part and highlights it. (Close the Sent popover from I'm done.)
+    await page.keyboard.press("Escape");
+    await page.getByTestId("html-artifact-round-marks-toggle").click();
+    await expect(page.getByTestId("html-artifact-change-opt-c")).toHaveCount(0);
+    await parts
+      .getByTestId("html-artifact-round-part-opt-c")
+      .getByRole("button")
+      .click();
+    await expect(
+      page.getByTestId("html-artifact-thread-highlight"),
+    ).toBeVisible();
+
     // The rewritten paragraph can't be recognized, so the pin widens to the
     // section that still has the id; it doesn't detach or wander.
     await expect(page.getByTestId("html-artifact-thread-c1-round")).toHaveText(

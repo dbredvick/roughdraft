@@ -56,6 +56,8 @@ export interface ArtifactPart {
   tag: string;
   label: string;
   hash: string;
+  /** Id of the closest enclosing part, "" at the top level. */
+  parent?: string;
 }
 
 export type FrameMessage =
@@ -205,7 +207,7 @@ function parseParts(value: unknown): ArtifactPart[] | null {
   const seen = new Set<string>();
   for (const item of value.slice(0, MAX_PARTS)) {
     if (!isRecord(item)) continue;
-    const { id, tag, label, hash } = item;
+    const { id, tag, label, hash, parent } = item;
     if (
       typeof id !== "string" ||
       !id ||
@@ -225,6 +227,9 @@ function parseParts(value: unknown): ArtifactPart[] | null {
       tag: tag.toLowerCase(),
       label: text(label, MAX_LABEL_LENGTH),
       hash,
+      ...(typeof parent === "string" && parent.length <= MAX_ID_LENGTH
+        ? { parent }
+        : {}),
     });
   }
   return parts;

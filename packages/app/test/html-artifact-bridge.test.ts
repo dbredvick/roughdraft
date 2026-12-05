@@ -28,6 +28,7 @@ interface Part {
   tag: string;
   label: string;
   hash: string;
+  parent: string;
 }
 
 interface Bridge {
@@ -577,6 +578,25 @@ describe("artifact bridge, agent-written ids", () => {
     expect(bridge.locateAnchor(anchor)).toBeNull();
   });
 
+  it("holds a paragraph on its section even when that section is most of the page", () => {
+    // One big section that holds nearly all the prose and every other id is
+    // still a part of the plan, not the page's frame.
+    const long = "Streaming keeps memory flat. ".repeat(40);
+    bridge = loadPage(
+      `<header><h1>Plan</h1></header><section id="design"><p>${long}</p><ul><li id="d-1">One</li></ul></section><footer>Draft</footer>`,
+    );
+    const anchor = saved(query("#design p"));
+    expect(anchor.id).toBe("design");
+
+    loadPage(
+      `<header><h1>Plan</h1></header><section id="design"><p>Rewritten.</p><ul><li id="d-1">One</li></ul></section><footer>Draft</footer>`,
+    );
+    expect(bridge.locateAnchor(anchor)).toEqual({
+      element: query("#design"),
+      widened: true,
+    });
+  });
+
   it("does not hold an intro paragraph on a wrapper around every section", () => {
     bridge = loadPage(
       `<article id="plan"><p>Intro.</p><section id="a"><p>A</p></section><section id="b"><p>B</p></section></article>`,
@@ -625,9 +645,11 @@ describe("artifact bridge, parts between review rounds", () => {
     </section>
     <svg><defs><marker id="arrow"></marker></defs></svg>`;
 
-  it("names each part by its heading or text", () => {
+  it("names each part by its heading or text, and its enclosing part", () => {
     bridge = loadPage(page("Turn it on"));
     const parts = byId(bridge.describeParts());
+    expect(parts.rollout?.parent).toBe("");
+    expect(parts["step-2"]?.parent).toBe("rollout");
     expect(Object.keys(parts)).toEqual(["rollout", "step-1", "step-2"]);
     expect(parts.rollout).toMatchObject({ tag: "section", label: "Rollout" });
     expect(parts["step-2"]?.label).toBe("Turn it on");

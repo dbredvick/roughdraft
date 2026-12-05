@@ -191,9 +191,12 @@ export function HtmlArtifactWorkspace({
     }
     return statuses;
   }, [lastReview, threads]);
-  const partMarks = useMemo(
+  // Every part on the page that changed, is new or moved. They are always
+  // tracked so a row in the round summary can reveal its part; the marks
+  // toggle only decides whether their bars are drawn.
+  const changedParts = useMemo(
     () =>
-      showChanges && partChanges
+      partChanges
         ? [
             ...partChanges.changed.map((part) => ({
               part,
@@ -203,9 +206,13 @@ export function HtmlArtifactWorkspace({
               part,
               kind: "added" as const,
             })),
+            ...partChanges.moved.map((part) => ({
+              part,
+              kind: "moved" as const,
+            })),
           ]
         : [],
-    [partChanges, showChanges],
+    [partChanges],
   );
   const openThreads = useMemo(
     () => threads.filter((thread) => thread.status === "open"),
@@ -419,7 +426,7 @@ export function HtmlArtifactWorkspace({
       });
     }
     // Changed and new parts are located by their id alone.
-    const partAnchors = partMarks.map(({ part }) => ({
+    const partAnchors = changedParts.map(({ part }) => ({
       id: `${PART_TRACKING_PREFIX}${part.id}`,
       active: true,
       anchor: {
@@ -451,7 +458,7 @@ export function HtmlArtifactWorkspace({
         })),
       ],
     });
-  }, [draft, frameReady, partMarks, threads]);
+  }, [changedParts, draft, frameReady, threads]);
 
   // C toggles comment mode, Escape leaves it: the Vercel preview comments
   // muscle memory. Keys typed inside the artifact stay with the artifact.
@@ -771,11 +778,15 @@ export function HtmlArtifactWorkspace({
               highlightedThreadId={
                 hoveredThreadId ?? highlightedPartId ?? selectedThreadId
               }
-              partMarks={partMarks.map(({ part, kind }) => ({
-                trackingId: `${PART_TRACKING_PREFIX}${part.id}`,
-                kind,
-                label: part.label,
-              }))}
+              partMarks={
+                showChanges
+                  ? changedParts.map(({ part, kind }) => ({
+                      trackingId: `${PART_TRACKING_PREFIX}${part.id}`,
+                      kind,
+                      label: part.label,
+                    }))
+                  : []
+              }
               draft={draft}
               draftBody={draftBody}
               onDraftBodyChange={setDraftBody}
