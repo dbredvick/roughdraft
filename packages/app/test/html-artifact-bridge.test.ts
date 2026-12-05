@@ -1,0 +1,117 @@
+import fs from "node:fs";
+import path from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+
+// The bridge ships from the server package and runs inside artifact frames.
+// Its selector and re-anchoring rules decide whether a comment survives an
+// agent's rewrite, so they are exercised here against a real DOM.
+const bridgeSource = fs.readFileSync(
+  path.resolve(
+    import.meta.dirname,
+    "../../server/bridge/html-artifact-bridge.js",
+  ),
+  "utf8",
+);
+
+interface Bridge {
+  buildSelector(element: Element): string;
+  resolveAnchor(anchor: {
+    selector: string;
+    tag: string;
+    text: string;
+  }): Element | null;
+}
+
+function loadPage(html: string): Bridge {
+  document.body.innerHTML = html;
+  const existing = (
+    window as unknown as { __roughdraftArtifactBridge?: Bridge }
+  ).__roughdraftArtifactBridge;
+  if (existing) return existing;
+  new Function(bridgeSource)();
+  return (window as unknown as { __roughdraftArtifactBridge: Bridge })
+    .__roughdraftArtifactBridge;
+}
+
+function query(selector: string): Element {
+  const element = document.querySelector(selector);
+  if (!element) throw new Error(`missing ${selector}`);
+  return element;
+}
+
+describe("artifact bridge", () => {
+  let bridge: Bridge;
+
+  beforeEach(() => {
+    bridge = loadPage("");
+  });
+
+  it("prefers ids and stable attributes over structure", () => {
+    bridge = loadPage(`
+      <main>
+        <button id="export">Export</button>
+        <button data-testid="share">Share</button>
+        <input name="email">
+      </main>`);
+    expect(bridge.buildSelector(query("#export"))).toBe("#export");
+    expect(bridge.buildSelector(query("[data-testid=share]"))).toBe(
+      'button[data-testid="share"]',
+    );
+    expect(bridge.buildSelector(query("input"))).toBe('input[name="email"]');
+  });
+
+  it("builds a structural path anchored at the nearest unique id", () => {
+    bridge = loadPage(`
+      <section id="plans">
+        <article><h2>Hobby</h2></article>
+        <article><h2>Pro</h2><p>For teams</p></article>
+      </section>
+      <section><p>Footer</p></section>`);
+    const pro = query("#plans > article:nth-of-type(2) > h2");
+    expect(bridge.buildSelector(pro)).toBe(
+      "#plans > article:nth-of-type(2) > h2",
+    );
+    expect(bridge.buildSelector(query("section:nth-of-type(2) > p"))).toBe(
+      "body > section:nth-of-type(2) > p",
+    );
+  });
+
+  it("follows an element that moved when its text is unique", () => {
+    bridge = loadPage(`
+      <ul><li>Alpha</li><li>Beta</li><li>Gamma</li></ul>`);
+    const anchor = {
+      selector: "body > ul > li:nth-of-type(2)",
+      tag: "li",
+      text: "Beta",
+    };
+    // The agent inserted a new first item, so the old path now hits Alpha.
+    document.body.innerHTML =
+      "<ul><li>New</li><li>Alpha</li><li>Beta</li><li>Gamma</li></ul>";
+    expect(bridge.resolveAnchor(anchor)?.textContent).toBe("Beta");
+  });
+
+  it("keeps the anchor when the element's text was edited in place", () => {
+    bridge = loadPage(`<header><h1 id="title">Q1 pricing</h1></header>`);
+    query("#title").textContent = "Q1 pricing proposal";
+    expect(
+      bridge.resolveAnchor({
+        selector: "#title",
+        tag: "h1",
+        text: "Q1 pricing",
+      })?.textContent,
+    ).toBe("Q1 pricing proposal");
+  });
+
+  it("reports a lost anchor instead of guessing", () => {
+    bridge = loadPage(`<p>One</p><p>Two</p>`);
+    expect(
+      bridge.resolveAnchor({ selector: "#gone", tag: "button", text: "Buy" }),
+    ).toBeNull();
+    expect(
+      bridge.resolveAnchor({ selector: "body > p", tag: "h2", text: "One" }),
+    ).toBeNull();
+    expect(
+      bridge.resolveAnchor({ selector: ":::", tag: "p", text: "Three" }),
+    ).toBeNull();
+  });
+});
