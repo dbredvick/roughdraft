@@ -2,7 +2,7 @@
 
 You are setting yourself up to use Roughdraft, a local Markdown review tool.
 
-Roughdraft lets you open one Markdown file from disk in a local browser editor so the user can read, edit, comment, and suggest changes. It is currently a single-file Markdown viewer/editor.
+Roughdraft lets you open one Markdown file from disk in a local browser editor so the user can read, edit, comment, and suggest changes. It can also open a single-file HTML artifact, rendered as it really looks, so the user can pin comments to elements of the page.
 
 ## Check Installation
 
@@ -104,7 +104,7 @@ If you cannot use `curl`, add guidance like this:
 ````markdown
 ## Roughdraft
 
-Use Roughdraft when the user wants to review or comment on a Markdown file.
+Use Roughdraft when the user wants to review or comment on a Markdown file or an HTML artifact.
 
 The user may refer to Roughdraft as `rd` in natural language. Treat `rd` as shorthand for Roughdraft in user requests, but do not create or modify any shell alias, executable, symlink, or command named `rd`.
 
@@ -116,7 +116,15 @@ When you write or modify a Markdown file and want the user to review or comment 
 roughdraft open "/absolute/path/to/file.md"
 ```
 
-Roughdraft is currently a single-file Markdown viewer/editor. Open one `.md` file at a time.
+Roughdraft opens one file at a time: a Markdown file, or a single-file HTML artifact (a report, dashboard or mockup you wrote as `.html`).
+
+When you write an HTML artifact and want the user's feedback on it, open it the same way:
+
+```bash
+roughdraft open "/absolute/path/to/report.html"
+```
+
+The user sees the page as it really renders and pins comments to elements of it. When Roughdraft exits, the command output lists each open comment with the element it is on: tag, visible text and a CSS selector. The full review is in `report.html.roughdraft.json` next to the artifact; each thread's `anchor` also has the element's opening HTML (useful for finding it in your source) and its position on the page. An `anchor` of `null` is a comment on the whole page. Change the artifact, then reply by adding `{ "id": "r1", "body": "...", "by": "AI", "at": "<ISO timestamp>" }` to that thread's `replies` (next free `rN` id) or set its `"status": "resolved"`, and open the artifact again. You can rewrite the `.html` freely; Roughdraft never edits it, and comments whose element disappeared are kept and shown to the user as no longer on the page. Use `roughdraft help html` for details.
 
 If Roughdraft is not running, `roughdraft open` will start it automatically.
 

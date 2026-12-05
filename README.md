@@ -161,6 +161,33 @@ my-essay/
 ```
 
 Roughdraft reads and writes the markdown file directly.
+
+HTML artifacts keep their comments in a JSON file next to them (see [HTML artifacts](#html-artifacts)):
+
+```
+report/
+  report.html                   # The artifact; Roughdraft never writes it
+  report.html.roughdraft.json   # Comments pinned to elements of the page
+```
+## HTML artifacts
+Roughdraft can also open a single-file HTML artifact, the kind of report, dashboard or mockup an agent writes, and let you comment on parts of the page the way Vercel preview comments work.
+
+```bash
+roughdraft open /absolute/path/to/report.html
+```
+
+- The page renders as it really looks, with its own CSS and scripts, inside a sandboxed frame that cannot reach Roughdraft or your files.
+- Press `C` (or click **Comment**), hover to see which element you're on, click it, and write a comment. A numbered pin stays on that element as the page scrolls or resizes. Reply, resolve or delete from the rail.
+- Comments are saved to `report.html.roughdraft.json` beside the artifact, so the agent can rewrite the `.html` freely. If a rewrite removes the element a comment was on, the comment stays in the rail, marked as no longer on the page, and is still sent to the agent.
+- **Done Reviewing** hands the open comments to the agent the same way it does for Markdown. `roughdraft open` prints each one with the element it is on:
+
+```text
+c1  <button> "Choose Pro"
+    selector: body > main > section:nth-of-type(1) > article:nth-of-type(2) > button
+    user: Make this the primary action
+```
+
+With `--json` (and from the MCP watch tool) the event carries `feedback`: each open comment with `element` = `{ selector, tag, text, html, rect, viewport, point }`, or `null` for a comment on the whole page. The MCP tools read, reply to and resolve these comments when given the `.html` path. Run `roughdraft help html` for the details and [ADR 0005](docs/adr/0005-html-artifact-review.md) for the design.
 ## Agent setup
 If you want your local agent to remember the Roughdraft workflow, ask it to read the live setup prompt:
 
@@ -168,7 +195,7 @@ If you want your local agent to remember the Roughdraft workflow, ask it to read
 Install Roughdraft for me using `npm i -g roughdraft`, then read https://roughdraft.md/setup.md and set yourself up to use it.
 ```
 
-Use `roughdraft help`, `roughdraft help agent`, or `roughdraft help criticmarkup` if you need a local refresher.
+Use `roughdraft help`, `roughdraft help agent`, `roughdraft help criticmarkup`, or `roughdraft help html` if you need a local refresher.
 ## CLI reference
 ```text
 roughdraft [flags] <command> [args]
@@ -178,7 +205,7 @@ roughdraft <path>
 Commands:
 
 ```text
-open <path>        Open one Markdown file and wait for Done Reviewing
+open <path>        Open one Markdown file or HTML artifact and wait for Done Reviewing
 start              Start or reuse the background server
 status             Show server status
 stop               Stop the managed background server
@@ -187,6 +214,7 @@ mcp                Start the experimental stdio MCP server
 doctor [path]      Diagnose setup or validate Markdown
 help agent         Print the agent setup prompt
 help criticmarkup  Show CriticMarkup examples
+help html          How HTML artifact comments reach the agent
 agent-setup        Print the agent setup prompt
 criticmarkup       Show CriticMarkup examples
 ```

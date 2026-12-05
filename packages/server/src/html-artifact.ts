@@ -19,7 +19,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bridgePath = path.resolve(__dirname, "../bridge/html-artifact-bridge.js");
 
-export const ARTIFACT_FRAME_ROUTE = "/api/html-artifact/frame";
+const ARTIFACT_FRAME_ROUTE = "/api/html-artifact/frame";
 
 /**
  * The sandbox every artifact document gets, whether it is loaded in
@@ -66,7 +66,7 @@ function decodeRoot(encoded: string): string | null {
   }
 }
 
-export function artifactFrameUrl(
+function artifactFrameUrl(
   projectDir: string,
   relativePath: string,
 ): string {
@@ -117,7 +117,7 @@ function versionOf(filePath: string): string {
   }
 }
 
-export function htmlArtifactPayload(
+function htmlArtifactPayload(
   target: ArtifactTarget,
 ): HtmlArtifactPayload {
   const html = fs.readFileSync(target.absolutePath, "utf8");

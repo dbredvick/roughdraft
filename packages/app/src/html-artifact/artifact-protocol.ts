@@ -7,8 +7,8 @@
 // an element they did not click; nothing is saved without the reviewer typing
 // and submitting a comment.
 
-export const FRAME_MESSAGE_SOURCE = "roughdraft-artifact";
-export const APP_MESSAGE_SOURCE = "roughdraft-app";
+const FRAME_MESSAGE_SOURCE = "roughdraft-artifact";
+const APP_MESSAGE_SOURCE = "roughdraft-app";
 
 const MAX_SELECTOR_LENGTH = 2_000;
 const MAX_TEXT_LENGTH = 500;

@@ -71,7 +71,7 @@ export function ArtifactCommentRail({
   return (
     <aside
       data-testid="html-artifact-rail"
-      className="flex min-h-0 flex-col gap-2 overflow-y-auto pr-1 pb-6"
+      className="-mx-3 flex min-h-0 flex-col gap-2 overflow-y-auto px-3 pt-0.5 pb-10"
     >
       {openThreads.length === 0 ? (
         <p
@@ -170,7 +170,7 @@ function ThreadCard({
       className={cn(
         "cursor-pointer rounded-xl border px-3 py-2.5 transition-all duration-200 ease-out",
         selected
-          ? "-translate-x-1 border-[#DFDFDC] bg-white shadow-[0_20px_48px_rgba(57,47,38,0.14)] dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.4)]"
+          ? "border-[#DFDFDC] bg-white shadow-[0_8px_22px_rgba(57,47,38,0.12)] dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_8px_22px_rgba(0,0,0,0.4)]"
           : "border-transparent hover:border-[#E8E3DB] hover:bg-white/70 dark:hover:border-slate-700 dark:hover:bg-slate-800/60",
       )}
       onClick={onSelect}

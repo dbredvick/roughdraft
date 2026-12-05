@@ -17,7 +17,7 @@ import { type HtmlReviewThread, threadNumber } from "./html-artifact-api";
  * sandbox as a CSP header (packages/server/src/html-artifact.ts), so the
  * artifact stays isolated even if it is opened outside this frame.
  */
-export const ARTIFACT_FRAME_SANDBOX =
+const ARTIFACT_FRAME_SANDBOX =
   "allow-scripts allow-forms allow-modals allow-popups allow-downloads";
 
 const COMPOSER_WIDTH = 288;

@@ -4,11 +4,11 @@ import path from "node:path";
 // Review state for an HTML artifact lives in a sidecar JSON file next to the
 // artifact (`report.html` -> `report.html.roughdraft.json`). The agent owns the
 // artifact and may rewrite it wholesale; Roughdraft owns the sidecar. See
-// docs/adr/0005-html-artifact-review-sidecar.md for why.
+// docs/adr/0005-html-artifact-review.md for why.
 
 export const HTML_REVIEW_FORMAT = "roughdraft-html-review";
 export const HTML_REVIEW_VERSION = 1;
-export const HTML_REVIEW_SUFFIX = ".roughdraft.json";
+const HTML_REVIEW_SUFFIX = ".roughdraft.json";
 
 const MAX_BODY_LENGTH = 4_000;
 const MAX_SELECTOR_LENGTH = 2_000;
@@ -135,7 +135,7 @@ export function readHtmlReview(artifactPath: string): HtmlReviewFile {
   return parseHtmlReview(parsed, artifactPath, reviewPath);
 }
 
-export function writeHtmlReview(
+function writeHtmlReview(
   artifactPath: string,
   review: HtmlReviewFile,
 ): void {
@@ -229,7 +229,7 @@ function parseThread(value: unknown, where: string): HtmlReviewThread {
  * is produced inside the artifact frame, where artifact scripts run, so it is
  * untrusted: clamp sizes and require the shapes we rely on.
  */
-export function normalizeAnchor(
+function normalizeAnchor(
   value: unknown,
   where = "anchor",
 ): HtmlElementAnchor {
@@ -276,7 +276,7 @@ export function normalizeAnchor(
   };
 }
 
-export function normalizeCommentBody(value: unknown): string {
+function normalizeCommentBody(value: unknown): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new HtmlReviewFileError("Comment body is required.");
   }

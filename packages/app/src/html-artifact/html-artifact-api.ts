@@ -45,7 +45,7 @@ export interface HtmlArtifactChange {
   version: string;
 }
 
-export class HtmlArtifactRequestError extends Error {
+class HtmlArtifactRequestError extends Error {
   status: number;
 
   constructor(status: number, message: string) {
