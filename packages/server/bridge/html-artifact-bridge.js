@@ -3,9 +3,11 @@
 // The server injects this script at the top of an HTML artifact before serving
 // it into a sandboxed, opaque-origin iframe. It is the only Roughdraft code that
 // runs inside the artifact. It never sees comment bodies and has no access to
-// the Roughdraft API; it only answers three questions for the parent window
+// the Roughdraft API; it only answers a few questions for the parent window
 // over postMessage: which element is under the pointer, which element did the
-// reviewer click, and where are the elements that comments are pinned to now.
+// reviewer click, where are the elements that comments are pinned to now,
+// which parts of the page carry ids (so Roughdraft can show what changed
+// between review rounds), and which files the page failed to load.
 //
 // Artifact scripts share this realm and can forge any message this bridge
 // sends, so the parent treats every message as untrusted input.
@@ -15,6 +17,9 @@
   const SOURCE = "roughdraft-artifact";
   const MAX_TEXT_LENGTH = 500;
   const MAX_HTML_LENGTH = 1000;
+  const MAX_ID_LENGTH = 200;
+  const MAX_LABEL_LENGTH = 120;
+  const MAX_PARTS = 2000;
   const STABLE_ATTRIBUTES = [
     "data-testid",
     "data-test",
@@ -140,6 +145,136 @@
       current = current.parentElement;
     }
     return segments.join(" > ");
+  }
+
+  // An agent writing an artifact can put an id on every section, list item,
+  // table row, figure and option it may revise, and keep those ids across a
+  // rewrite. That is a promise markup alone can't make: the agent is saying
+  // "this is the same thing" even after it rewrote every word. So a comment
+  // made on or inside an element with an id holds on to that id first.
+  function elementById(id) {
+    if (typeof id !== "string" || !id || id.length > MAX_ID_LENGTH) {
+      return null;
+    }
+    try {
+      const matches = document.querySelectorAll(`#${cssEscape(id)}`);
+      // A rewrite that duplicated the id made it ambiguous; never guess.
+      return matches.length === 1 ? matches[0] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function textLength(element) {
+    let length = 0;
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement?.tagName;
+      if (parent === "SCRIPT" || parent === "STYLE") continue;
+      length += normalizeText(node.data).length;
+    }
+    return length;
+  }
+
+  // `<div id="app">` or `<main id="plan">` around everything names the page,
+  // not a part of it. Holding a comment on such an id would let a paragraph
+  // that was deleted fall back onto the whole page, so it does not count.
+  function namesThePage(element) {
+    if (!document.body) return false;
+    for (const other of document.body.querySelectorAll("[id]")) {
+      if (other !== element && !element.contains(other)) return false;
+    }
+    return textLength(element) * 2 > textLength(document.body);
+  }
+
+  // The id a new comment holds on to: the clicked element's own id, or the
+  // nearest ancestor's when that names a part of the page.
+  function owningIdElement(element) {
+    if (element.id && elementById(element.id) === element) return element;
+    for (
+      let current = element.parentElement;
+      current &&
+      current !== document.body &&
+      current !== document.documentElement;
+      current = current.parentElement
+    ) {
+      if (!current.id || elementById(current.id) !== current) continue;
+      return namesThePage(current) ? null : current;
+    }
+    return null;
+  }
+
+  // Ids inside SVG definitions, scripts and templates are plumbing, not parts
+  // of the plan a reviewer reads.
+  function isPartElement(element) {
+    return (
+      !!element.id &&
+      element.id.length <= MAX_ID_LENGTH &&
+      !element.closest(
+        "defs, script, style, template, noscript, clipPath, mask, marker, linearGradient, radialGradient, pattern, filter, symbol",
+      )
+    );
+  }
+
+  // The element's own content, leaving out descendants that are parts of
+  // their own. A section whose list item changed, or gained a new one, has
+  // not itself changed; the list item has, or is new. Attributes are sorted
+  // and whitespace collapsed so that a rewrite that only reformats the file
+  // does not read as a change.
+  function ownMarkup(node, root) {
+    if (node.nodeType === 3) return normalizeText(node.data);
+    if (node.nodeType !== 1) return "";
+    if (node !== root && isPartElement(node)) return "";
+    const tag = node.tagName.toLowerCase();
+    const attributes = Array.from(node.attributes)
+      .map((attribute) => `${attribute.name}="${attribute.value}"`)
+      .sort()
+      .join(" ");
+    let inner = "";
+    for (const child of node.childNodes) {
+      const markup = ownMarkup(child, root);
+      if (markup)
+        inner += `${inner && child.nodeType === 3 ? " " : ""}${markup}`;
+    }
+    return `<${tag}${attributes ? ` ${attributes}` : ""}>${inner}</${tag}>`;
+  }
+
+  function partLabel(element) {
+    const heading = element.querySelector(
+      "h1, h2, h3, h4, h5, h6, summary, caption, figcaption, legend",
+    );
+    const label =
+      normalizeText(heading?.textContent) ||
+      normalizeText(element.textContent) ||
+      element.getAttribute("aria-label") ||
+      element.getAttribute("title") ||
+      "";
+    return label.slice(0, MAX_LABEL_LENGTH);
+  }
+
+  // Every part of the page that carries an id, with a fingerprint of its own
+  // content. Roughdraft saves this when the reviewer finishes a round and
+  // compares it on the next one to show what the agent changed.
+  function describeParts() {
+    if (!document.body) return [];
+    const seen = new Map();
+    for (const element of document.body.querySelectorAll("[id]")) {
+      if (!isPartElement(element)) continue;
+      // Duplicate ids name nothing reliably; leave them out.
+      seen.set(element.id, seen.has(element.id) ? null : element);
+    }
+    const parts = [];
+    for (const [id, element] of seen) {
+      if (!element) continue;
+      parts.push({
+        id,
+        tag: element.tagName.toLowerCase(),
+        label: partLabel(element),
+        hash: fingerprintMarkup(ownMarkup(element, element)),
+      });
+      if (parts.length >= MAX_PARTS) break;
+    }
+    return parts;
   }
 
   function viewportRect(element) {
@@ -314,11 +449,13 @@
       rect.height > 0 && typeof clientY === "number"
         ? (clientY - rect.top) / rect.height
         : 0.5;
+    const owner = owningIdElement(element);
     return {
       selector,
       tag,
       text,
       html,
+      ...(owner ? { id: owner.id } : {}),
       ...(parentText !== null ? { parentText } : {}),
       ...(context || matchCount > 1 ? { ancestorContext: context } : {}),
       ...(markupFingerprint ? { markupFingerprint } : {}),
@@ -357,7 +494,35 @@
     return null;
   }
 
+  // Where a saved comment belongs on this page. A comment that holds an id
+  // stays with that id for as long as the page has exactly one element with
+  // it, however much the agent rewrote. If the part inside it that was
+  // clicked can still be recognized the pin goes there; otherwise the pin
+  // widens to the element with the id. When the id is gone the comment
+  // detaches. Comments without an id fall back to matching the saved
+  // evidence, and never move to a look-alike.
+  function locateAnchor(anchor) {
+    if (!anchor || typeof anchor.selector !== "string") return null;
+    if (typeof anchor.id === "string" && anchor.id) {
+      const owner = elementById(anchor.id);
+      if (!owner) return null;
+      if (anchor.selector === `#${cssEscape(anchor.id)}`) {
+        return { element: owner, widened: false };
+      }
+      const part = resolveEvidence(anchor);
+      return part && part !== owner && owner.contains(part)
+        ? { element: part, widened: false }
+        : { element: owner, widened: true };
+    }
+    const element = resolveEvidence(anchor);
+    return element ? { element, widened: false } : null;
+  }
+
   function resolveAnchor(anchor) {
+    return locateAnchor(anchor)?.element ?? null;
+  }
+
+  function resolveEvidence(anchor) {
     if (!anchor || typeof anchor.selector !== "string") return null;
     const tag = String(anchor.tag || "").toLowerCase();
     if (isStableSelector(anchor.selector)) {
@@ -418,7 +583,13 @@
   }
 
   Object.defineProperty(window, "__roughdraftArtifactBridge", {
-    value: Object.freeze({ buildSelector, describeElement, resolveAnchor }),
+    value: Object.freeze({
+      buildSelector,
+      describeElement,
+      describeParts,
+      locateAnchor,
+      resolveAnchor,
+    }),
   });
 
   if (window.parent === window) return;
@@ -448,7 +619,9 @@
       ) {
         continue;
       }
-      item.element = resolveAnchor(item.anchor);
+      const located = locateAnchor(item.anchor);
+      item.element = located?.element ?? null;
+      item.widened = located?.widened === true;
     }
     domChanged = false;
   }
@@ -473,8 +646,11 @@
       // Width presets, tabs and native disclosures can hide a target.
       const rect = viewportRect(element);
       const hidden = rect.width === 0 && rect.height === 0;
+      const widened = item.widened ? { widened: true } : {};
       positions.push(
-        hidden ? { id, status: "hidden" } : { id, status: "anchored", rect },
+        hidden
+          ? { id, status: "hidden", ...widened }
+          : { id, status: "anchored", rect, ...widened },
       );
     }
     post({ type: "anchors", positions });
@@ -646,11 +822,21 @@
           active: item.active !== false,
           key,
           element: previous?.key === key ? previous.element : undefined,
+          widened: previous?.key === key ? previous.widened : false,
         });
       }
       tracked = next;
       domChanged = true;
       scheduleReport();
+      return;
+    }
+
+    if (message.type === "describe-parts") {
+      post({
+        type: "parts",
+        request: typeof message.request === "string" ? message.request : null,
+        parts: describeParts(),
+      });
       return;
     }
 
@@ -665,7 +851,47 @@
 
   function announceReady() {
     post({ type: "ready", title: document.title, path: location.pathname });
+    post({ type: "parts", request: null, parts: describeParts() });
     scheduleReport();
+  }
+
+  // An artifact is meant to be one self-contained file. Say which files it
+  // asked for and could not get (a sibling module, a font, a fetch), so the
+  // reviewer knows the page they see is incomplete instead of guessing.
+  const failedResources = new Set();
+  function reportFailedResource(url) {
+    if (typeof url !== "string" || !url || failedResources.has(url)) return;
+    if (failedResources.size >= 20) return;
+    failedResources.add(url);
+    post({ type: "resource-failed", url: url.slice(0, 500) });
+  }
+
+  window.addEventListener(
+    "error",
+    (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      reportFailedResource(
+        target.getAttribute("src") || target.getAttribute("href") || "",
+      );
+    },
+    true,
+  );
+
+  const pageFetch = window.fetch;
+  if (typeof pageFetch === "function") {
+    window.fetch = function fetch(input, init) {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input?.url;
+      return pageFetch.call(this, input, init).catch((error) => {
+        reportFailedResource(String(url ?? ""));
+        throw error;
+      });
+    };
   }
 
   if (document.readyState === "loading") {
@@ -673,5 +899,8 @@
   } else {
     announceReady();
   }
-  window.addEventListener("load", scheduleReport);
+  window.addEventListener("load", () => {
+    post({ type: "parts", request: null, parts: describeParts() });
+    scheduleReport();
+  });
 })();

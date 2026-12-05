@@ -1,4 +1,4 @@
-import type { ElementAnchor } from "./artifact-protocol";
+import type { ArtifactPart, ElementAnchor } from "./artifact-protocol";
 
 // Mirrors packages/server/src/html-review.ts. The sidecar file on disk is the
 // source of truth; the app only ever holds a copy returned by the server.
@@ -23,11 +23,20 @@ export interface HtmlReviewThread {
   replies: HtmlReviewReply[];
 }
 
+/** The last time the reviewer finished a round, and the page they saw. */
+export interface HtmlReviewRound {
+  round: number;
+  at: string;
+  parts: ArtifactPart[] | null;
+  threads: Array<{ id: string; status: "open" | "resolved"; replies: number }>;
+}
+
 export interface HtmlReview {
   format: "roughdraft-html-review";
   version: 1;
   artifact: string;
   threads: HtmlReviewThread[];
+  lastReview?: HtmlReviewRound;
 }
 
 export interface HtmlArtifact {

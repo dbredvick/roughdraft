@@ -15,11 +15,13 @@ import {
   htmlReviewPathFor,
   htmlReviewSummary,
   readHtmlReview,
+  recordHtmlReviewRound,
   setHtmlReviewThreadStatus,
   updateHtmlReview,
 } from "./html-review";
 
 const buttonAnchor = {
+  id: "export",
   selector: "#export",
   tag: "BUTTON",
   text: "Export CSV",
@@ -296,9 +298,58 @@ describe("html review sidecar", () => {
     ]);
     expect(formatHtmlFeedbackForTerminal(feedback)).toEqual([
       'c1  <button> "Export CSV"',
+      "    id: export",
       "    selector: #export",
       "    seen at: 1280px wide",
       "    user: Make this the primary action",
     ]);
+  });
+
+  it("tells the agent when a comment had no id to hold on to", () => {
+    const { id: _id, ...withoutId } = buttonAnchor;
+    const review = addHtmlReviewThread(emptyHtmlReview(artifactPath), {
+      body: "Reword this",
+      anchor: { ...withoutId, selector: "body > p:nth-of-type(2)", tag: "p" },
+    }).review;
+    expect(formatHtmlFeedbackForTerminal(htmlReviewFeedback(review))).toContain(
+      "    no id here or around it: give it (or its section) an id next time",
+    );
+  });
+
+  it("records the end of each round with the page's parts and every thread's state", () => {
+    updateHtmlReview(artifactPath, (review) => {
+      let next = addHtmlReviewThread(review, {
+        body: "Cut this",
+        anchor: buttonAnchor,
+      }).review;
+      next = addHtmlReviewReply(next, { parentId: "c1", body: "Why?" }).review;
+      return recordHtmlReviewRound(next, {
+        at: "2026-12-05T12:00:00.000Z",
+        parts: [
+          { id: "goals", tag: "SECTION", label: "Goals", hash: "12:1:2" },
+          // Untrusted input from the frame: malformed entries are dropped.
+          { id: "", tag: "p", label: "", hash: "1" },
+          { id: "goals", tag: "p", label: "Again", hash: "3" },
+          { id: "x", tag: "<script>", label: "", hash: "1" },
+          "nonsense",
+        ],
+      });
+    });
+
+    expect(readHtmlReview(artifactPath).lastReview).toEqual({
+      round: 1,
+      at: "2026-12-05T12:00:00.000Z",
+      parts: [{ id: "goals", tag: "section", label: "Goals", hash: "12:1:2" }],
+      threads: [{ id: "c1", status: "open", replies: 1 }],
+    });
+
+    // A round finished while the page wasn't showing has no parts to compare.
+    updateHtmlReview(artifactPath, (review) =>
+      recordHtmlReviewRound(review, { parts: undefined }),
+    );
+    expect(readHtmlReview(artifactPath).lastReview).toMatchObject({
+      round: 2,
+      parts: null,
+    });
   });
 });

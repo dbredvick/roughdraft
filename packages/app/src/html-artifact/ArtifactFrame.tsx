@@ -64,6 +64,14 @@ export interface CommentDraft {
   anchor: ElementAnchor;
 }
 
+/** A part of the page the agent changed or added since the last round. */
+export interface PartMark {
+  /** The tracking id its position is reported under. */
+  trackingId: string;
+  kind: "changed" | "added";
+  label: string;
+}
+
 interface ArtifactFrameProps {
   frameUrl: string;
   frameKey: number;
@@ -94,6 +102,7 @@ interface ArtifactFrameProps {
   onHoverThread: (threadId: string | null) => void;
   onSubmitDraft: (body: string) => Promise<void>;
   onCancelDraft: () => void;
+  partMarks: PartMark[];
 }
 
 // Two-tone edges so the overlay reads on any artifact theme: Roughdraft's
@@ -124,6 +133,7 @@ export function ArtifactFrame({
   onHoverThread,
   onSubmitDraft,
   onCancelDraft,
+  partMarks,
 }: ArtifactFrameProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [overlaySize, setOverlaySize] = useState({ width: 0, height: 0 });
@@ -196,6 +206,31 @@ export function ArtifactFrame({
         data-testid="html-artifact-overlay"
         className="pointer-events-none absolute inset-0 overflow-hidden"
       >
+        {partMarks.map((mark) => {
+          // A diff-gutter bar beside each part the agent changed or added,
+          // drawn by Roughdraft above the frame like the pins.
+          const position = positions.get(mark.trackingId);
+          if (position?.status !== "anchored") return null;
+          const box = toScreen(position.rect);
+          if (box.y + box.height < 0 || box.y > overlaySize.height) return null;
+          return (
+            <div
+              key={mark.trackingId}
+              data-testid={`html-artifact-change-${mark.trackingId.slice(5)}`}
+              data-change={mark.kind}
+              title={`${mark.kind === "added" ? "New" : "Changed"} since your last review`}
+              className={cn(
+                "absolute w-[3px] rounded-full opacity-80",
+                mark.kind === "added" ? "bg-emerald-500" : "bg-sky-500",
+              )}
+              style={{
+                left: Math.max(2, box.x - 7),
+                top: box.y,
+                height: Math.max(box.height, 6),
+              }}
+            />
+          );
+        })}
         {commenting && hoverBox ? (
           <div
             data-testid="html-artifact-hover-highlight"

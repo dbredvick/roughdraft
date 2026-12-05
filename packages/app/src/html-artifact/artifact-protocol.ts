@@ -14,6 +14,9 @@ const MAX_SELECTOR_LENGTH = 2_000;
 const MAX_TEXT_LENGTH = 500;
 const MAX_HTML_LENGTH = 1_000;
 const MAX_TRACKED_POSITIONS = 1_000;
+const MAX_ID_LENGTH = 200;
+const MAX_LABEL_LENGTH = 120;
+const MAX_PARTS = 2_000;
 
 export interface FrameRect {
   x: number;
@@ -23,6 +26,8 @@ export interface FrameRect {
 }
 
 export interface ElementAnchor {
+  /** The agent-written id the comment holds on to, if one was near. */
+  id?: string;
   selector: string;
   tag: string;
   text: string;
@@ -36,10 +41,22 @@ export interface ElementAnchor {
   point: { x: number; y: number };
 }
 
+/**
+ * Where a tracked anchor is now. `widened` means the part that was clicked
+ * was rewritten, so the pin sits on the element whose id the comment holds.
+ */
 export type AnchorPosition =
-  | { id: string; status: "anchored"; rect: FrameRect }
-  | { id: string; status: "hidden" }
+  | { id: string; status: "anchored"; rect: FrameRect; widened?: boolean }
+  | { id: string; status: "hidden"; widened?: boolean }
   | { id: string; status: "detached" };
+
+/** A part of the page with an id, fingerprinted for round-to-round diffs. */
+export interface ArtifactPart {
+  id: string;
+  tag: string;
+  label: string;
+  hash: string;
+}
 
 export type FrameMessage =
   | { type: "ready"; title: string; path: string }
@@ -47,6 +64,8 @@ export type FrameMessage =
   | { type: "hover"; rect: FrameRect | null; tag: string | null }
   | { type: "pick"; anchor: ElementAnchor; rect: FrameRect }
   | { type: "anchors"; positions: AnchorPosition[] }
+  | { type: "parts"; request: string | null; parts: ArtifactPart[] }
+  | { type: "resource-failed"; url: string }
   | { type: "escape" };
 
 export type AppMessage =
@@ -58,6 +77,7 @@ export type AppMessage =
         active: boolean;
         anchor: Pick<
           ElementAnchor,
+          | "id"
           | "selector"
           | "tag"
           | "text"
@@ -69,7 +89,8 @@ export type AppMessage =
         >;
       }>;
     }
-  | { type: "reveal"; id: string };
+  | { type: "reveal"; id: string }
+  | { type: "describe-parts"; request: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -122,7 +143,14 @@ function parseAnchor(value: unknown): ElementAnchor | null {
   if (!rect) return null;
   const viewport = isRecord(value.viewport) ? value.viewport : {};
   const point = isRecord(value.point) ? value.point : {};
+  const id =
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    value.id.length <= MAX_ID_LENGTH
+      ? value.id
+      : null;
   return {
+    ...(id ? { id } : {}),
     selector,
     tag,
     text: text(value.text, MAX_TEXT_LENGTH),
@@ -156,14 +184,50 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
   const positions: AnchorPosition[] = [];
   for (const item of value.slice(0, MAX_TRACKED_POSITIONS)) {
     if (!isRecord(item) || typeof item.id !== "string") continue;
+    const widened = item.widened === true ? { widened: true } : {};
     if (item.status === "anchored") {
       const rect = parseRect(item.rect);
-      if (rect) positions.push({ id: item.id, status: "anchored", rect });
-    } else if (item.status === "detached" || item.status === "hidden") {
-      positions.push({ id: item.id, status: item.status });
+      if (rect) {
+        positions.push({ id: item.id, status: "anchored", rect, ...widened });
+      }
+    } else if (item.status === "hidden") {
+      positions.push({ id: item.id, status: "hidden", ...widened });
+    } else if (item.status === "detached") {
+      positions.push({ id: item.id, status: "detached" });
     }
   }
   return positions;
+}
+
+export function parseParts(value: unknown): ArtifactPart[] | null {
+  if (!Array.isArray(value)) return null;
+  const parts: ArtifactPart[] = [];
+  const seen = new Set<string>();
+  for (const item of value.slice(0, MAX_PARTS)) {
+    if (!isRecord(item)) continue;
+    const { id, tag, label, hash } = item;
+    if (
+      typeof id !== "string" ||
+      !id ||
+      id.length > MAX_ID_LENGTH ||
+      seen.has(id) ||
+      typeof tag !== "string" ||
+      !/^[a-z][a-z0-9-]{0,63}$/i.test(tag) ||
+      typeof hash !== "string" ||
+      !hash ||
+      hash.length > 64
+    ) {
+      continue;
+    }
+    seen.add(id);
+    parts.push({
+      id,
+      tag: tag.toLowerCase(),
+      label: text(label, MAX_LABEL_LENGTH),
+      hash,
+    });
+  }
+  return parts;
 }
 
 export function parseFrameMessage(data: unknown): FrameMessage | null {
@@ -193,6 +257,23 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
       const positions = parsePositions(data.positions);
       return positions ? { type: "anchors", positions } : null;
     }
+    case "parts": {
+      const parts = parseParts(data.parts);
+      return parts
+        ? {
+            type: "parts",
+            request:
+              typeof data.request === "string"
+                ? data.request.slice(0, 100)
+                : null,
+            parts,
+          }
+        : null;
+    }
+    case "resource-failed":
+      return typeof data.url === "string" && data.url
+        ? { type: "resource-failed", url: data.url.slice(0, 500) }
+        : null;
     case "escape":
       return { type: "escape" };
     default:

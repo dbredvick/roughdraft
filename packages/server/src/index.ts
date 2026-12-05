@@ -21,7 +21,8 @@ import {
   htmlReviewPathFor,
   htmlReviewSummary,
   isHtmlArtifactPath,
-  readHtmlReview,
+  type readHtmlReview,
+  recordHtmlReviewRound,
   updateHtmlReview,
 } from "./html-review.js";
 import {
@@ -705,16 +706,21 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     if (isHtmlArtifactPath(target.absolutePath)) {
       let review: ReturnType<typeof readHtmlReview>;
       try {
-        review = overallComment
-          ? updateHtmlReview(target.absolutePath, (current) => {
-              const next = addHtmlReviewThread(current, {
+        // Finishing a round also records what the page looked like, so the
+        // next round can show the reviewer what the agent changed.
+        review = updateHtmlReview(target.absolutePath, (current) => {
+          const withComment = overallComment
+            ? addHtmlReviewThread(current, {
                 body: overallComment,
                 anchor: null,
                 by: "user",
-              }).review;
-              return { review: next, result: next };
-            })
-          : readHtmlReview(target.absolutePath);
+              }).review
+            : current;
+          const next = recordHtmlReviewRound(withComment, {
+            parts: req.body?.parts,
+          }).review;
+          return { review: next, result: next };
+        });
       } catch (error) {
         if (error instanceof HtmlReviewFileError) {
           res.status(422).json({ error: error.message });
