@@ -13,13 +13,18 @@ const bridgeSource = fs.readFileSync(
   "utf8",
 );
 
+interface Anchor {
+  selector: string;
+  tag: string;
+  text: string;
+  html?: string;
+  parentText?: string;
+}
+
 interface Bridge {
   buildSelector(element: Element): string;
-  resolveAnchor(anchor: {
-    selector: string;
-    tag: string;
-    text: string;
-  }): Element | null;
+  describeElement(element: Element): Anchor;
+  resolveAnchor(anchor: Anchor): Element | null;
 }
 
 function loadPage(html: string): Bridge {
@@ -92,7 +97,9 @@ describe("artifact bridge", () => {
 
   it("keeps the anchor when the element's text was edited in place", () => {
     bridge = loadPage(`<header><h1 id="title">Q1 pricing</h1></header>`);
-    query("#title").textContent = "Q1 pricing proposal";
+    loadPage(
+      '<header><h1 id="title">Q1 pricing proposal</h1><h1>Q1 pricing</h1></header>',
+    );
     expect(
       bridge.resolveAnchor({
         selector: "#title",
@@ -128,6 +135,63 @@ describe("artifact bridge", () => {
         text: "Q1 pricing",
       }),
     ).toBeNull();
+  });
+
+  it("keeps a pin on the same textless SVG mark when the marks reorder", () => {
+    const revenue = '<path d="M 0 0 L 10 10"></path>';
+    const expenses = '<path d="M 0 10 L 10 0"></path>';
+    bridge = loadPage(`<svg>${revenue}${expenses}</svg>`);
+    const anchor = bridge.describeElement(query("path"));
+    expect(bridge.resolveAnchor(anchor)).toBe(query("path"));
+
+    loadPage(`<svg>${expenses}${revenue}</svg>`);
+    expect(bridge.resolveAnchor(anchor)).toBe(query("path:last-child"));
+  });
+
+  it("detaches a deleted SVG mark when another one takes its position", () => {
+    bridge = loadPage(`<svg><path d="M 0 0 L 10 10"></path></svg>`);
+    const anchor = bridge.describeElement(query("path"));
+
+    loadPage(`<svg><path d="M 0 10 L 10 0"></path></svg>`);
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+  });
+
+  it("recognizes a long SVG mark across reload without accepting a shared prefix", () => {
+    const prefix = `M 0 0 ${"L 10 10 ".repeat(150)}`;
+    const original = `<svg><path d="${prefix}L 20 10"></path></svg>`;
+    const replacement = `<svg><path d="${prefix}L 10 20"></path></svg>`;
+    bridge = loadPage(original);
+    const anchor = bridge.describeElement(query("path"));
+
+    loadPage(original);
+    expect(bridge.resolveAnchor(anchor)).toBe(query("path"));
+
+    loadPage(replacement);
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+  });
+
+  it("follows a repeated button label only while its original card is present", () => {
+    const hobby = "<article><h2>Hobby</h2><button>Details</button></article>";
+    const pro = "<article><h2>Pro</h2><button>Details</button></article>";
+    bridge = loadPage(`<main>${hobby}${pro}</main>`);
+    const anchor = bridge.describeElement(query("article:last-child button"));
+
+    loadPage(`<main>${pro}${hobby}</main>`);
+    expect(bridge.resolveAnchor(anchor)).toBe(
+      query("article:first-child button"),
+    );
+
+    loadPage(`<main>${hobby}</main>`);
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+  });
+
+  it("detaches when a rewrite duplicates both a stable id and its text", () => {
+    const heading = '<h1 id="title">Q1 pricing</h1>';
+    bridge = loadPage(heading);
+    const anchor = bridge.describeElement(query("h1"));
+
+    loadPage(`${heading}${heading}`);
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
   it("reports a lost anchor instead of guessing", () => {

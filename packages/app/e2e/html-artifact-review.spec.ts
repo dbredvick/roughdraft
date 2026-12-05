@@ -40,6 +40,62 @@ test.describe("HTML artifact review", () => {
     removeMarkdownProject(projectDir);
   });
 
+  test("detaches removed SVG marks and keeps repeated labels in the original card", async ({
+    page,
+  }) => {
+    const blue = `<path d="M 0 0 H 60 V 60 H 0 Z ${"M 0 0 ".repeat(190)}" fill="blue"/>`;
+    const green = '<path d="M 70 0 H 130 V 60 H 70 Z" fill="green"/>';
+    const north = "<article><h2>North</h2><button>Export</button></article>";
+    const south = "<article><h2>South</h2><button>Export</button></article>";
+    const renderArtifact = (marks: string, cards: string) =>
+      `<svg width="130" height="60" role="img" aria-label="Chart">${marks}</svg>${cards}`;
+    const artifact = "chart.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      renderArtifact(blue + green, north + south),
+    );
+    await openArtifact(page, artifactPath);
+
+    const frame = artifactFrame(page);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    const addComment = async (body: string) => {
+      await page.getByTestId("html-artifact-composer-input").fill(body);
+      await page.getByTestId("html-artifact-composer-submit").click();
+    };
+    await frame.getByRole("img", { name: "Chart" }).click({
+      position: { x: 30, y: 30 },
+    });
+    await addComment("Label the blue mark");
+    await frame
+      .getByRole("article")
+      .filter({ hasText: "South" })
+      .getByRole("button", { name: "Export" })
+      .click();
+    await addComment("Clarify the South export");
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-pin-c2")).toBeVisible();
+
+    writeProjectFile(
+      projectDir,
+      artifact,
+      renderArtifact(green, south + north),
+    );
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-pin-c2")).toBeVisible();
+    expect(
+      readReview(projectDir, artifact).threads[1].anchor.parentText,
+    ).toContain("South");
+
+    writeProjectFile(projectDir, artifact, renderArtifact(green, north));
+    await expect(
+      page.getByTestId("html-artifact-thread-c2-detached"),
+    ).toBeVisible();
+  });
+
   test("pins a comment to an element, keeps it across reloads, and hands it to the agent @smoke", async ({
     page,
     request,
@@ -318,6 +374,9 @@ test.describe("HTML artifact review", () => {
     await frame.getByTestId("report-heading").click();
     await page.getByTestId("html-artifact-composer-input").fill("Bigger title");
     await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Bigger title",
+    );
     expect(readReview(projectDir, "report.html").threads[0].anchor.text).toBe(
       "Report",
     );

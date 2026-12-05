@@ -55,6 +55,7 @@ function composerPlacement(
 
 export interface CommentDraft {
   anchor: ElementAnchor;
+  initialRect: FrameRect;
 }
 
 interface ArtifactFrameProps {
@@ -83,6 +84,12 @@ interface ArtifactFrameProps {
 // comment yellow, with a dark hairline inside and out.
 const highlightStyle =
   "pointer-events-none absolute rounded-[3px] border-2 border-[#ffd000] bg-[#ffd000]/10 shadow-[0_0_0_1px_rgba(43,36,32,0.85),inset_0_0_0_1px_rgba(43,36,32,0.85)]";
+
+function hasLayoutBox(rect: FrameRect): boolean {
+  // Hidden elements stay anchored but have no layout box while hidden.
+  // An SVG line can still be visible with one zero dimension.
+  return rect.width > 0 || rect.height > 0;
+}
 
 export function ArtifactFrame({
   frameUrl,
@@ -127,10 +134,14 @@ export function ArtifactFrame({
   const highlightedPosition = highlightedThreadId
     ? positions.get(highlightedThreadId)
     : undefined;
-  const draftPoint =
-    draft && draftPosition?.status === "anchored"
-      ? pinPoint(draftPosition.rect, draft.anchor.point)
-      : null;
+  const draftPoint = draft
+    ? pinPoint(
+        draftPosition?.status === "anchored" && hasLayoutBox(draftPosition.rect)
+          ? draftPosition.rect
+          : draft.initialRect,
+        draft.anchor.point,
+      )
+    : null;
 
   return (
     <div
@@ -170,7 +181,8 @@ export function ArtifactFrame({
             }}
           />
         ) : null}
-        {highlightedPosition?.status === "anchored" ? (
+        {highlightedPosition?.status === "anchored" &&
+        hasLayoutBox(highlightedPosition.rect) ? (
           <div
             data-testid="html-artifact-thread-highlight"
             className={highlightStyle}
@@ -185,6 +197,7 @@ export function ArtifactFrame({
         {openThreads.map((thread) => {
           const position = positions.get(thread.id);
           if (!thread.anchor || position?.status !== "anchored") return null;
+          if (!hasLayoutBox(position.rect)) return null;
           const point = pinPoint(position.rect, thread.anchor.point);
           if (!insideFrame(point.x, point.y)) return null;
           const isSelected = thread.id === selectedThreadId;

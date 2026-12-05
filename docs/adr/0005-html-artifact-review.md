@@ -63,10 +63,10 @@ ADR 0002 is unchanged for Markdown. This decision applies only to `.html`/`.htm`
 
 The stored anchor is never rewritten when the page changes; finding the element is recomputed each time the artifact renders:
 
-1. If the selector finds an element with the same tag and the same text, that is it.
-2. Otherwise, if exactly one element with that tag has exactly that text, the element moved there.
-3. Otherwise, if the selector is stable (an id or a stable attribute, not a structural path) and still names exactly one element with the same tag, keep it: its text was probably edited, often because the comment asked for that.
-4. Otherwise the comment has lost its anchor. A structural selector whose text no longer matches proves nothing: remove "Export" from a row of buttons and its old position now holds "Delete". Showing the comment as detached is better than silently moving it to another element.
+1. A stable selector, such as an ID or a stable attribute, must still uniquely identify an element of the original tag. It survives edits to the element's text.
+2. A structural anchor needs a unique match for its tag and text. For elements without text, such as SVG paths, it needs a unique match for its markup. For markup longer than the saved preview, the sidecar adds a compact `markupFingerprint` of the full element.
+3. When the same content occurs multiple times at capture, Roughdraft adds optional `parentText` to the anchor and requires that surrounding text to match. Complete captured HTML can distinguish otherwise matching elements with different attributes.
+4. When the evidence is insufficient, the pin detaches. The original position alone cannot distinguish the reviewed element from a replacement.
 
 A comment that lost its anchor stays in the rail with a warning that the element is no longer on the page, has no pin, and is still handed to the agent with everything that was captured. Only the reviewer resolving or deleting it removes it from the agent's feedback.
 

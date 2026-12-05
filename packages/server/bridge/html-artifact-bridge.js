@@ -147,8 +147,59 @@
     };
   }
 
+  function parentText(element) {
+    return normalizeText(element.parentElement?.textContent).slice(
+      0,
+      MAX_TEXT_LENGTH,
+    );
+  }
+
+  function fingerprintMarkup(markup) {
+    // Keep image data and long SVG paths out of the sidecar while comparing
+    // the full markup. Two rolling hashes distinguish incidental changes.
+    let fnv = 0x811c9dc5;
+    let polynomial = 0;
+    for (let index = 0; index < markup.length; index += 1) {
+      const code = markup.charCodeAt(index);
+      fnv = Math.imul(fnv ^ code, 0x01000193);
+      polynomial = (Math.imul(polynomial, 31) + code) | 0;
+    }
+    return `${markup.length}:${fnv >>> 0}:${polynomial >>> 0}`;
+  }
+
+  function hasMatchingMarkup(element, html, fingerprint) {
+    if (!html) return false;
+    const markup = element.outerHTML;
+    if (fingerprint) {
+      return (
+        markup.startsWith(html) && fingerprintMarkup(markup) === fingerprint
+      );
+    }
+    return html.length < MAX_HTML_LENGTH && markup === html;
+  }
+
+  function matchingElements(tag, text, html, fingerprint) {
+    return Array.from(document.getElementsByTagName(tag)).filter((candidate) =>
+      text
+        ? elementText(candidate) === text
+        : hasMatchingMarkup(candidate, html, fingerprint),
+    );
+  }
+
   function describeElement(element, clientX, clientY) {
     const rect = element.getBoundingClientRect();
+    const selector = buildSelector(element);
+    const tag = element.tagName.toLowerCase();
+    const text = elementText(element);
+    const markup = element.outerHTML;
+    const html = markup.slice(0, MAX_HTML_LENGTH);
+    const markupFingerprint =
+      !text && markup.length >= MAX_HTML_LENGTH
+        ? fingerprintMarkup(markup)
+        : null;
+    const repeated =
+      !isStableSelector(selector) &&
+      matchingElements(tag, text, html, markupFingerprint).length > 1;
     const pointX =
       rect.width > 0 && typeof clientX === "number"
         ? (clientX - rect.left) / rect.width
@@ -158,10 +209,12 @@
         ? (clientY - rect.top) / rect.height
         : 0.5;
     return {
-      selector: buildSelector(element),
-      tag: element.tagName.toLowerCase(),
-      text: elementText(element),
-      html: element.outerHTML.slice(0, MAX_HTML_LENGTH),
+      selector,
+      tag,
+      text,
+      html,
+      ...(repeated ? { parentText: parentText(element) } : {}),
+      ...(markupFingerprint ? { markupFingerprint } : {}),
       rect: {
         x: rect.left + window.scrollX,
         y: rect.top + window.scrollY,
@@ -183,47 +236,39 @@
     return !selector.includes(" > ");
   }
 
-  // Finds the element an anchor was captured from, in the page as it is now.
-  // 1. The selector lands on the same kind of element with the same text.
-  // 2. Exactly one element of that tag has exactly that text: it moved there.
-  // 3. A stable selector (id or attribute) still names exactly one element of
-  //    that tag: keep it even though its text changed, since changing the text
-  //    is often what the comment asked for.
-  // A structural selector whose text no longer matches proves nothing (delete
-  // "Export" from a row of buttons and its position now holds "Delete"), so
-  // without one of the matches above the comment has lost its anchor.
+  // A stable identity survives a text edit. A positional selector only says
+  // where the element used to be, so find a unique content match instead.
   function resolveAnchor(anchor) {
     if (!anchor || typeof anchor.selector !== "string") return null;
     const tag = String(anchor.tag || "").toLowerCase();
+    if (isStableSelector(anchor.selector)) {
+      try {
+        const matches = document.querySelectorAll(anchor.selector);
+        if (matches.length === 1 && matches[0].tagName.toLowerCase() === tag) {
+          return matches[0];
+        }
+      } catch {}
+      return null;
+    }
+
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
-
-    let matches = [];
-    try {
-      matches = Array.from(document.querySelectorAll(anchor.selector));
-    } catch {}
-    const bySelector =
-      matches[0] && (!tag || matches[0].tagName.toLowerCase() === tag)
-        ? matches[0]
-        : null;
-    if (bySelector && (!text || elementText(bySelector) === text)) {
-      return bySelector;
-    }
-
-    if (text && tag) {
-      const sameText = Array.from(document.getElementsByTagName(tag)).filter(
-        (candidate) => elementText(candidate) === text,
+    let candidates = matchingElements(
+      tag,
+      text,
+      anchor.html,
+      anchor.markupFingerprint,
+    );
+    if (typeof anchor.parentText === "string") {
+      candidates = candidates.filter(
+        (element) => parentText(element) === anchor.parentText,
       );
-      if (sameText.length === 1) return sameText[0];
     }
-
-    if (
-      bySelector &&
-      matches.length === 1 &&
-      isStableSelector(anchor.selector)
-    ) {
-      return bySelector;
+    if (candidates.length > 1) {
+      candidates = candidates.filter((element) =>
+        hasMatchingMarkup(element, anchor.html, anchor.markupFingerprint),
+      );
     }
-    return null;
+    return candidates.length === 1 ? candidates[0] : null;
   }
 
   Object.defineProperty(window, "__roughdraftArtifactBridge", {
@@ -250,7 +295,7 @@
   function resolveTracked() {
     for (const { id, anchor } of tracked) {
       const cached = resolved.get(id);
-      if (!domChanged && cached && cached.isConnected) continue;
+      if (!domChanged && (cached === null || cached?.isConnected)) continue;
       resolved.set(id, resolveAnchor(anchor));
     }
     domChanged = false;

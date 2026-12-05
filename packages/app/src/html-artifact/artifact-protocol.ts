@@ -27,6 +27,8 @@ export interface ElementAnchor {
   tag: string;
   text: string;
   html: string;
+  parentText?: string;
+  markupFingerprint?: string;
   rect: FrameRect;
   viewport: { width: number; height: number };
   point: { x: number; y: number };
@@ -50,7 +52,15 @@ export type AppMessage =
       type: "track";
       anchors: Array<{
         id: string;
-        anchor: Pick<ElementAnchor, "selector" | "tag" | "text">;
+        anchor: Pick<
+          ElementAnchor,
+          | "selector"
+          | "tag"
+          | "text"
+          | "html"
+          | "parentText"
+          | "markupFingerprint"
+        >;
       }>;
     }
   | { type: "reveal"; id: string };
@@ -92,6 +102,12 @@ function parseAnchor(value: unknown): ElementAnchor | null {
     tag,
     text: text(value.text, MAX_TEXT_LENGTH),
     html: text(value.html, MAX_HTML_LENGTH),
+    ...(typeof value.parentText === "string"
+      ? { parentText: text(value.parentText, MAX_TEXT_LENGTH) }
+      : {}),
+    ...(typeof value.markupFingerprint === "string"
+      ? { markupFingerprint: text(value.markupFingerprint, 64) }
+      : {}),
     rect,
     viewport: {
       width: Math.max(0, finite(viewport.width)),

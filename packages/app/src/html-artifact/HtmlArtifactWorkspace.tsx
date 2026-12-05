@@ -219,7 +219,7 @@ export function HtmlArtifactWorkspace({
             setDraftNudge((count) => count + 1);
             return;
           }
-          setDraft({ anchor: message.anchor });
+          setDraft({ anchor: message.anchor, initialRect: message.rect });
           setSelectedThreadId(null);
           setPositions((current) =>
             new Map(current).set(DRAFT_TRACKING_ID, {
@@ -277,6 +277,9 @@ export function HtmlArtifactWorkspace({
           selector: anchor.selector,
           tag: anchor.tag,
           text: anchor.text,
+          html: anchor.html,
+          parentText: anchor.parentText,
+          markupFingerprint: anchor.markupFingerprint,
         },
       })),
     });
@@ -413,7 +416,7 @@ export function HtmlArtifactWorkspace({
           resetKey={relativePath}
           saveState="saved"
           documentDiskChangeState="clean"
-          documentChangedSinceOpen={changedSinceOpen}
+          documentChangedSinceOpen={changedSinceOpen || openThreads.length > 0}
           onCompleteReview={handleCompleteReview}
         />
       </header>

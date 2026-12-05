@@ -34,6 +34,9 @@ export interface HtmlElementAnchor {
   tag: string;
   text: string;
   html: string;
+  /** Text around a structural anchor whose content occurred more than once. */
+  parentText?: string;
+  markupFingerprint?: string;
   /** Element box in CSS pixels, relative to the top-left of the page. */
   rect: HtmlRect;
   /** Viewport size when the comment was made; layout depends on it. */
@@ -314,6 +317,12 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
       typeof value.html === "string" ? value.html : "",
       MAX_HTML_LENGTH,
     ),
+    ...(typeof value.parentText === "string"
+      ? { parentText: truncate(value.parentText, MAX_TEXT_LENGTH) }
+      : {}),
+    ...(typeof value.markupFingerprint === "string"
+      ? { markupFingerprint: truncate(value.markupFingerprint, 64) }
+      : {}),
     rect: {
       x: finiteNumber(rect.x),
       y: finiteNumber(rect.y),

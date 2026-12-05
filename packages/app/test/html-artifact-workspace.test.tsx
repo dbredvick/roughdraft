@@ -109,11 +109,11 @@ describe("HtmlArtifactWorkspace", () => {
     vi.restoreAllMocks();
   });
 
-  async function render() {
+  async function render(storage = backend) {
     await act(async () => {
       root.render(
         <HtmlArtifactWorkspace
-          backend={backend}
+          backend={storage}
           projectPath="/p"
           relativePath="pricing.html"
           filenameLabel="pricing.html"
@@ -158,6 +158,28 @@ describe("HtmlArtifactWorkspace", () => {
     const frame = await render();
     await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect }, window);
     expect(byTestId(container, "html-artifact-composer")).toBeNull();
+  });
+
+  it("offers to finish the review when reopened with saved feedback and a waiting agent", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Make this the primary action",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: true, watcherCount: 1 }),
+    });
+
+    expect(byTestId(container, "review-handoff-button")?.textContent).toBe(
+      "I'm done",
+    );
   });
 
   it("turns a pick into a saved, pinned comment", async () => {
@@ -233,6 +255,41 @@ describe("HtmlArtifactWorkspace", () => {
       byTestId(container, "html-artifact-thread-c1")?.textContent,
     ).toContain("Too wordy");
     expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
+  });
+
+  it("hides the pin for an element inside a closed tab without losing its thread", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Too wordy",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "c1", status: "anchored", rect: anchor.rect }],
+    });
+    expect(byTestId(container, "html-artifact-pin-c1")).not.toBeNull();
+
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [
+        {
+          id: "c1",
+          status: "anchored",
+          rect: { x: 0, y: 0, width: 0, height: 0 },
+        },
+      ],
+    });
+    expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
+    expect(byTestId(container, "html-artifact-thread-c1")).not.toBeNull();
+    expect(byTestId(container, "html-artifact-thread-c1-detached")).toBeNull();
   });
 
   it("keeps the draft's target when the reviewer clicks another element", async () => {
