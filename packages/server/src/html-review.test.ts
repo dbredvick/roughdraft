@@ -297,6 +297,7 @@ describe("html review sidecar", () => {
     expect(formatHtmlFeedbackForTerminal(feedback)).toEqual([
       'c1  <button> "Export CSV"',
       "    selector: #export",
+      "    seen at: 1280px wide",
       "    user: Make this the primary action",
     ]);
   });

@@ -1111,7 +1111,7 @@ describe("review handoff watcher affordance", () => {
     expect(container.textContent).toContain("Sent");
     expect(document.body.textContent).toContain("Nice one!");
     expect(document.body.textContent).toContain(
-      "Your agent is now working in the background on this, in all likelihood. If our signal didn't make it, just click here to copy a line you can send it to keep going.",
+      "Roughdraft sent your review. You can also copy a message for your agent.",
     );
     expect(queryByTestId(document.body, "review-handoff-status")).toBeDefined();
     expect(

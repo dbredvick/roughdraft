@@ -83,6 +83,7 @@ describe("parseFrameMessage", () => {
           { id: "c2", status: "detached" },
           { id: "c3", status: "teleported" },
           { status: "detached" },
+          { id: "c4", status: "hidden" },
         ],
       }),
     ).toEqual({
@@ -90,6 +91,7 @@ describe("parseFrameMessage", () => {
       positions: [
         { id: "c1", status: "anchored", rect: anchor.rect },
         { id: "c2", status: "detached" },
+        { id: "c4", status: "hidden" },
       ],
     });
   });

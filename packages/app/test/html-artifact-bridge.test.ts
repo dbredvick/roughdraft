@@ -19,6 +19,7 @@ interface Bridge {
     selector: string;
     tag: string;
     text: string;
+    html?: string;
   }): Element | null;
 }
 
@@ -116,6 +117,28 @@ describe("artifact bridge", () => {
     // The agent removes Export; Delete now sits at its old position.
     document.body.innerHTML = `<div class="row"><button>Delete</button></div>`;
     expect(bridge.resolveAnchor(exportAnchor)).toBeNull();
+  });
+
+  it("only reuses a structural position for a textless element whose markup still matches", () => {
+    const close =
+      '<button aria-label="Close"><svg viewBox="0 0 8 8"></svg></button>';
+    const menu =
+      '<button aria-label="Menu"><svg viewBox="0 0 8 8"></svg></button>';
+    const anchor = {
+      selector: "body > header > button:nth-of-type(1)",
+      tag: "button",
+      text: "",
+      html: close,
+    };
+    bridge = loadPage(`<header>${close}</header>`);
+    expect(bridge.resolveAnchor(anchor)?.getAttribute("aria-label")).toBe(
+      "Close",
+    );
+
+    // The responsive layout swapped in a different icon button at that spot.
+    document.body.innerHTML = `<header>${menu}</header>`;
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+    expect(bridge.resolveAnchor({ ...anchor, html: "" })).toBeNull();
   });
 
   it("does not trust an id the rewrite made ambiguous", () => {
