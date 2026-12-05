@@ -1022,10 +1022,10 @@ function printCommandHelp(
       "  roughdraft resolve <file.html> <comment-id> [--summary <text>] [--by <name>]",
     );
     log("");
+    log("Reply to or resolve a comment thread on an HTML artifact. Both write");
     log(
-      "Answers or settles one comment thread on an HTML artifact. They write",
+      "to the review file next to it (file.html.roughdraft.json); the reviewer",
     );
-    log("the review file next to it (file.html.roughdraft.json); the reviewer");
     log("sees the reply or resolution the next time they open the page.");
     log("For Markdown, reply inline with CriticMarkup instead.");
     log("");
@@ -1103,9 +1103,9 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("When the review is complete:");
   log("  Click I'm done (or Approve if you made no changes) to send feedback.");
   log("  The waiting `roughdraft open` command prints the open threads.");
-  log('    c1  <li> "Stream it from the server"');
+  log('    c1  <h3> "Stream it from the server"');
   log("        id: option-server");
-  log("        selector: #option-server > p:nth-of-type(2)");
+  log("        selector: #option-server > h3");
   log("        seen at: 390px wide");
   log("        user: What happens when the stream is cut off halfway?");
   log("  With --json, find `review.completed` in `events`. Its `feedback`");
@@ -1204,7 +1204,7 @@ Write a document, not an app
 One file, nothing fetched
   Put CSS and any script inside the file and draw diagrams as inline <svg>.
   Roughdraft shows the page in a sandbox that can't load sibling modules,
-  fonts or fetched data, so anything external silently goes missing.
+  local fonts or fetched data, and external links break offline.
   Images beside the file do work, but inline SVG travels with the plan.
 
 Readable on a laptop and a phone
@@ -1223,9 +1223,9 @@ A stable id on everything you may revise
     something else: a comment about the old thing would land on the new one.
   - An id around the whole page (<main id="plan">) is fine, but it doesn't
     name a part, so comments don't hold on to it.
-  Ids are also how Roughdraft shows the user which parts you changed, added
-  or removed since their last review. Without them, every round looks the
-  same.
+  Ids are also how Roughdraft shows the user which parts you changed, added,
+  moved or removed since their last review. Without them, every round looks
+  the same.
 
 Open it and wait
   roughdraft open /absolute/path/to/plan.html
@@ -1234,14 +1234,14 @@ Open it and wait
 
 Answer every thread, then open it again
   When the review comes back, read every open comment, then:
-  - Change the plan where the comment asks for it.
+  - Revise the plan where comments ask for it, keeping existing ids.
   - Reply to every thread, saying what you changed or answering the
     question: roughdraft reply <file> <id> "<message>" --by <your name>.
   - Resolve the threads you fully handled:
     roughdraft resolve <file> <id> --summary "<what changed>" --by <your name>.
   - Leave a thread open, with a reply, when you disagree, need a decision,
     or only answered a question the user may want to follow up on.
-  - Rewrite the file keeping the ids, then open it again and wait.
+  - Open the file again and wait.
   When the user comes back, Roughdraft shows which threads you replied to,
   resolved or left alone, and which parts of the page changed. A thread with
   no reply reads as ignored. If a comment was printed with "no id here or
