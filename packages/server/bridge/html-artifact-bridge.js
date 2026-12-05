@@ -268,29 +268,46 @@
     return !selector.includes(" > ");
   }
 
+  function elementBySelector(selector, tag) {
+    try {
+      const matches = document.querySelectorAll(selector);
+      if (matches.length === 1 && matches[0].tagName.toLowerCase() === tag) {
+        return matches[0];
+      }
+    } catch {}
+    return null;
+  }
+
   // A stable identity survives a text edit. A positional selector only says
   // where the element used to be, so find a unique content match instead.
   function resolveAnchor(anchor) {
     if (!anchor || typeof anchor.selector !== "string") return null;
     const tag = String(anchor.tag || "").toLowerCase();
     if (isStableSelector(anchor.selector)) {
-      try {
-        const matches = document.querySelectorAll(anchor.selector);
-        if (matches.length === 1 && matches[0].tagName.toLowerCase() === tag) {
-          return matches[0];
-        }
-      } catch {}
-      return null;
+      return elementBySelector(anchor.selector, tag);
     }
 
     const scope = anchorScope(anchor.selector);
     if (!scope) return null;
     const text = normalizeText(anchor.text).slice(0, MAX_TEXT_LENGTH);
+    const html = anchor.html;
+    if (!text && !anchor.markupFingerprint && html?.length === MAX_HTML_LENGTH) {
+      // Older sidecars only had a prefix for long markup. Use it at the
+      // saved position if no other element in the original scope shares it.
+      const element = elementBySelector(anchor.selector, tag);
+      if (!element?.outerHTML.startsWith(html)) return null;
+      const ambiguous = Array.from(scope.getElementsByTagName(tag)).some(
+        (candidate) =>
+          candidate !== element && candidate.outerHTML.startsWith(html),
+      );
+      return ambiguous ? null : element;
+    }
+
     let candidates = matchingElements(
       scope,
       tag,
       text,
-      anchor.html,
+      html,
       anchor.markupFingerprint,
     );
     if (typeof anchor.parentText === "string") {
@@ -302,7 +319,7 @@
     // were insufficient at capture. Keep requiring it as peers disappear.
     if (candidates.length > 1 || (text && anchor.markupFingerprint)) {
       candidates = candidates.filter((element) =>
-        hasMatchingMarkup(element, anchor.html, anchor.markupFingerprint),
+        hasMatchingMarkup(element, html, anchor.markupFingerprint),
       );
     }
     return candidates.length === 1 ? candidates[0] : null;

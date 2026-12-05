@@ -40,6 +40,72 @@ test.describe("HTML artifact review", () => {
     removeMarkdownProject(projectDir);
   });
 
+  test("restores a legacy photo pin without following a truncated match to a new position", async ({
+    page,
+  }) => {
+    const photo = (color: string, label: string) => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="120" height="60" fill="${color}"/><!--${"padding".repeat(160)}--></svg>`;
+      return `<img width="120" height="60" src="data:image/svg+xml,${encodeURIComponent(svg)}" alt="${label}">`;
+    };
+    const original = photo("gold", "Warm white roofline");
+    const other = photo("blue", "Cool white roofline");
+    const renderArtifact = (first: string, second: string) =>
+      `<!doctype html><main>${first}${second}</main>`;
+    const artifact = "photos.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      renderArtifact(original, other),
+    );
+    writeProjectFile(
+      projectDir,
+      `${artifact}.roughdraft.json`,
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        artifact,
+        lastIds: { thread: 1, reply: 0 },
+        threads: [
+          {
+            id: "c1",
+            body: "Crop this roofline photo",
+            by: "user",
+            at: "2026-12-05T14:00:00Z",
+            status: "open",
+            replies: [],
+            anchor: {
+              selector: "body > main > img:nth-of-type(1)",
+              tag: "img",
+              text: "",
+              html: original.slice(0, 1_000),
+              rect: { x: 8, y: 8, width: 120, height: 60 },
+              viewport: { width: 1280, height: 720 },
+              point: { x: 0.5, y: 0.5 },
+            },
+          },
+        ],
+      }),
+    );
+
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const warmPhoto = frame.getByRole("img", { name: "Warm white roofline" });
+    await expect(warmPhoto).toBeVisible();
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    await expect(pin).toBeVisible();
+    await pin.click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Crop this roofline photo",
+    );
+
+    writeProjectFile(projectDir, artifact, renderArtifact(other, original));
+    await expect(warmPhoto).toBeVisible();
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-detached"),
+    ).toBeVisible();
+    await expect(pin).toHaveCount(0);
+  });
+
   test("detaches removed SVG marks and keeps repeated labels in the original card", async ({
     page,
   }) => {

@@ -170,6 +170,21 @@ describe("artifact bridge", () => {
     expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
+  it("detaches a legacy pin when multiple marks share its saved prefix", () => {
+    const prefix = `M 0 0 ${"L 10 10 ".repeat(150)}`;
+    bridge = loadPage(
+      `<svg><path d="${prefix}L 20 10"></path><path d="${prefix}L 10 20"></path></svg>`,
+    );
+    const anchor = {
+      selector: "body > svg > path:nth-of-type(1)",
+      tag: "path",
+      text: "",
+      html: query("path").outerHTML.slice(0, 1_000),
+    };
+
+    expect(bridge.resolveAnchor(anchor)).toBeNull();
+  });
+
   it("follows a repeated button label only while its original card is present", () => {
     const hobby = "<article><h2>Hobby</h2><button>Details</button></article>";
     const pro = "<article><h2>Pro</h2><button>Details</button></article>";
