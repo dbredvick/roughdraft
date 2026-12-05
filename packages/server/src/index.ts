@@ -1276,12 +1276,20 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       typeof req.query.path === "string" ? req.query.path : "";
     const absolutePath = ensureProjectPath(projectDir, relativePath);
 
-    if (!absolutePath || !fs.existsSync(absolutePath)) {
+    // Projects and assets often live in dot-directories (`~/.claude/plans`,
+    // `.context/`, `.roughdraft-assets/`), so allow dot segments in the path,
+    // but never serve a dotfile itself (`.env`, `.npmrc`).
+    if (
+      !absolutePath ||
+      path.basename(absolutePath).startsWith(".") ||
+      !fs.existsSync(absolutePath) ||
+      !fs.statSync(absolutePath).isFile()
+    ) {
       res.status(404).json({ error: "File not found" });
       return;
     }
 
-    res.sendFile(absolutePath);
+    res.sendFile(absolutePath, { dotfiles: "allow" });
   });
 
   app.post("/api/assets", (req, res) => {
