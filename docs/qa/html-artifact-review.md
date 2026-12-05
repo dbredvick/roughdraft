@@ -37,12 +37,22 @@ With the review open, I swapped the first two figures on disk. The first photo c
 
 Legacy pins with truncated markup can recover when their saved position and a unique prefix match. The old sidecar has too little information to distinguish a single replacement at that position with the same saved prefix. New pins on long, textless elements compare full-markup fingerprints. In `~/.factory/runs/f1510fbb/qa-evidence/`, compare `editorial-pr7-detached.jpg`, `editorial-fixed-pin.jpg`, and `editorial-fixed-detached-after-reorder.jpg`. The CLI receipt is `editorial-fixed-cli.log`. This follow-up used the editorial artifact and the browser suite. The other real-artifact results above are from the earlier QA pass.
 
+## Repeated controls without IDs
+
+On `03abac0`, I opened the North and South card fixture with the worktree CLI, pressed `C`, clicked North’s **Details** button, and saved a note. The pin detached immediately. Removing North from the file put [Comment 1 on South](html-artifact-review/repeated-controls-wrong-target.png). The buttons and their footers were identical. Only the card headings differed.
+
+On the rebuilt branch with fork main at `5fd03f5`, I pinned both buttons at Tablet width and reloaded. Both pins stayed on their cards when I switched to scaled Desktop and reversed the cards on disk. Removing North at the Mobile preset detached Comment 1 and left Comment 2 on South. At a 375 px viewport, the sheet showed both threads. **I'm done** showed **Sent** and `open --json` returned both notes, their original selectors, separate card context and the 820 px capture width. The stdio MCP read returned the same context. See [the reordered cards](html-artifact-review/repeated-controls-reordered.png) and [North detached after deletion](html-artifact-review/repeated-controls-detached.png).
+
+I rechecked the legacy roofline photo at all three presets and after reload. Its note reached the waiting CLI with the original 466 px capture width, and the HTML and sidecar checksums matched before and after. On the Lighthouse report, I picked the Tools SVG path with the pointer, replied, resolved, reopened and reloaded. **I'm done** showed **Sent**, and the CLI received the note, reply and SVG selector. The scratch README also delivered its overall comment and saved it in YAML endmatter. The broader artifact and resource matrix above comes from the earlier QA passes. The before-fix screenshot, Lighthouse screenshots and CLI receipts are in `~/.factory/runs/f1510fbb/qa-evidence/`.
+
+The matcher requires distinguishing evidence captured with a new pin. If even the surrounding markup and text cannot distinguish identical controls, the thread remains detached. Sidecars created before this fix did not capture the extra ancestor context, so they cannot use it to identify a moved target.
+
 ## Checks
 
-- `pnpm check` passed lint, selector checks, 430 unit and integration tests, and the build after merging fork main at `5631119`.
-- `pnpm test:e2e packages/app/e2e/html-artifact-review.spec.ts --workers=1` passed 10 Chromium cases, including upgrade from a v1 sidecar, disclosure collapse and reopen, and desktop and phone frame widths.
+- `pnpm check` passed lint, selector checks, 432 unit and integration tests, and the build after merging fork main at `5fd03f5`.
+- `pnpm test:e2e packages/app/e2e/html-artifact-review.spec.ts --workers=1` passed 11 Chromium cases, including the repeated footer buttons, upgrade from a v1 sidecar, disclosure collapse and reopen, and scaled Desktop and phone layouts.
 - `pnpm test:smoke --workers=1` passed 14 cases, including Markdown save and handoff.
-- The app and server Vitest coverage runs passed their configured thresholds.
+- `pnpm test:coverage` passed on a standalone rerun. The run alongside two browser suites hit a five-second timeout in the homepage clipboard test.
 
 ## Try it locally
 
