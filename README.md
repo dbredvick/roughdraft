@@ -182,12 +182,14 @@ If you're running from a checkout, use its `roughdraft-dev-<worktree>` command.
 
 - Roughdraft renders the page with its CSS and scripts in a sandboxed frame.
 - Choose **Comment** (or press `C`), then select the part of the page you want to comment on. The numbered pin follows it as you scroll or resize. Select a pin to reply, resolve, or delete the thread.
+- Switch the frame between desktop (1280px), tablet (820px), and phone (390px) widths to review and comment on each layout. Pins move with their elements. A comment made at a different width says so ("Made at 390px wide"), and clicking that note switches back.
 - Comments stay in `report.html.roughdraft.json` when the agent rewrites the HTML. If Roughdraft can't find a match for a pin, the thread stays in the comment list and goes back to the agent with the rest of the open feedback.
 - When you click **Done Reviewing**, the waiting `roughdraft open` command prints the open threads.
 
 ```text
 c1  <button> "Choose Pro"
     selector: body > main > section:nth-of-type(1) > article:nth-of-type(2) > button
+    seen at: 1280px wide
     user: Make this the primary action
 ```
 

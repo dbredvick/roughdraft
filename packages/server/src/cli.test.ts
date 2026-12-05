@@ -1086,6 +1086,7 @@ describe("cli", () => {
         "Open comments (1):",
         'c1  <button> "Export CSV"',
         "    selector: #export",
+        "    seen at: 1280px wide",
         "    user: Make this the primary action",
         `Full review, including element details: ${artifactPath}.roughdraft.json`,
       ]),

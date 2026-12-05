@@ -263,9 +263,14 @@
       type: "anchors",
       positions: tracked.map(({ id }) => {
         const element = resolved.get(id);
-        return element
-          ? { id, status: "anchored", rect: viewportRect(element) }
-          : { id, status: "detached" };
+        if (!element) return { id, status: "detached" };
+        // Still on the page but not laid out (display: none), usually because
+        // the comment was made at another width: a nav that only exists on
+        // phones, a sidebar that only exists on desktop.
+        if (element.getClientRects().length === 0) {
+          return { id, status: "hidden" };
+        }
+        return { id, status: "anchored", rect: viewportRect(element) };
       }),
     });
     if (commenting && hovered) reportHover();

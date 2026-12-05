@@ -3,10 +3,14 @@ import {
   ArrowLeft,
   MessageSquarePlus,
   MessagesSquare,
+  Monitor,
+  Smartphone,
+  Tablet,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "../components/ui/sheet";
+import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { cn } from "../lib/utils";
 import { ReviewHandoffControl } from "../ReviewHandoffControl";
 import type { CompleteReviewOptions, StorageBackend } from "../storage";
@@ -19,6 +23,12 @@ import {
   postToFrame,
 } from "./artifact-protocol";
 import {
+  FRAME_WIDTH_PRESETS,
+  type FrameWidthPreset,
+  layoutForWidth,
+  presetWidth,
+} from "./frame-width";
+import {
   createHtmlArtifactClient,
   type HtmlArtifact,
   type HtmlReview,
@@ -30,6 +40,14 @@ const WIDE_LAYOUT_QUERY = "(min-width: 768px)";
 // How long a newly loaded document has to announce itself before Roughdraft
 // concludes the frame left the artifact for a page without the bridge.
 const FRAME_ANNOUNCE_TIMEOUT_MS = 1_000;
+// The stage draws a 1px border around the frame; add it back so the artifact
+// itself is exactly the preset width (390px means window.innerWidth === 390).
+const STAGE_BORDER_PX = 2;
+const FRAME_WIDTH_ICONS = {
+  desktop: Monitor,
+  tablet: Tablet,
+  mobile: Smartphone,
+} satisfies Record<FrameWidthPreset, unknown>;
 
 /**
  * Whether the frame is showing the artifact under review. "elsewhere" means
@@ -110,6 +128,9 @@ export function HtmlArtifactWorkspace({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
   const [changedSinceOpen, setChangedSinceOpen] = useState(false);
+  const [frameWidthPreset, setFrameWidthPreset] =
+    useState<FrameWidthPreset>("desktop");
+  const [frameWidth, setFrameWidth] = useState<number | null>(null);
 
   const threads = review?.threads ?? [];
   const openThreads = useMemo(
@@ -263,6 +284,25 @@ export function HtmlArtifactWorkspace({
     if (!commenting) setHoverRect(null);
   }, [commenting, frameReady]);
 
+  // The width the artifact is actually rendered at: the preset, or less when
+  // the window is too narrow for it.
+  const frameBoxRef = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    const update = () =>
+      setFrameWidth(Math.max(0, box.clientWidth - STAGE_BORDER_PX));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+
+  const changeFrameWidth = useCallback((next: FrameWidthPreset) => {
+    setFrameWidthPreset(next);
+    // The page reflows; the bridge reports fresh pin positions on resize, but
+    // a hover box from the old layout would point at the wrong place.
+    setHoverRect(null);
+  }, []);
+
   useEffect(() => {
     if (!frameReady) return;
     const tracked = openThreads.flatMap((thread) =>
@@ -329,6 +369,8 @@ export function HtmlArtifactWorkspace({
       threads={threads}
       positions={positions}
       frameReady={frameReady}
+      frameWidth={frameWidth}
+      onShowAtWidth={(width) => changeFrameWidth(layoutForWidth(width))}
       selectedThreadId={selectedThreadId}
       onSelectThread={handleSelectThread}
       onHoverThread={setHoveredThreadId}
@@ -368,6 +410,35 @@ export function HtmlArtifactWorkspace({
             {filenameLabel}
           </div>
         </div>
+        {isWide ? (
+          <ToggleGroup
+            data-testid="html-artifact-width-toggle"
+            aria-label="Frame width"
+            value={[frameWidthPreset]}
+            onValueChange={(value) => {
+              const next = value[0] as FrameWidthPreset | undefined;
+              if (next) changeFrameWidth(next);
+            }}
+            className="h-9 rounded-[7px] bg-[#E8E3DB] p-1 dark:bg-slate-800"
+          >
+            {FRAME_WIDTH_PRESETS.map((preset) => {
+              const Icon = FRAME_WIDTH_ICONS[preset.id];
+              const label = `${preset.label}, ${preset.width}px`;
+              return (
+                <ToggleGroupItem
+                  key={preset.id}
+                  value={preset.id}
+                  data-testid={`html-artifact-width-${preset.id}`}
+                  aria-label={label}
+                  title={label}
+                  className="h-7 rounded-[5px] px-2 text-stone-500 hover:text-stone-800 data-[pressed]:bg-white data-[pressed]:text-stone-900 dark:text-slate-400 dark:hover:text-slate-100 dark:data-[pressed]:bg-slate-600 dark:data-[pressed]:text-slate-50"
+                >
+                  <Icon className="size-4" />
+                </ToggleGroupItem>
+              );
+            })}
+          </ToggleGroup>
+        ) : null}
         <Button
           type="button"
           size="sm"
@@ -451,35 +522,45 @@ export function HtmlArtifactWorkspace({
       ) : null}
       <div className="flex min-h-0 flex-1 gap-4">
         <div className="min-w-0 flex-1">
-          <ArtifactFrame
-            frameUrl={artifact.frameUrl}
-            frameKey={frameKey}
-            title={artifact.title}
-            frameRef={frameRef}
-            commenting={commenting}
-            hoverRect={hoverRect}
-            positions={positions}
-            openThreads={openThreads}
-            selectedThreadId={selectedThreadId}
-            highlightedThreadId={hoveredThreadId ?? selectedThreadId}
-            draft={draft}
-            draftPosition={positions.get(DRAFT_TRACKING_ID)}
-            draftNudge={draftNudge}
-            onFrameLoad={handleFrameLoad}
-            onSelectThread={handleSelectPin}
-            onHoverThread={setHoveredThreadId}
-            onSubmitDraft={async (body) => {
-              if (!draft) return;
-              const anchor = draft.anchor;
-              await runAction(async () => {
-                const result = await client.addThread(body, anchor);
-                setDraft(null);
-                setSelectedThreadId(result.thread.id);
-                return result;
-              });
+          <div
+            ref={frameBoxRef}
+            data-testid="html-artifact-frame-box"
+            data-frame-width={frameWidthPreset}
+            className="mx-auto h-full w-full transition-[max-width] duration-200 ease-out motion-reduce:transition-none"
+            style={{
+              maxWidth: presetWidth(frameWidthPreset) + STAGE_BORDER_PX,
             }}
-            onCancelDraft={() => setDraft(null)}
-          />
+          >
+            <ArtifactFrame
+              frameUrl={artifact.frameUrl}
+              frameKey={frameKey}
+              title={artifact.title}
+              frameRef={frameRef}
+              commenting={commenting}
+              hoverRect={hoverRect}
+              positions={positions}
+              openThreads={openThreads}
+              selectedThreadId={selectedThreadId}
+              highlightedThreadId={hoveredThreadId ?? selectedThreadId}
+              draft={draft}
+              draftPosition={positions.get(DRAFT_TRACKING_ID)}
+              draftNudge={draftNudge}
+              onFrameLoad={handleFrameLoad}
+              onSelectThread={handleSelectPin}
+              onHoverThread={setHoveredThreadId}
+              onSubmitDraft={async (body) => {
+                if (!draft) return;
+                const anchor = draft.anchor;
+                await runAction(async () => {
+                  const result = await client.addThread(body, anchor);
+                  setDraft(null);
+                  setSelectedThreadId(result.thread.id);
+                  return result;
+                });
+              }}
+              onCancelDraft={() => setDraft(null)}
+            />
+          </div>
         </div>
         {isWide ? (
           <div className="flex w-[19rem] shrink-0 flex-col">{rail}</div>

@@ -68,6 +68,8 @@ The stored anchor is never rewritten when the page changes; finding the element 
 3. Otherwise, if the selector is stable (an id or a stable attribute, not a structural path) and still names exactly one element with the same tag, keep it: its text was probably edited, often because the comment asked for that.
 4. Otherwise the comment has lost its anchor. A structural selector whose text no longer matches proves nothing: remove "Export" from a row of buttons and its old position now holds "Delete". Showing the comment as detached is better than silently moving it to another element.
 
+An element that is still on the page but not laid out (`display: none`) is reported as hidden rather than lost. That is the normal state of a comment made at another frame width: the reviewer can switch the frame between desktop (1280px), tablet (820px) and phone (390px) widths, and a phone-only menu does not exist on the desktop layout. The card says which width the comment was made at whenever that falls in a different layout band (under 640px, under 1024px, wider) than the frame shows now, and clicking it switches the frame back. The handoff already carries `viewport`; the terminal output prints its width.
+
 A comment that lost its anchor stays in the rail with a warning that the element is no longer on the page, has no pin, and is still handed to the agent with everything that was captured. Only the reviewer resolving or deleting it removes it from the agent's feedback.
 
 The server cannot re-find anchors itself: artifacts often build their DOM with scripts, so only a browser rendering the page knows what is there. The handoff therefore carries the captured anchor, not a live status.

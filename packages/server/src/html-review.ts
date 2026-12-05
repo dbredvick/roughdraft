@@ -539,6 +539,11 @@ export function formatHtmlFeedbackForTerminal(
       : "whole page";
     lines.push(`${item.id}  ${label}`);
     if (element) lines.push(`    selector: ${element.selector}`);
+    // Responsive artifacts look different at each width, so say which layout
+    // the reviewer was looking at.
+    if (element && element.viewport.width > 0) {
+      lines.push(`    seen at: ${Math.round(element.viewport.width)}px wide`);
+    }
     lines.push(`    ${item.by}: ${item.body}`);
     for (const reply of item.replies) {
       lines.push(`    ${reply.by}: ${reply.body}`);

@@ -235,6 +235,42 @@ describe("HtmlArtifactWorkspace", () => {
     expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
   });
 
+  it("says when a comment was made at another width and switches to it", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "The menu button overlaps the logo",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor: { ...anchor, viewport: { width: 390, height: 844 } },
+        replies: [],
+      },
+    ]);
+    const frame = await render();
+    await fromFrame(frame, ARTIFACT_READY);
+    // The phone-only element is still in the DOM, just not laid out here.
+    await fromFrame(frame, {
+      type: "anchors",
+      positions: [{ id: "c1", status: "hidden" }],
+    });
+
+    const madeAt = byTestId(container, "html-artifact-thread-c1-made-at");
+    expect(madeAt?.textContent).toBe("Made at 390px wide");
+    expect(
+      byTestId(container, "html-artifact-thread-c1-hidden"),
+    ).not.toBeNull();
+    expect(byTestId(container, "html-artifact-thread-c1-detached")).toBeNull();
+    expect(byTestId(container, "html-artifact-pin-c1")).toBeNull();
+
+    await act(async () => {
+      (madeAt as HTMLButtonElement).click();
+    });
+    const box = byTestId(container, "html-artifact-frame-box") as HTMLElement;
+    expect(box.getAttribute("data-frame-width")).toBe("mobile");
+    expect(box.style.maxWidth).toBe("392px");
+  });
+
   it("keeps the draft's target when the reviewer clicks another element", async () => {
     const frame = await render();
     await fromFrame(frame, ARTIFACT_READY);

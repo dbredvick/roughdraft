@@ -22,7 +22,7 @@ roughdraft open "/absolute/path/to/report.html"
 
 After the user clicks **Done Reviewing**, the command prints the open threads. Use the tag, visible text, and CSS selector to find the part of the page each thread refers to.
 
-The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
+The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. `anchor.viewport.width` is the width the user saw the page at: Roughdraft shows artifacts at desktop, tablet, and phone widths, so a comment made at 390px is about the phone layout. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
 
 After making changes, use `roughdraft_reply_to_comment` and `roughdraft_mark_resolved` with the HTML file path, then open the artifact again. If you're editing the review file directly, run `roughdraft help html` for the reply fields and ID rules.
 

@@ -1071,10 +1071,14 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  The waiting `roughdraft open` command prints the open threads.");
   log('    c1  <button> "Export CSV"');
   log("        selector: #toolbar > button:nth-of-type(2)");
+  log("        seen at: 390px wide");
   log("        user: Make this the primary action");
   log("  With --json, each event has `feedback`: a list of open comments with");
   log("  `element` = { selector, tag, text, html, rect, viewport, point }.");
   log("  `element` is null for a comment on the whole page.");
+  log("  `viewport.width` is the width the reviewer saw the page at.");
+  log("  Roughdraft shows artifacts at desktop, tablet and phone widths, so a");
+  log("  comment made at 390px is about the phone layout.");
   log("");
   log("Acting on a comment:");
   log("  Find the element by selector, check it against tag/text/html, change");

@@ -3,7 +3,11 @@ import {
   Bot,
   Check,
   ChevronRight,
+  EyeOff,
+  Monitor,
   RotateCcw,
+  Smartphone,
+  Tablet,
   Trash2,
   User,
 } from "lucide-react";
@@ -13,6 +17,7 @@ import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
 import { ElementChip } from "./ArtifactFrame";
 import type { AnchorPosition } from "./artifact-protocol";
+import { layoutForWidth, madeAtDifferentWidth } from "./frame-width";
 import {
   type HtmlReviewReply,
   type HtmlReviewThread,
@@ -23,6 +28,10 @@ interface ArtifactCommentRailProps {
   threads: HtmlReviewThread[];
   positions: Map<string, AnchorPosition>;
   frameReady: boolean;
+  /** The width the artifact is rendered at now, once known. */
+  frameWidth: number | null;
+  /** Switch the frame to the layout a comment was made at. */
+  onShowAtWidth: (width: number) => void;
   selectedThreadId: string | null;
   onSelectThread: (threadId: string) => void;
   onHoverThread: (threadId: string | null) => void;
@@ -35,6 +44,8 @@ export function ArtifactCommentRail({
   threads,
   positions,
   frameReady,
+  frameWidth,
+  onShowAtWidth,
   selectedThreadId,
   onSelectThread,
   onHoverThread,
@@ -48,25 +59,32 @@ export function ArtifactCommentRail({
     (thread) => thread.status === "resolved",
   );
 
-  const renderThread = (thread: HtmlReviewThread) => (
-    <ThreadCard
-      key={thread.id}
-      thread={thread}
-      // Only claim an element is gone once the frame has had a chance to look.
-      detached={
-        frameReady &&
-        !!thread.anchor &&
-        thread.status === "open" &&
-        positions.get(thread.id)?.status === "detached"
-      }
-      selected={thread.id === selectedThreadId}
-      onSelect={() => onSelectThread(thread.id)}
-      onHover={(hovering) => onHoverThread(hovering ? thread.id : null)}
-      onReply={(body) => onReply(thread.id, body)}
-      onSetResolved={(resolved) => onSetResolved(thread.id, resolved)}
-      onDelete={() => onDelete(thread.id)}
-    />
-  );
+  const renderThread = (thread: HtmlReviewThread) => {
+    // Only claim an element is gone once the frame has had a chance to look.
+    const located =
+      frameReady && !!thread.anchor && thread.status === "open"
+        ? positions.get(thread.id)?.status
+        : undefined;
+    const madeAt = thread.anchor?.viewport.width ?? 0;
+    return (
+      <ThreadCard
+        key={thread.id}
+        thread={thread}
+        detached={located === "detached"}
+        hidden={located === "hidden"}
+        madeAtWidth={
+          frameReady && madeAtDifferentWidth(madeAt, frameWidth) ? madeAt : null
+        }
+        onShowAtWidth={() => onShowAtWidth(madeAt)}
+        selected={thread.id === selectedThreadId}
+        onSelect={() => onSelectThread(thread.id)}
+        onHover={(hovering) => onHoverThread(hovering ? thread.id : null)}
+        onReply={(body) => onReply(thread.id, body)}
+        onSetResolved={(resolved) => onSetResolved(thread.id, resolved)}
+        onDelete={() => onDelete(thread.id)}
+      />
+    );
+  };
 
   return (
     <aside
@@ -113,9 +131,18 @@ export function ArtifactCommentRail({
   );
 }
 
+const LAYOUT_ICONS = {
+  desktop: Monitor,
+  tablet: Tablet,
+  mobile: Smartphone,
+};
+
 function ThreadCard({
   thread,
   detached,
+  hidden,
+  madeAtWidth,
+  onShowAtWidth,
   selected,
   onSelect,
   onHover,
@@ -125,6 +152,11 @@ function ThreadCard({
 }: {
   thread: HtmlReviewThread;
   detached: boolean;
+  /** On the page but not shown at the current width. */
+  hidden: boolean;
+  /** Set when the comment was made at a different layout than shown now. */
+  madeAtWidth: number | null;
+  onShowAtWidth: () => void;
   selected: boolean;
   onSelect: () => void;
   onHover: (hovering: boolean) => void;
@@ -190,6 +222,22 @@ function ThreadCard({
         </span>
         <ElementChip anchor={thread.anchor} className="flex-1" />
       </div>
+      {madeAtWidth !== null ? (
+        <MadeAtWidth
+          threadId={thread.id}
+          width={madeAtWidth}
+          onShow={onShowAtWidth}
+        />
+      ) : null}
+      {hidden ? (
+        <div
+          data-testid={`html-artifact-thread-${thread.id}-hidden`}
+          className="mt-2 flex items-start gap-1.5 rounded-lg bg-stone-100 px-2 py-1.5 text-[11.5px] leading-4 text-stone-600 dark:bg-slate-800 dark:text-slate-300"
+        >
+          <EyeOff className="mt-px size-3.5 shrink-0" />
+          <span>Not shown at this width.</span>
+        </div>
+      ) : null}
       {detached ? (
         <div
           data-testid={`html-artifact-thread-${thread.id}-detached`}
@@ -278,6 +326,34 @@ function ThreadCard({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * "Made at 390px": a comment about the phone layout can read as nonsense on
+ * the desktop one. Clicking switches the frame to the width it was made at.
+ */
+function MadeAtWidth({
+  threadId,
+  width,
+  onShow,
+}: {
+  threadId: string;
+  width: number;
+  onShow: () => void;
+}) {
+  const Icon = LAYOUT_ICONS[layoutForWidth(width)];
+  return (
+    <button
+      type="button"
+      data-testid={`html-artifact-thread-${threadId}-made-at`}
+      title="Show the page at this width"
+      className="mt-1.5 flex items-center gap-1 rounded-[5px] px-1 py-0.5 text-[11px] leading-4 font-medium text-stone-500 hover:bg-[#EEE9E1] hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+      onClick={onShow}
+    >
+      <Icon className="size-3.5" />
+      Made at {Math.round(width)}px wide
+    </button>
   );
 }
 
