@@ -1,25 +1,29 @@
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   type RfmDiagnostic,
   validateRoughdraftMarkdown,
 } from "@roughdraft/rfm";
+import {
+  addHtmlReviewReply,
+  formatHtmlFeedbackForTerminal,
+  type HtmlFeedbackItem,
+  HtmlReviewFileError,
+  isHtmlArtifactPath,
+  setHtmlReviewThreadStatus,
+  updateHtmlReview,
+} from "./html-review.js";
 import {
   ROUGHDRAFT_BIND_HOST,
   ROUGHDRAFT_DEFAULT_PORT,
   ROUGHDRAFT_LOOPBACK_HOSTS,
   ROUGHDRAFT_PUBLIC_HOST,
 } from "./network.js";
-import {
-  formatHtmlFeedbackForTerminal,
-  type HtmlFeedbackItem,
-  isHtmlArtifactPath,
-} from "./html-review.js";
 import { findAvailablePort } from "./ports.js";
 import { resolveUpdateStatus, type UpdateStatus } from "./update-status.js";
 
@@ -40,6 +44,8 @@ const KNOWN_COMMANDS = [
   "status",
   "stop",
   "watch",
+  "reply",
+  "resolve",
   "mcp",
   "doctor",
   "help",
@@ -860,11 +866,14 @@ function printHelp(log: (message: string) => void) {
   log("  status             Show server status");
   log("  stop               Stop the managed background server");
   log("  watch <path>       Wait for a Done Reviewing event");
+  log("  reply <html> <id> <message>  Reply to a comment on an HTML artifact");
+  log("  resolve <html> <id>          Resolve a comment on an HTML artifact");
   log("  mcp                Start the experimental stdio MCP server");
   log("  doctor [path]      Diagnose setup or validate Markdown");
   log("  help agent         Print the agent setup prompt");
   log("  help criticmarkup  Show CriticMarkup examples");
   log("  help html          Explain HTML review and feedback");
+  log("  help plan          How to write a plan as an HTML artifact");
   log("  agent-setup        Print the agent setup prompt");
   log("  criticmarkup       Show CriticMarkup examples");
   log("");
@@ -1006,6 +1015,31 @@ function printCommandHelp(
     return;
   }
 
+  if (command === "reply" || command === "resolve") {
+    log("Usage:");
+    log("  roughdraft reply <file.html> <comment-id> <message> [--by <name>]");
+    log(
+      "  roughdraft resolve <file.html> <comment-id> [--summary <text>] [--by <name>]",
+    );
+    log("");
+    log("Reply to or resolve a comment thread on an HTML artifact. Both write");
+    log(
+      "to the review file next to it (file.html.roughdraft.json); the reviewer",
+    );
+    log("sees the reply or resolution the next time they open the page.");
+    log("For Markdown, reply inline with CriticMarkup instead.");
+    log("");
+    log("Flags:");
+    log(
+      "  --by <name>          Who is writing, e.g. Claude or Codex (default AI)",
+    );
+    log(
+      "  --summary <text>     One line on what changed, shown with the resolution",
+    );
+    log("  --json               Print machine-readable output");
+    return;
+  }
+
   if (command === "mcp") {
     log("Usage:");
     log("  roughdraft mcp");
@@ -1060,6 +1094,7 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("");
   log("  Roughdraft renders the page with its CSS and scripts in a sandboxed");
   log("  frame. Choose Comment or press C, then select where to leave a pin.");
+  log("  Writing a plan? Run `roughdraft help plan` first.");
   log("");
   log("Where the comments live:");
   log("  report.html.roughdraft.json, next to the artifact. Roughdraft never");
@@ -1068,33 +1103,151 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("When the review is complete:");
   log("  Click I'm done (or Approve if you made no changes) to send feedback.");
   log("  The waiting `roughdraft open` command prints the open threads.");
-  log('    c1  <button> "Export CSV"');
-  log("        selector: #toolbar > button:nth-of-type(2)");
+  log('    c1  <h3> "Stream it from the server"');
+  log("        id: option-server");
+  log("        selector: #option-server > h3");
   log("        seen at: 390px wide");
-  log("        user: Make this the primary action");
+  log("        user: What happens when the stream is cut off halfway?");
   log("  With --json, find `review.completed` in `events`. Its `feedback`");
   log("  lists open threads. Each `element` has these fields.");
-  log("  { selector, tag, text, html, rect, viewport, point }");
+  log("  { id, selector, tag, text, html, rect, viewport, point }");
   log("  `element` is null for a comment on the whole page.");
+  log("  `id` is the id the comment holds on to: the element's own, or its");
+  log("  nearest ancestor's. It is missing when nothing near had an id; give");
+  log("  that part an id in your next version.");
   log(
     "  Use `viewport.width` to see the page at the same width as the reviewer.",
   );
   log("");
   log("Acting on a comment:");
-  log("  Find the element by selector, check it against tag/text/html, change");
-  log("  the artifact, then reply or resolve with the MCP tools");
   log(
-    "  (roughdraft_reply_to_comment, roughdraft_mark_resolved) or by editing",
+    "  Find the element by id (or selector), check it against tag/text/html,",
+  );
+  log("  change the artifact, then answer the thread:");
+  log(
+    '    roughdraft reply  plan.html c1 "Added a resume step to the route." --by Claude',
   );
   log(
-    "  the sidecar: add { id, body, by, at } to the thread's `replies`, or set",
+    '    roughdraft resolve plan.html c1 --summary "Added resume" --by Claude',
   );
+  log(
+    "  The MCP tools roughdraft_reply_to_comment and roughdraft_mark_resolved",
+  );
+  log("  do the same. To edit the sidecar by hand instead, add");
+  log("  { id, body, by, at } to the thread's `replies`, or set");
   log('  "status": "resolved". Reply ids look like r1, r2: use one above');
   log("  `lastIds.reply` and every reply id already in the file.");
   log("");
-  log("  If Roughdraft can't match a pin after a rewrite, the thread stays in");
-  log("  the review file and in the comment list.");
+  log("How comments follow a rewrite:");
+  log("  A comment holds on to its id for as long as the page has exactly one");
+  log(
+    "  element with that id, however much you rewrote it. If the part inside",
+  );
+  log(
+    "  it that was clicked changed, the pin moves to the element with the id.",
+  );
+  log(
+    "  If the id is gone, the comment detaches; it never jumps to a look-alike.",
+  );
+  log("  Comments without an id are matched by their saved markup, which a");
+  log("  rewrite of that element breaks. Either way the thread stays in the");
+  log("  review file and in the comment list.");
 }
+
+const EXAMPLE_PLAN_FILE = "example-plan.html";
+
+function examplePlanPath(): string | null {
+  for (const directory of ["packages/app/dist", "packages/app/public"]) {
+    const candidate = path.join(
+      currentServerRoot,
+      directory,
+      EXAMPLE_PLAN_FILE,
+    );
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * How an agent writes a plan as an HTML artifact for review. The reasons are
+ * spelled out so an agent can use judgment on a plan that looks nothing like
+ * the example.
+ */
+function printPlanHelp(log: (message: string) => void) {
+  for (const line of PLAN_GUIDE.split("\n")) log(line);
+  const example = examplePlanPath();
+  if (!example) return;
+  log("");
+  log(`Example plan (${example}):`);
+  log("");
+  for (const line of fs.readFileSync(example, "utf8").trimEnd().split("\n")) {
+    log(line);
+  }
+}
+
+const PLAN_GUIDE = `Writing a plan as an HTML artifact
+
+When the user asks for a plan, write it as one self-contained .html file and
+open it in Roughdraft. If they ask for Markdown, or point you at a .md file,
+write Markdown and review it the usual way instead.
+
+HTML lets a plan carry what Markdown can't: options side by side, a table that
+reads like a table, a diagram, a mockup, a chart. Use those where they make
+the plan clearer, not as decoration.
+
+Write a document, not an app
+  The user reads the plan top to bottom and comments on what they read.
+  Use real prose under real headings, and lead with a short summary of what
+  you propose and why. Don't hide content behind tabs, accordions or
+  navigation: anything they can't see, they can't comment on.
+
+One file, nothing fetched
+  Put CSS and any script inside the file and draw diagrams as inline <svg>.
+  Roughdraft shows the page in a sandbox that can't load sibling modules,
+  local fonts or fetched data, and external links break offline.
+  Images beside the file do work, but inline SVG travels with the plan.
+
+Readable on a laptop and a phone
+  The user can switch the frame to desktop, tablet and phone widths. Keep a
+  readable line length, let wide tables scroll inside a wrapper, and let
+  side-by-side options stack on a narrow screen.
+
+A stable id on everything you may revise
+  Put an id on every section, list item, table row, figure and option.
+  Comments hold on to ids: a comment made on or inside an element with an
+  id stays with that id through your rewrites, even if you change every word.
+  - Keep the id when you rewrite the thing it names.
+  - Give new things new ids. Short, descriptive ids (option-sse,
+    risk-timeouts, step-3) are easiest to keep straight across rounds.
+  - When something is gone, its id goes with it. Never reuse an id for
+    something else: a comment about the old thing would land on the new one.
+  - An id around the whole page (<main id="plan">) is fine, but it doesn't
+    name a part, so comments don't hold on to it.
+  Ids are also how Roughdraft shows the user which parts you changed, added,
+  moved or removed since their last review. Without them, every round looks
+  the same.
+
+Open it and wait
+  roughdraft open /absolute/path/to/plan.html
+  Leave the command running until the user presses I'm done or Approve.
+  Do not interrupt, kill or background it.
+
+Answer every thread, then open it again
+  When the review comes back, read every open comment, then:
+  - Revise the plan where comments ask for it, keeping existing ids.
+  - Reply to every thread, saying what you changed or answering the
+    question: roughdraft reply <file> <id> "<message>" --by <your name>.
+  - Resolve the threads you fully handled:
+    roughdraft resolve <file> <id> --summary "<what changed>" --by <your name>.
+  - Leave a thread open, with a reply, when you disagree, need a decision,
+    or only answered a question the user may want to follow up on.
+  - Open the file again and wait.
+  When the user comes back, Roughdraft shows which threads you replied to,
+  resolved or left alone, and which parts of the page changed. A thread with
+  no reply reads as ignored. If a comment was printed with "no id here or
+  around it", give that part an id in this version.
+
+  Stop when the review comes back with no open comments.`;
 
 function printCriticMarkupHelp(log: (message: string) => void) {
   log("CriticMarkup reference:");
@@ -2260,6 +2413,113 @@ async function runWatch(
   return 0;
 }
 
+/**
+ * `roughdraft reply` and `roughdraft resolve`: an agent's half of an HTML
+ * review round, from any shell, without hand-editing the review JSON.
+ */
+function runHtmlThreadCommand(
+  deps: CliDependencies,
+  command: "reply" | "resolve",
+  args: string[],
+  globalJson: boolean,
+): number {
+  const positionals: string[] = [];
+  const flags: { by?: string; summary?: string; json: boolean } = {
+    json: globalJson,
+  };
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "-h" || arg === "--help") {
+      printCommandHelp(command, deps.log);
+      return 0;
+    }
+    if (arg === "--json") {
+      flags.json = true;
+    } else if (
+      arg === "--by" ||
+      (arg === "--summary" && command === "resolve")
+    ) {
+      const value = args[index + 1];
+      if (value === undefined) {
+        deps.error(`${arg} needs a value.`);
+        return USAGE_ERROR;
+      }
+      flags[arg === "--by" ? "by" : "summary"] = value;
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      deps.error(`Unknown flag: ${arg}`);
+      return USAGE_ERROR;
+    } else {
+      positionals.push(arg);
+    }
+  }
+
+  const expected = command === "reply" ? 3 : 2;
+  if (positionals.length !== expected) {
+    deps.error(
+      command === "reply"
+        ? "Usage: roughdraft reply <file.html> <comment-id> <message>"
+        : "Usage: roughdraft resolve <file.html> <comment-id> [--summary <text>]",
+    );
+    return USAGE_ERROR;
+  }
+  const [file = "", threadId = "", message = ""] = positionals;
+  const artifactPath = path.resolve(deps.cwd, file);
+  if (!isHtmlArtifactPath(artifactPath)) {
+    deps.error(
+      `roughdraft ${command} works on HTML artifacts. For Markdown, reply inline with CriticMarkup.`,
+    );
+    return USAGE_ERROR;
+  }
+  if (!fs.existsSync(artifactPath)) {
+    deps.error(`HTML artifact not found: ${artifactPath}`);
+    return 1;
+  }
+
+  const by = flags.by ?? "AI";
+  try {
+    const result =
+      command === "reply"
+        ? {
+            id: updateHtmlReview(artifactPath, (review) =>
+              addHtmlReviewReply(review, {
+                parentId: threadId,
+                body: message,
+                by,
+              }),
+            ).id,
+            thread: threadId,
+          }
+        : {
+            id: updateHtmlReview(artifactPath, (review) =>
+              setHtmlReviewThreadStatus(review, {
+                targetId: threadId,
+                resolved: true,
+                by,
+                summary: flags.summary,
+              }),
+            ).id,
+            status: "resolved",
+          };
+    if (flags.json) {
+      emitJson(deps.log, { ok: true, documentPath: artifactPath, ...result });
+    } else {
+      deps.log(
+        command === "reply"
+          ? `Replied to ${threadId} (${result.id}).`
+          : `Resolved ${threadId}.`,
+      );
+    }
+    return 0;
+  } catch (error) {
+    if (error instanceof HtmlReviewFileError) {
+      deps.error(error.message);
+      return 1;
+    }
+    throw error;
+  }
+}
+
 function isMarkdownPath(targetPath: string): boolean {
   const extension = path.extname(targetPath).toLowerCase();
   return extension === ".md";
@@ -2321,7 +2581,9 @@ export async function runCli(
     if (parsed.command === "help") {
       const [topic, ...extra] = parsed.rest;
       if (extra.length > 0) {
-        deps.error("Usage: roughdraft help [agent|criticmarkup|html|command]");
+        deps.error(
+          "Usage: roughdraft help [agent|criticmarkup|html|plan|command]",
+        );
         return USAGE_ERROR;
       }
 
@@ -2342,6 +2604,11 @@ export async function runCli(
 
       if (topic === "html") {
         printHtmlArtifactHelp(deps.log);
+        return 0;
+      }
+
+      if (topic === "plan") {
+        printPlanHelp(deps.log);
         return 0;
       }
 
@@ -2699,6 +2966,10 @@ export async function runCli(
       const json = parsed.global.json || options.json;
       shouldPrintUpdateNotice = !json;
       return runWatch(deps, options.positionals[0] ?? "", options, json);
+    }
+
+    if (command === "reply" || command === "resolve") {
+      return runHtmlThreadCommand(deps, command, rest, parsed.global.json);
     }
 
     if (command === "mcp") {

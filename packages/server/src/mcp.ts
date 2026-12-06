@@ -68,7 +68,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_get_pending_feedback",
     description:
-      "Read unresolved comments, replies, and suggestions from a local Markdown file in document order. For an .html artifact, returns open comment threads with `element` = { selector, tag, text, html, rect, viewport, point } (null for whole-page comments).",
+      "Read unresolved comments, replies, and suggestions from a local Markdown file in document order. For an .html artifact, returns open comment threads with `element` = { id, selector, tag, text, html, rect, viewport, point } (null for whole-page comments). `id` is the agent-written id the comment holds on to; keep that id when you rewrite the element so the comment follows it. When `id` is missing, nothing near the comment had an id: give that part one in your next version.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -81,7 +81,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_watch_review_events",
     description:
-      "Block until Roughdraft receives Done Reviewing for a Markdown file or HTML artifact. Overall handoff comments are persisted before the event is emitted (YAML endmatter for Markdown, a whole-page comment for HTML). HTML events include `feedback`: the open comments with their elements. Omit timeoutSeconds to wait indefinitely.",
+      "Block until Roughdraft receives Done Reviewing for a Markdown file or HTML artifact. Overall handoff comments are persisted before the event is emitted (YAML endmatter for Markdown, a whole-page comment for HTML). HTML events include `feedback`: the open comments with their elements. Omit timeoutSeconds to wait indefinitely. Writing a plan? Plans are HTML artifacts unless the user asks for Markdown; run `roughdraft help plan` for how to write one that comments can follow across rewrites.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -97,7 +97,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_reply_to_comment",
     description:
-      "Append a reply to one existing comment or suggestion id: as CriticMarkup in a Markdown file, or in the review sidecar of an HTML artifact.",
+      "Append a reply to one existing comment or suggestion id: as CriticMarkup in a Markdown file, or in the review sidecar of an HTML artifact. In an HTML review round, reply to every open thread (say what you changed, or answer the question) before opening the artifact again: the reviewer sees which threads were answered and which were left alone.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -113,7 +113,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_mark_resolved",
     description:
-      "Mark one comment or suggestion as resolved: canonical RFM metadata in a Markdown file, or the thread status in an HTML artifact's review sidecar.",
+      "Mark one comment or suggestion as resolved: canonical RFM metadata in a Markdown file, or the thread status in an HTML artifact's review sidecar. Resolve the threads you fully handled, with a one-line summary; leave a thread open (with a reply) when you disagree or need the reviewer's decision.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -125,6 +125,7 @@ export class ApiBackend implements StorageBackend {
           projectPath: this.info.projectPath,
           path: relativePath,
           ...(overallComment ? { overallComment } : {}),
+          ...(options.parts ? { parts: options.parts } : {}),
         }),
       },
     );

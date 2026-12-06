@@ -15,6 +15,9 @@ const MAX_SELECTOR_LENGTH = 2_000;
 const MAX_TEXT_LENGTH = 500;
 const MAX_HTML_LENGTH = 1_000;
 const MAX_AUTHOR_LENGTH = 80;
+const MAX_ID_LENGTH = 200;
+const MAX_LABEL_LENGTH = 120;
+const MAX_PARTS = 2_000;
 
 export interface HtmlRect {
   x: number;
@@ -30,6 +33,12 @@ export interface HtmlRect {
  * check that the selector still points at the same thing after a rewrite.
  */
 export interface HtmlElementAnchor {
+  /**
+   * The agent-written id this comment holds on to: the clicked element's own
+   * id, or its nearest ancestor's. Absent when nothing near had an id, in
+   * which case only the evidence below can find the element again.
+   */
+  id?: string;
   selector: string;
   tag: string;
   text: string;
@@ -69,6 +78,35 @@ export interface HtmlReviewThread {
   replies: HtmlReviewReply[];
 }
 
+/**
+ * One part of the artifact that carries an id, as the reviewer saw it when
+ * they finished a round. `hash` fingerprints the part's own content (not its
+ * id-carrying descendants), so comparing two snapshots says which parts the
+ * agent changed, added or removed.
+ */
+export interface HtmlReviewPart {
+  id: string;
+  tag: string;
+  label: string;
+  hash: string;
+  /** Id of the closest enclosing part, "" at the top level. */
+  parent?: string;
+}
+
+/** Written each time the reviewer finishes a round (I'm done / Approve). */
+export interface HtmlReviewRound {
+  round: number;
+  at: string;
+  /** Null when the page wasn't showing in Roughdraft at the time. */
+  parts: HtmlReviewPart[] | null;
+  /**
+   * Every thread as the round ended. Comparing against this, rather than
+   * timestamps, tells which threads the agent answered or resolved even when
+   * it edited the sidecar by hand.
+   */
+  threads: Array<{ id: string; status: "open" | "resolved"; replies: number }>;
+}
+
 export interface HtmlReviewFile {
   format: typeof HTML_REVIEW_FORMAT;
   version: typeof HTML_REVIEW_VERSION;
@@ -80,6 +118,8 @@ export interface HtmlReviewFile {
    */
   lastIds: { thread: number; reply: number };
   threads: HtmlReviewThread[];
+  /** The last finished round, so the next one can show what changed. */
+  lastReview?: HtmlReviewRound;
 }
 
 export interface HtmlReviewSummary {
@@ -232,6 +272,7 @@ function parseHtmlReview(
   const threads = Array.isArray(value.threads) ? value.threads : [];
   const lastIds = isRecord(value.lastIds) ? value.lastIds : {};
 
+  const lastReview = parseRound(value.lastReview);
   return {
     format: HTML_REVIEW_FORMAT,
     version: HTML_REVIEW_VERSION,
@@ -246,7 +287,93 @@ function parseHtmlReview(
     threads: threads.map((thread, index) =>
       parseThread(thread, `${reviewPath} threads[${index}]`),
     ),
+    ...(lastReview ? { lastReview } : {}),
   };
+}
+
+function parseRound(value: unknown): HtmlReviewRound | null {
+  if (!isRecord(value)) return null;
+  const round = Math.floor(finiteNumber(value.round));
+  if (round < 1 || typeof value.at !== "string") return null;
+  return {
+    round,
+    at: value.at,
+    parts: value.parts === null ? null : normalizeParts(value.parts),
+    threads: (Array.isArray(value.threads) ? value.threads : []).flatMap(
+      (item) =>
+        isRecord(item) && typeof item.id === "string" && item.id
+          ? [
+              {
+                id: item.id,
+                status:
+                  item.status === "resolved"
+                    ? ("resolved" as const)
+                    : ("open" as const),
+                replies: Math.max(0, Math.floor(finiteNumber(item.replies))),
+              },
+            ]
+          : [],
+    ),
+  };
+}
+
+/**
+ * Parts arrive from the artifact frame, where artifact scripts run, so they
+ * are untrusted: keep only well-formed entries and cap their size.
+ */
+export function normalizeParts(value: unknown): HtmlReviewPart[] {
+  if (!Array.isArray(value)) return [];
+  const parts: HtmlReviewPart[] = [];
+  const seen = new Set<string>();
+  for (const item of value.slice(0, MAX_PARTS)) {
+    if (!isRecord(item)) continue;
+    const { id, tag, label, hash, parent } = item;
+    if (
+      typeof id !== "string" ||
+      !id ||
+      id.length > MAX_ID_LENGTH ||
+      seen.has(id) ||
+      typeof tag !== "string" ||
+      !/^[a-z][a-z0-9-]{0,63}$/i.test(tag) ||
+      typeof hash !== "string" ||
+      !hash ||
+      hash.length > 64
+    ) {
+      continue;
+    }
+    seen.add(id);
+    parts.push({
+      id,
+      tag: tag.toLowerCase(),
+      label: truncate(typeof label === "string" ? label : "", MAX_LABEL_LENGTH),
+      hash,
+      ...(typeof parent === "string" && parent.length <= MAX_ID_LENGTH
+        ? { parent }
+        : {}),
+    });
+  }
+  return parts;
+}
+
+/**
+ * Marks the end of a review round. The next round compares the page and the
+ * threads against this: which parts changed, which threads got an answer.
+ */
+export function recordHtmlReviewRound(
+  review: HtmlReviewFile,
+  input: { parts: unknown; at?: string },
+): { review: HtmlReviewFile; result: HtmlReviewRound } {
+  const round: HtmlReviewRound = {
+    round: (review.lastReview?.round ?? 0) + 1,
+    at: input.at ?? new Date().toISOString(),
+    parts: Array.isArray(input.parts) ? normalizeParts(input.parts) : null,
+    threads: review.threads.map((thread) => ({
+      id: thread.id,
+      status: thread.status,
+      replies: thread.replies.length,
+    })),
+  };
+  return { review: { ...review, lastReview: round }, result: round };
 }
 
 function parseThread(value: unknown, where: string): HtmlReviewThread {
@@ -310,7 +437,14 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
   const point = isRecord(value.point) ? value.point : {};
   const ancestorContext = normalizeAncestorContext(value.ancestorContext);
 
+  const id =
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    value.id.length <= MAX_ID_LENGTH
+      ? value.id
+      : null;
   return {
+    ...(id ? { id } : {}),
     selector,
     tag,
     text: truncate(
@@ -576,7 +710,15 @@ export function formatHtmlFeedbackForTerminal(
       ? `<${element.tag}>${element.text ? ` "${truncate(element.text, 80)}"` : ""}`
       : "whole page";
     lines.push(`${item.id}  ${label}`);
+    if (element?.id) lines.push(`    id: ${element.id}`);
     if (element) lines.push(`    selector: ${element.selector}`);
+    if (element && !element.id) {
+      // Without an id the pin can only be found again by matching markup,
+      // which a rewrite of this element will break.
+      lines.push(
+        "    no id here or around it: give it (or its section) an id next time",
+      );
+    }
     // Responsive artifacts look different at each width, so say which layout
     // the reviewer was looking at.
     if (element && element.viewport.width > 0) {

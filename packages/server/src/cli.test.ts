@@ -12,6 +12,11 @@ import {
   getServerStateFilePath,
   runCli,
 } from "./cli";
+import {
+  addHtmlReviewThread,
+  readHtmlReview,
+  updateHtmlReview,
+} from "./html-review";
 import { createApp } from "./index";
 import { ROUGHDRAFT_DEFAULT_PORT } from "./network";
 
@@ -1099,7 +1104,76 @@ describe("cli", () => {
     expect(await runCli(["help", "html"], test.deps)).toBe(0);
     const help = test.logs.join("\n");
     expect(help).toContain("report.html.roughdraft.json");
-    expect(help).toContain("selector, tag, text, html, rect, viewport, point");
+    expect(help).toContain(
+      "id, selector, tag, text, html, rect, viewport, point",
+    );
+  });
+
+  it("teaches an agent to write a plan as an HTML artifact, with an example", async () => {
+    const test = createTestDependencies();
+
+    expect(await runCli(["help", "plan"], test.deps)).toBe(0);
+    const help = test.logs.join("\n");
+    expect(help).toContain("A stable id on everything you may revise");
+    expect(help).toContain("If they ask for Markdown");
+    // The example ships with the app and is printed whole, ids and all.
+    expect(help).toContain('<section id="risks">');
+    expect(help).toContain("</html>");
+  });
+
+  it("replies to and resolves HTML artifact threads from the shell", async () => {
+    const test = createTestDependencies();
+    const artifactPath = path.join(projectDir, "plan.html");
+    fs.writeFileSync(artifactPath, "<!doctype html><p id=goal>Goal</p>");
+    updateHtmlReview(artifactPath, (review) =>
+      addHtmlReviewThread(review, { body: "Why this goal?", anchor: null }),
+    );
+
+    expect(
+      await runCli(
+        [
+          "reply",
+          artifactPath,
+          "c1",
+          "Because of the outage.",
+          "--by",
+          "Claude",
+        ],
+        test.deps,
+      ),
+    ).toBe(0);
+    expect(
+      await runCli(
+        ["resolve", artifactPath, "c1", "--summary", "Explained", "--json"],
+        test.deps,
+      ),
+    ).toBe(0);
+
+    const [thread] = readHtmlReview(artifactPath).threads;
+    expect(thread).toMatchObject({
+      status: "resolved",
+      resolvedBy: "AI",
+      resolution: "Explained",
+      replies: [{ id: "r1", body: "Because of the outage.", by: "Claude" }],
+    });
+    expect(test.logs[0]).toBe("Replied to c1 (r1).");
+  });
+
+  it("refuses to reply to a Markdown file or a thread that doesn't exist", async () => {
+    const test = createTestDependencies();
+    const artifactPath = path.join(projectDir, "plan.html");
+    fs.writeFileSync(artifactPath, "<!doctype html>");
+    fs.writeFileSync(path.join(projectDir, "plan.md"), "# Plan\n");
+
+    expect(
+      await runCli(
+        ["reply", path.join(projectDir, "plan.md"), "c1", "Hi"],
+        test.deps,
+      ),
+    ).toBe(2);
+    expect(await runCli(["resolve", artifactPath, "c9"], test.deps)).toBe(1);
+    expect(test.errors.join("\n")).toContain('No comment with id "c9"');
+    expect(test.errors.join("\n")).toContain("CriticMarkup");
   });
 
   it("opens a document and waits for the next review event by default from open --json", async () => {
