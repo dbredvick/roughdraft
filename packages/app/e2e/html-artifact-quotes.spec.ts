@@ -48,9 +48,12 @@ async function wordsOnScreen(page: Page, words: string): Promise<Box> {
   const frameBox = await page.getByTestId("html-artifact-frame").boundingBox();
   if (!frameBox) throw new Error("frame not laid out");
   const inside = await artifactFrame(page)
-    .locator("body")
-    .evaluate((body, target) => {
-      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    .getByTestId("plan")
+    .evaluate((_plan, target) => {
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+      );
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const text = node as Text;
         const at = text.data.indexOf(target);
@@ -126,7 +129,7 @@ test.describe("HTML artifact review, comments on selected words", () => {
       .then((response) => response.json());
     await openArtifact(page, artifactPath);
     const frame = artifactFrame(page);
-    await expect(frame.locator("#option-server")).toBeVisible();
+    await expect(frame.getByTestId("option-server")).toBeVisible();
 
     await page.getByTestId("html-artifact-comment-toggle").click();
     await dragAcross(page, "stream it as rows come back");
@@ -140,11 +143,11 @@ test.describe("HTML artifact review, comments on selected words", () => {
     await expect(page.getByTestId("html-artifact-quote-draft")).toHaveCount(1);
     expect(
       await frame
-        .locator("body")
+        .getByTestId("plan")
         .evaluate(() => String(document.getSelection())),
     ).toBe("");
     // Comment mode still swallowed every press.
-    await expect(frame.locator("#clicks")).toHaveText("0");
+    await expect(frame.getByTestId("clicks")).toHaveText("0");
 
     await page
       .getByTestId("html-artifact-composer-input")
@@ -169,7 +172,7 @@ test.describe("HTML artifact review, comments on selected words", () => {
     expect(Math.abs(mark.x - words.x)).toBeLessThan(3);
     expect(Math.abs(mark.y - words.y)).toBeLessThan(3);
     expect(Math.abs(mark.width - words.width)).toBeLessThan(4);
-    const paragraph = await frame.locator("#option-server").boundingBox();
+    const paragraph = await frame.getByTestId("option-server").boundingBox();
     const pin = await screenBox(page, "html-artifact-pin-c1");
     expect(pin.x + pin.width).toBeLessThanOrEqual((paragraph?.x ?? 0) + 1);
     expect(pin.y).toBeLessThan(words.y + words.height);
@@ -180,13 +183,13 @@ test.describe("HTML artifact review, comments on selected words", () => {
     );
 
     // A plain click still pins the element.
-    await frame.locator("#option-client").click();
+    await frame.getByTestId("option-client").click();
     await expect(composer).toBeVisible();
     await expect(composer).toContainText("<p>");
     await page.getByTestId("html-artifact-composer-cancel").click();
 
     // A native <select> never opened and the page saw no clicks.
-    await expect(frame.locator("#clicks")).toHaveText("0");
+    await expect(frame.getByTestId("clicks")).toHaveText("0");
 
     await page.getByTestId("review-handoff-button").click();
     const payload = await watch;
@@ -204,7 +207,9 @@ test.describe("HTML artifact review, comments on selected words", () => {
       proseFixture,
     );
     await openArtifact(page, artifactPath);
-    await expect(artifactFrame(page).locator("#option-server")).toBeVisible();
+    await expect(
+      artifactFrame(page).getByTestId("option-server"),
+    ).toBeVisible();
     await page.getByTestId("html-artifact-comment-toggle").click();
 
     const word = await wordsOnScreen(page, "stream");
@@ -250,7 +255,7 @@ test.describe("HTML artifact review, comments on selected words", () => {
       "“stream”",
     );
     await expect(composer).toHaveAttribute("data-nudged", "true");
-    await expect(artifactFrame(page).locator("#clicks")).toHaveText("0");
+    await expect(artifactFrame(page).getByTestId("clicks")).toHaveText("0");
   });
 
   test("outside comment mode, selecting words offers a Comment button", async ({
@@ -260,11 +265,11 @@ test.describe("HTML artifact review, comments on selected words", () => {
     const artifactPath = writeProjectFile(projectDir, artifact, proseFixture);
     await openArtifact(page, artifactPath);
     const frame = artifactFrame(page);
-    await expect(frame.locator("#option-client")).toBeVisible();
+    await expect(frame.getByTestId("option-client")).toBeVisible();
 
     // The page's own clicks still work outside comment mode.
-    await frame.locator("#title").click();
-    await expect(frame.locator("#clicks")).toHaveText("1");
+    await frame.getByTestId("title").click();
+    await expect(frame.getByTestId("clicks")).toHaveText("1");
 
     const words = await wordsOnScreen(page, "quick");
     await page.mouse.dblclick(
@@ -312,7 +317,9 @@ test.describe("HTML artifact review, comments on selected words", () => {
       words.y + words.height / 2,
     );
     await expect(button).toHaveCount(1);
-    await frame.locator("body").evaluate(() => document.execCommand("copy"));
+    await frame
+      .getByTestId("plan")
+      .evaluate(() => document.execCommand("copy"));
     await page.waitForTimeout(700);
     await expect(button).toHaveCount(0);
   });
@@ -379,10 +386,10 @@ test.describe("HTML artifact review, comments on selected words", () => {
       artifact,
       proseFixture.replace(
         "Build the file on the server and stream it as rows come back, so large reports never stall.",
-        "Large reports must never stall. We considered batching on a schedule. So the server builds the file and will <em>stream it as rows come back</em>\u2014no waiting.",
+        'Large reports must never stall. We considered batching on a schedule. So the server builds the file and will <em data-testid="rewritten">stream it as rows come back</em>\u2014no waiting.',
       ),
     );
-    await expect(frame.locator("em")).toBeVisible();
+    await expect(frame.getByTestId("rewritten")).toBeVisible();
     await marksLineUp("stream it as rows come back");
     await expect(
       page.getByTestId("html-artifact-thread-c1-quote-lost"),
@@ -417,12 +424,14 @@ test.describe("HTML artifact review, comments on selected words", () => {
       proseFixture,
     );
     await openArtifact(page, artifactPath);
-    await expect(artifactFrame(page).locator("#option-server")).toBeVisible();
+    await expect(
+      artifactFrame(page).getByTestId("option-server"),
+    ).toBeVisible();
     await page.getByTestId("html-artifact-width-mobile").click();
     await expect
       .poll(() =>
         artifactFrame(page)
-          .locator("body")
+          .getByTestId("plan")
           .evaluate(() => window.innerWidth),
       )
       .toBe(390);

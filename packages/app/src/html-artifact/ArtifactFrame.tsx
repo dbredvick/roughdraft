@@ -56,6 +56,31 @@ function composerPlacement(
   return { left, top, width };
 }
 
+/**
+ * For quoted words: just below their last line, so the words and the text
+ * before them stay readable while the comment is written. Above the first
+ * line instead when there is no room below.
+ */
+function quoteComposerPlacement(
+  lines: FrameRect[],
+  frame: { width: number; height: number },
+) {
+  const width = Math.min(COMPOSER_MAX_WIDTH, Math.max(0, frame.width - 16));
+  const first = lines[0] as FrameRect;
+  const last = lines[lines.length - 1] as FrameRect;
+  const end = last.x + last.width;
+  const left = Math.min(
+    Math.max(8, end - 24),
+    Math.max(8, frame.width - width - 8),
+  );
+  const below = last.y + last.height + 8;
+  const top =
+    below + COMPOSER_HEIGHT <= frame.height
+      ? below
+      : Math.max(8, first.y - 8 - COMPOSER_HEIGHT);
+  return { left, top, width };
+}
+
 /** Where the composer waits when its element isn't laid out at this width. */
 function topCenterPlacement(frame: { width: number }) {
   const width = Math.min(COMPOSER_MAX_WIDTH, Math.max(0, frame.width - 16));
@@ -212,34 +237,49 @@ export function ArtifactFrame({
       : [];
   // Once open, the composer stays where it opened. When a double-click
   // narrows the draft to a word, or the frame first reports where the words
-  // are, its pin moves (to the margin) but the composer does not; only
+  // are, the pin moves (to the margin) but the composer does not; only
   // scrolling moves it, with the page.
+  const draftLines =
+    draftPosition?.status === "anchored" && draftPosition.quoteRects
+      ? draftPosition.quoteRects.map(toScreen)
+      : null;
+  const basePlacement = !draftPoint
+    ? null
+    : draftLines
+      ? quoteComposerPlacement(draftLines, overlaySize)
+      : composerPlacement(draftPoint, overlaySize);
   const composerShift = useRef({ x: 0, y: 0 });
   const lastDraft = useRef<{
     anchor: ElementAnchor;
     quote: boolean;
-    point: { x: number; y: number };
+    left: number;
+    top: number;
   } | null>(null);
+  let composerAt = basePlacement;
   if (!draft) {
     composerShift.current = { x: 0, y: 0 };
     lastDraft.current = null;
-  } else if (draftPoint && draftPosition?.status === "anchored") {
-    const quote = !!draftPosition.quoteRects;
+  } else if (basePlacement) {
+    const quote = !!draftLines;
     const last = lastDraft.current;
     if (last && (last.anchor !== draft.anchor || last.quote !== quote)) {
       composerShift.current = {
-        x: composerShift.current.x + last.point.x - draftPoint.x,
-        y: composerShift.current.y + last.point.y - draftPoint.y,
+        x: last.left - basePlacement.left,
+        y: last.top - basePlacement.top,
       };
     }
-    lastDraft.current = { anchor: draft.anchor, quote, point: draftPoint };
+    composerAt = {
+      ...basePlacement,
+      left: basePlacement.left + composerShift.current.x,
+      top: basePlacement.top + composerShift.current.y,
+    };
+    lastDraft.current = {
+      anchor: draft.anchor,
+      quote,
+      left: composerAt.left,
+      top: composerAt.top,
+    };
   }
-  const composerPoint = draftPoint
-    ? {
-        x: draftPoint.x + composerShift.current.x,
-        y: draftPoint.y + composerShift.current.y,
-      }
-    : null;
   // While words are being quoted, they are the only thing marked.
   const showHoverBox = commenting && hoverBox && !draft?.anchor.quote;
 
@@ -408,11 +448,7 @@ export function ArtifactFrame({
             // The element can drop out of the layout (a width change hid it);
             // keep the composer up at the top so the comment can still be
             // finished or cancelled.
-            placement={
-              composerPoint
-                ? composerPlacement(composerPoint, overlaySize)
-                : topCenterPlacement(overlaySize)
-            }
+            placement={composerAt ?? topCenterPlacement(overlaySize)}
             elementShown={!!draftPoint}
             body={draftBody}
             onBodyChange={onDraftBodyChange}

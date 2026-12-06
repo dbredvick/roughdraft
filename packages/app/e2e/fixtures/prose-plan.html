@@ -11,16 +11,16 @@
 </style>
 </head>
 <body>
-<main>
-  <h1 id="title">Export plan</h1>
+<main data-testid="plan">
+  <h1 id="title" data-testid="title">Export plan</h1>
   <section id="options">
     <h2>Options</h2>
-    <p id="option-server">Build the file on the server and stream it as rows come back, so large reports never stall.</p>
-    <p id="option-client">Build the file in the browser from the rows already loaded, which is quick for small reports.</p>
+    <p id="option-server" data-testid="option-server">Build the file on the server and stream it as rows come back, so large reports never stall.</p>
+    <p id="option-client" data-testid="option-client">Build the file in the browser from the rows already loaded, which is quick for small reports.</p>
   </section>
   <section id="controls">
     <label>Format <select id="format"><option>CSV</option><option>XLSX</option></select></label>
-    <p class="counter">Clicks seen by the page: <span id="clicks">0</span></p>
+    <p class="counter">Clicks seen by the page: <span id="clicks" data-testid="clicks">0</span></p>
   </section>
 </main>
 <script>

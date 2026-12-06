@@ -1053,6 +1053,11 @@
       if (style.display.startsWith("inline") || style.display === "contents") {
         continue;
       }
+      // A list item's marker sits left of its text, inside the list's
+      // padding; measure from the list's outer edge so the pin clears it.
+      if (style.display === "list-item" && element.parentElement) {
+        return element.parentElement.getBoundingClientRect().left;
+      }
       return (
         element.getBoundingClientRect().left +
         (Number.parseFloat(style.borderLeftWidth) || 0) +
