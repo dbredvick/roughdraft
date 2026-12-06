@@ -311,6 +311,30 @@ test.describe("HTML artifact review, comments on selected words", () => {
     );
     await page.getByTestId("html-artifact-composer-cancel").click();
 
+    // Adjust a selection with the keyboard and press C at once, before the
+    // adjustment has settled: the quote and its highlight are both the
+    // words selected now.
+    const reports = await wordsOnScreen(page, "reports");
+    await page.mouse.dblclick(
+      reports.x + reports.width / 2,
+      reports.y + reports.height / 2,
+    );
+    for (let step = 0; step < " never".length; step += 1) {
+      await page.keyboard.press("Shift+ArrowRight");
+    }
+    await page.keyboard.press("c");
+    await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“reports never”",
+    );
+    const extended = await wordsOnScreen(page, "reports never");
+    await expect
+      .poll(async () => {
+        const mark = await screenBox(page, "html-artifact-quote-draft");
+        return Math.round(mark.width - extended.width);
+      })
+      .toBeLessThan(4);
+    await page.getByTestId("html-artifact-composer-cancel").click();
+
     // A copied selection gets no button.
     await page.mouse.dblclick(
       words.x + words.width / 2,
@@ -451,5 +475,96 @@ test.describe("HTML artifact review, comments on selected words", () => {
       .boundingBox();
     expect(pin.x).toBeGreaterThanOrEqual(frameBox?.x ?? 0);
     expect(pin.x).toBeLessThan(words.x);
+  });
+
+  test("two quotes on one line share one margin control that reaches both", async ({
+    page,
+  }) => {
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, proseFixture);
+    const paragraph =
+      "Build the file on the server and stream it as rows come back, so large reports never stall.";
+    const thread = (id: string, exact: string, body: string) => {
+      const start = paragraph.indexOf(exact);
+      return {
+        id,
+        body,
+        by: "user",
+        at: "2026-12-05T14:00:00Z",
+        status: "open",
+        replies: [],
+        anchor: {
+          id: "option-server",
+          selector: "#option-server",
+          tag: "p",
+          text: paragraph,
+          html: `<p id="option-server" data-testid="option-server">${paragraph}</p>`,
+          rect: { x: 300, y: 200, width: 600, height: 54 },
+          viewport: { width: 1280, height: 720 },
+          point: { x: 0.1, y: 0.2 },
+          quote: {
+            exact,
+            prefix: paragraph.slice(Math.max(0, start - 32), start),
+            suffix: paragraph.slice(
+              start + exact.length,
+              start + exact.length + 32,
+            ),
+            start,
+          },
+        },
+      };
+    };
+    writeProjectFile(
+      projectDir,
+      `${artifact}.roughdraft.json`,
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        artifact,
+        lastIds: { thread: 2, reply: 0 },
+        threads: [
+          thread("c1", "Build the file", "Which file?"),
+          thread("c2", "on the server", "Why not the client?"),
+        ],
+      }),
+    );
+    await openArtifact(page, artifactPath);
+    await expect(page.getByTestId("html-artifact-quote-c1")).toHaveCount(1);
+    await expect(page.getByTestId("html-artifact-quote-c2")).toHaveCount(1);
+
+    const group = page.getByTestId("html-artifact-pin-group");
+    await expect(group).toHaveCount(1);
+    await expect(group).toHaveText("12");
+    // The control stays in the margin, left of the words.
+    const words = await wordsOnScreen(page, "Build the file");
+    const groupBox = await screenBox(page, "html-artifact-pin-group");
+    expect(groupBox.x + groupBox.width).toBeLessThanOrEqual(words.x);
+
+    // Moving between the numbers lights up each comment's words in turn.
+    await page.getByTestId("html-artifact-pin-c1").hover();
+    await expect(page.getByTestId("html-artifact-quote-c1")).toHaveAttribute(
+      "data-strong",
+      "true",
+    );
+    await expect(
+      page.getByTestId("html-artifact-quote-c2"),
+    ).not.toHaveAttribute("data-strong", "true");
+    await page.getByTestId("html-artifact-pin-c2").hover();
+    await expect(page.getByTestId("html-artifact-quote-c2")).toHaveAttribute(
+      "data-strong",
+      "true",
+    );
+
+    // And each opens its own comment.
+    await page.getByTestId("html-artifact-pin-c1").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toHaveAttribute(
+      "data-selected",
+      "true",
+    );
+    await page.getByTestId("html-artifact-pin-c2").click();
+    await expect(page.getByTestId("html-artifact-thread-c2")).toHaveAttribute(
+      "data-selected",
+      "true",
+    );
   });
 });

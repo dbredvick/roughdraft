@@ -694,7 +694,19 @@
   // is "end of one. Start of next", not "end of one.Start of next". Each
   // character keeps the DOM position it came from, so a match turns back
   // into a Range.
-  function textOf(root) {
+  // Whether an element's own box is drawn. Text inside one that isn't
+  // (display: none, [hidden], a closed disclosure) is text the reviewer
+  // never saw, so a quote leaves it out.
+  function isRendered(element) {
+    if (element.hidden) return false;
+    if (typeof element.checkVisibility === "function") {
+      return element.checkVisibility({ visibilityProperty: true });
+    }
+    const style = getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden";
+  }
+
+  function textOf(root, visibleOnly = false) {
     let text = "";
     const nodes = [];
     const offsets = [];
@@ -721,6 +733,7 @@
         return;
       }
       if (node.nodeType !== 1 || SKIPPED_TEXT_TAGS.has(node.tagName)) return;
+      if (visibleOnly && node !== root && !isRendered(node)) return;
       const block = !INLINE_TAGS.has(node.tagName);
       if (block || node.tagName === "BR") pendingSpace = true;
       for (const child of node.childNodes) visit(child);
@@ -769,6 +782,24 @@
 
   function foldedText(text) {
     return fold(normalizeText(text)).folded;
+  }
+
+  // Context is compared as saved, edges included: a prefix that begins
+  // with a space still has to be preceded by one.
+  function foldedContext(text) {
+    return fold(String(text || "").replace(/\s+/g, " ")).folded;
+  }
+
+  function countOccurrences(haystack, needle) {
+    let count = 0;
+    for (
+      let index = haystack.indexOf(needle);
+      index >= 0;
+      index = haystack.indexOf(needle, index + 1)
+    ) {
+      count += 1;
+    }
+    return count;
   }
 
   function closestElement(node) {
@@ -830,21 +861,31 @@
     ) {
       return null;
     }
-    const content = textOf(container);
+    // Only the text the reviewer could see: a hidden span inside the
+    // selection is not part of what they quoted.
+    const content = textOf(container, true);
     const span = rangeSpan(content, range);
     if (!span) return null;
     const full = content.text.slice(span.start, span.end);
     const exact = full.slice(0, MAX_QUOTE_LENGTH).trimEnd();
     const truncated = exact.length < full.length;
     const end = span.start + exact.length;
+    // Context is kept exactly as it reads, so a shorter prefix or suffix
+    // than QUOTE_CONTEXT_LENGTH means the words began or ended the element.
     const quote = {
       exact,
-      prefix: content.text
-        .slice(Math.max(0, span.start - QUOTE_CONTEXT_LENGTH), span.start)
-        .trimStart(),
-      suffix: content.text.slice(end, end + QUOTE_CONTEXT_LENGTH).trimEnd(),
+      prefix: content.text.slice(
+        Math.max(0, span.start - QUOTE_CONTEXT_LENGTH),
+        span.start,
+      ),
+      suffix: content.text.slice(end, end + QUOTE_CONTEXT_LENGTH),
       start: span.start,
       ...(truncated ? { truncated: true } : {}),
+      // The same words appeared more than once here, so only the text on
+      // either side says which one the reviewer meant.
+      ...(countOccurrences(fold(content.text).folded, foldedText(exact)) > 1
+        ? { repeated: true }
+        : {}),
     };
     // The pin falls back to where the words began if they are rewritten.
     const firstBox = rangeFor(
@@ -860,79 +901,77 @@
     return { ...anchor, quote };
   }
 
-  function commonPrefixLength(left, right) {
-    let length = 0;
-    while (
-      length < left.length &&
-      length < right.length &&
-      left[length] === right[length]
-    ) {
-      length += 1;
-    }
-    return length;
-  }
-
-  function commonSuffixLength(left, right) {
-    let length = 0;
-    while (
-      length < left.length &&
-      length < right.length &&
-      left[left.length - 1 - length] === right[right.length - 1 - length]
-    ) {
-      length += 1;
-    }
-    return length;
-  }
+  const WORD_CHARACTER = /[\p{L}\p{N}_]/u;
+  const isWordCharacter = (character) =>
+    !!character && WORD_CHARACTER.test(character);
 
   // The quoted words inside one element, as a Range, or null when they are
-  // not there or could be either of two places.
+  // not there or it can't be told which occurrence the reviewer meant.
+  // Visible text is searched first, as it was captured; then all of it, so
+  // words inside a closed disclosure are still found (and reported hidden).
   function locateQuote(element, quote) {
     if (!element || !quote || typeof quote.exact !== "string") return null;
+    return (
+      locateQuoteIn(textOf(element, true), quote) ??
+      locateQuoteIn(textOf(element), quote)
+    );
+  }
+
+  function locateQuoteIn(content, quote) {
     const needle = foldedText(quote.exact);
     if (!needle) return null;
-    const content = textOf(element);
     const { folded, origins } = fold(content.text);
+    const prefix = foldedContext(quote.prefix);
+    const suffix = foldedContext(quote.suffix);
+    // A selection of whole words stays whole words: "Pro" is not the start
+    // of "Proxy".
+    const wholeLeft =
+      isWordCharacter(needle[0]) && !isWordCharacter(prefix[prefix.length - 1]);
+    const wholeRight =
+      isWordCharacter(needle[needle.length - 1]) && !isWordCharacter(suffix[0]);
     const matches = [];
     for (
       let index = folded.indexOf(needle);
       index >= 0;
       index = folded.indexOf(needle, index + 1)
     ) {
+      const end = index + needle.length;
+      if (wholeLeft && isWordCharacter(folded[index - 1])) continue;
+      if (wholeRight && isWordCharacter(folded[end])) continue;
       matches.push(index);
     }
     if (matches.length === 0) return null;
     let chosen = matches[0];
-    if (matches.length > 1) {
-      // Several occurrences: the one whose surroundings still read like the
-      // text saved on either side. When none does, don't guess.
-      const prefix = foldedText(quote.prefix);
-      const suffix = foldedText(quote.suffix);
-      const scored = matches.map((index) => ({
-        index,
-        score:
-          commonSuffixLength(folded.slice(0, index).trimEnd(), prefix) +
-          commonPrefixLength(
-            folded.slice(index + needle.length).trimStart(),
-            suffix,
-          ),
-      }));
-      const best = Math.max(...scored.map((item) => item.score));
-      if (best === 0) return null;
-      const top = scored.filter((item) => item.score === best);
-      const start = typeof quote.start === "number" ? quote.start : 0;
-      top.sort(
-        (left, right) =>
-          Math.abs(origins[left.index] - start) -
-          Math.abs(origins[right.index] - start),
-      );
-      if (
-        top.length > 1 &&
-        Math.abs(origins[top[0].index] - start) ===
-          Math.abs(origins[top[1].index] - start)
-      ) {
-        return null;
+    // Words that were unique when quoted and still are need no more proof;
+    // they may have moved, with new text around them. Otherwise the text
+    // saved on one side has to still border them, in full (to the edge of
+    // the element when the saved text reached it). One look-alike surviving
+    // a rewrite is not the reviewer's words.
+    if (quote.repeated === true || matches.length > 1) {
+      const prefixReachesStart =
+        String(quote.prefix || "").length < QUOTE_CONTEXT_LENGTH;
+      const suffixReachesEnd =
+        String(quote.suffix || "").length < QUOTE_CONTEXT_LENGTH;
+      const fits = (index) => {
+        const before = folded.slice(0, index);
+        const after = folded.slice(index + needle.length);
+        const prefixFits = prefixReachesStart
+          ? before === prefix
+          : before.endsWith(prefix);
+        const suffixFits = suffixReachesEnd
+          ? after === suffix
+          : after.startsWith(suffix);
+        return prefixFits || suffixFits;
+      };
+      const candidates = matches.filter(fits);
+      if (candidates.length === 0) return null;
+      if (candidates.length > 1) {
+        const start = typeof quote.start === "number" ? quote.start : 0;
+        const distance = (index) => Math.abs(origins[index] - start);
+        candidates.sort((left, right) => distance(left) - distance(right));
+        if (distance(candidates[0]) === distance(candidates[1])) return null;
       }
-      chosen = top[0].index;
+      chosen = candidates[0];
     }
     const start = origins[chosen];
     const end = origins[chosen + needle.length - 1] + 1;
@@ -1515,31 +1554,36 @@
         return;
       }
       // Selecting words moves keyboard focus into this frame, where
-      // Roughdraft's own C shortcut can't hear it. Forward a plain C, and
-      // only while there is a selection to comment on, so copy still works.
+      // Roughdraft's own C shortcut can't hear it. With words selected, a
+      // plain C comments on them; this comes before any other use of C
+      // (such as toggling comment mode). The quote and its highlight are
+      // both read from the live selection at this moment, never from a
+      // report that may predate the last adjustment. Copy (Cmd/Ctrl+C)
+      // is left alone.
       if (
-        !commenting &&
-        reportedSelection &&
-        (event.key === "c" || event.key === "C") &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !isEditableNode(event.target)
+        commenting ||
+        (event.key !== "c" && event.key !== "C") ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        isEditableNode(event.target) ||
+        lastPointerType === "touch"
       ) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        // Carry the selection along, so the app needn't have caught up
-        // with the last selection message to act on this one.
-        const range = currentRange();
-        const position = range && quotePosition(range);
-        if (position) {
-          post({
-            type: "comment-selection",
-            selection: { anchor: reportedSelection, ...position },
-          });
-        }
+        return;
       }
+      const range = currentRange();
+      const anchor = range && describeSelection(range);
+      const position = anchor && quotePosition(range);
+      if (!position) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      window.clearTimeout(settleTimer);
+      reportedSelection = anchor;
+      post({
+        type: "comment-selection",
+        selection: { anchor, ...position },
+      });
     },
     true,
   );

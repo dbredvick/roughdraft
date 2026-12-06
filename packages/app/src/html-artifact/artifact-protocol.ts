@@ -53,6 +53,8 @@ export interface TextQuote {
   suffix: string;
   start: number;
   truncated?: boolean;
+  /** The words occurred more than once in the element when quoted. */
+  repeated?: boolean;
 }
 
 /** Where a quote sits now: its line boxes and its text block's left edge. */
@@ -199,6 +201,7 @@ function parseQuote(value: unknown): TextQuote | null {
     ...(value.truncated === true || exact.length < collapsed.length
       ? { truncated: true }
       : {}),
+    ...(value.repeated === true ? { repeated: true } : {}),
   };
 }
 

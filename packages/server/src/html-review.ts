@@ -78,6 +78,11 @@ export interface HtmlTextQuote {
   start: number;
   /** The selection was longer than Roughdraft keeps; `exact` is its opening. */
   truncated?: boolean;
+  /**
+   * The words appeared more than once in the element when quoted, so the
+   * text on either side is what tells which occurrence was meant.
+   */
+  repeated?: boolean;
 }
 
 export interface HtmlReviewReply {
@@ -536,6 +541,7 @@ function normalizeQuote(value: unknown): HtmlTextQuote | null {
     ...(value.truncated === true || exact.length < collapsed.length
       ? { truncated: true }
       : {}),
+    ...(value.repeated === true ? { repeated: true } : {}),
   };
 }
 

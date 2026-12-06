@@ -953,6 +953,64 @@ describe("artifact bridge, quotes", () => {
     expect(quoted(anchor)).toEqual({ lost: "p" });
   });
 
+  it("doesn't move a repeated word to the occurrence that survived a rewrite", () => {
+    bridge = loadPage(
+      '<h1>Plan</h1><p id="p">Use Pro for exports. Use Pro for imports.</p>',
+    );
+    const first = select("Pro");
+    const anchor = bridge.describeSelection(first) as QuoteAnchor;
+    expect(anchor.quote?.repeated).toBe(true);
+    expect(bridge.locateQuoteAnchor(anchor)?.range?.toString()).toBe("Pro");
+    expect(bridge.locateQuoteAnchor(anchor)?.range?.startOffset).toBe(
+      "Use ".length,
+    );
+
+    // The quoted "Pro" became "Basic"; the other "Pro" is not the one meant.
+    loadPage(
+      '<h1>Plan</h1><p id="p">Use Basic for exports. Use Pro for imports.</p>',
+    );
+    expect(quoted(anchor)).toEqual({ lost: "p" });
+  });
+
+  it("keeps a whole-word quote whole: Pro is not the start of Proxy", () => {
+    bridge = loadPage('<h1>Plan</h1><p id="p">Use Pro for exports.</p>');
+    const anchor = bridge.describeSelection(select("Pro")) as QuoteAnchor;
+    loadPage('<h1>Plan</h1><p id="p">Use Proxy for exports.</p>');
+    expect(quoted(anchor)).toEqual({ lost: "p" });
+
+    // Part of a word stays part of a word.
+    bridge = loadPage('<h1>Plan</h1><p id="p">Use Proxy for exports.</p>');
+    const partial = bridge.describeSelection(select("Prox")) as QuoteAnchor;
+    loadPage('<h1>Plan</h1><p id="p">Then use Proxy.</p>');
+    expect(quoted(partial)).toBe("Prox");
+  });
+
+  it("quotes only the words the reviewer could see", () => {
+    bridge = loadPage(
+      '<h1>Plan</h1><p id="p">Stream <span hidden>obsolete </span>the rows. <span style="display:none">gone</span>Then stop.</p>',
+    );
+    const anchor = bridge.describeSelection(
+      select("Stream obsolete the rows. goneThen"),
+    ) as QuoteAnchor;
+    expect(anchor.quote?.exact).toBe("Stream the rows. Then");
+    expect(quoted(anchor)).toBe("Stream obsolete the rows. goneThen");
+  });
+
+  it("still finds words inside a closed disclosure, so they can read as hidden", () => {
+    bridge = loadPage(
+      '<h1>Plan</h1><details id="d" open><summary>More</summary><p>Retry on a cut stream.</p></details>',
+    );
+    const anchor = bridge.describeSelection(
+      select("Retry on a cut stream"),
+    ) as QuoteAnchor;
+    // jsdom has no layout; hide the paragraph the way a closed disclosure
+    // does in a browser.
+    loadPage(
+      '<h1>Plan</h1><details id="d"><summary>More</summary><p hidden>Retry on a cut stream.</p></details>',
+    );
+    expect(quoted(anchor)).toBe("Retry on a cut stream");
+  });
+
   it("keeps the opening of a very long selection, unchanged", () => {
     const long = Array.from({ length: 200 }, (_, index) => `word${index}`).join(
       " ",

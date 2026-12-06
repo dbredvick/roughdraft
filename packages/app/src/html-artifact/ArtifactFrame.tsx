@@ -153,6 +153,36 @@ interface ArtifactFrameProps {
 const highlightStyle =
   "pointer-events-none absolute rounded-[3px] border-2 border-[#ffd000] bg-[#ffd000]/10 shadow-[0_0_0_1px_rgba(43,36,32,0.85),inset_0_0_0_1px_rgba(43,36,32,0.85)]";
 
+const PIN_SIZE = 24;
+
+/**
+ * Pins whose boxes would mostly overlap, in reading order. Margin pins for
+ * two quotes on one line land on the same spot; without grouping, the later
+ * one hides the earlier.
+ */
+function groupPins<T extends { point: { x: number; y: number } }>(
+  pins: T[],
+): T[][] {
+  const sorted = [...pins].sort(
+    (left, right) =>
+      left.point.y - right.point.y || left.point.x - right.point.x,
+  );
+  const groups: T[][] = [];
+  for (const pin of sorted) {
+    const group = groups.find((candidate) => {
+      const anchor = candidate[0];
+      return (
+        !!anchor &&
+        Math.abs(anchor.point.x - pin.point.x) < PIN_SIZE * 0.8 &&
+        Math.abs(anchor.point.y - pin.point.y) < PIN_SIZE * 0.8
+      );
+    });
+    if (group) group.push(pin);
+    else groups.push([pin]);
+  }
+  return groups;
+}
+
 /** Where a comment's pin sits: in the margin for a quote, else where clicked. */
 function threadPinPoint(
   position: Extract<AnchorPosition, { status: "anchored" }>,
@@ -280,6 +310,12 @@ export function ArtifactFrame({
       top: composerAt.top,
     };
   }
+  const pins = openThreads.flatMap((thread) => {
+    const position = positions.get(thread.id);
+    if (!thread.anchor || position?.status !== "anchored") return [];
+    const point = threadPinPoint(position, thread.anchor, toScreen, scale);
+    return insideFrame(point.x, point.y) ? [{ thread, point }] : [];
+  });
   // While words are being quoted, they are the only thing marked.
   const showHoverBox = commenting && hoverBox && !draft?.anchor.quote;
 
@@ -396,35 +432,70 @@ export function ArtifactFrame({
             }}
           />
         ) : null}
-        {openThreads.map((thread) => {
-          const position = positions.get(thread.id);
-          if (!thread.anchor || position?.status !== "anchored") return null;
-          const point = threadPinPoint(
-            position,
-            thread.anchor,
-            toScreen,
-            scale,
-          );
-          if (!insideFrame(point.x, point.y)) return null;
-          const isSelected = thread.id === selectedThreadId;
+        {groupPins(pins).map((group) => {
+          const [first] = group;
+          if (!first) return null;
+          if (group.length === 1) {
+            const { thread, point } = first;
+            const isSelected = thread.id === selectedThreadId;
+            return (
+              <button
+                key={thread.id}
+                type="button"
+                data-testid={`html-artifact-pin-${thread.id}`}
+                aria-label={`Comment ${threadNumber(thread)}`}
+                className={cn(
+                  "pointer-events-auto absolute flex size-6 -translate-y-full items-center justify-center rounded-full rounded-bl-[3px] border-2 border-white bg-[#ffd000] text-[11px] font-bold text-[#2B2420] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)] transition-transform duration-150 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
+                  isSelected &&
+                    "scale-110 shadow-[0_0_0_2px_#2B2420,0_6px_16px_rgba(0,0,0,0.3)]",
+                )}
+                style={{ left: point.x, top: point.y }}
+                onClick={() => onSelectThread(thread.id)}
+                onMouseEnter={() => onHoverThread(thread.id)}
+                onMouseLeave={() => onHoverThread(null)}
+              >
+                {threadNumber(thread)}
+              </button>
+            );
+          }
+          // Pins that would sit on top of each other (two quotes on one
+          // line) share one control: a pill with a number per comment,
+          // growing left into the margin so it never covers the words.
+          // Each number opens its comment and lights up its words.
+          const numbers = group.map(({ thread }) => threadNumber(thread));
           return (
-            <button
-              key={thread.id}
-              type="button"
-              data-testid={`html-artifact-pin-${thread.id}`}
-              aria-label={`Comment ${threadNumber(thread)}`}
-              className={cn(
-                "pointer-events-auto absolute flex size-6 -translate-y-full items-center justify-center rounded-full rounded-bl-[3px] border-2 border-white bg-[#ffd000] text-[11px] font-bold text-[#2B2420] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)] transition-transform duration-150 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
-                isSelected &&
-                  "scale-110 shadow-[0_0_0_2px_#2B2420,0_6px_16px_rgba(0,0,0,0.3)]",
-              )}
-              style={{ left: point.x, top: point.y }}
-              onClick={() => onSelectThread(thread.id)}
-              onMouseEnter={() => onHoverThread(thread.id)}
+            <div
+              key={group.map(({ thread }) => thread.id).join(" ")}
+              role="group"
+              data-testid="html-artifact-pin-group"
+              aria-label={`Comments ${numbers.join(", ")}`}
+              className="pointer-events-auto absolute flex h-6 -translate-x-full -translate-y-full items-center gap-px rounded-full border-2 border-white bg-[#ffd000] px-0.5 shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)]"
+              style={{ left: first.point.x + PIN_SIZE, top: first.point.y }}
               onMouseLeave={() => onHoverThread(null)}
             >
-              {threadNumber(thread)}
-            </button>
+              {group.map(({ thread }) => {
+                const isSelected = thread.id === selectedThreadId;
+                return (
+                  <button
+                    key={thread.id}
+                    type="button"
+                    data-testid={`html-artifact-pin-${thread.id}`}
+                    aria-label={`Comment ${threadNumber(thread)}`}
+                    className={cn(
+                      "flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-bold text-[#2B2420] transition-colors duration-150 hover:bg-[#2B2420]/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
+                      isSelected &&
+                        "bg-[#2B2420] text-[#ffd000] hover:bg-[#2B2420]",
+                    )}
+                    onClick={() => onSelectThread(thread.id)}
+                    onMouseEnter={() => onHoverThread(thread.id)}
+                    onFocus={() => onHoverThread(thread.id)}
+                    onBlur={() => onHoverThread(null)}
+                  >
+                    {threadNumber(thread)}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
         {draft && draftPoint ? (
