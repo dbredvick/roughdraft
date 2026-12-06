@@ -922,6 +922,71 @@ test.describe("HTML artifact review", () => {
     expect(readReview(projectDir, "appendix.html")).toBeNull();
   });
 
+  // Exercise the handoff that writes the baseline, including the browser's
+  // real whitespace and media-query behavior.
+  async function finishRound(page: Page, artifact: string, round: number) {
+    const handoff = page.request.post("/api/review-events/watch", {
+      data: {
+        projectPath: projectDir,
+        path: artifact,
+        timeoutSeconds: 20,
+        batchWindowSeconds: 0,
+      },
+    });
+    await page.getByTestId("review-handoff-button").click();
+    expect((await (await handoff).json()).events).toHaveLength(1);
+    const saved = readReview(projectDir, artifact).lastReview;
+    expect(saved.round).toBe(round);
+    return saved.parts as {
+      id: string;
+      hash: string;
+    }[];
+  }
+
+  test("the same plan keeps its snapshot across frame widths and interactions @smoke", async ({
+    page,
+  }) => {
+    const artifact = "responsive.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      `<!doctype html><style>
+        p { white-space: pre-wrap }
+        @media (max-width: 600px) { p { white-space: normal } }
+      </style>
+      <section id="summary"><h1>Fallback command</h1><p>Run the following command:
+    npm test</p></section>
+      <section id="demo"><button onclick="this.textContent='Running'">Run</button></section>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const command = frame.getByText("Run the following command:");
+    await expect(command).toHaveCSS("white-space", "pre-wrap");
+    await frame.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(frame.getByRole("button", { name: "Running" })).toBeVisible();
+    const desktop = await finishRound(page, artifact, 1);
+    expect(desktop.map(({ id }) => id)).toEqual(["summary", "demo"]);
+
+    for (const [index, width] of ["tablet", "mobile"].entries()) {
+      await page.reload();
+      await page.getByTestId(`html-artifact-width-${width}`).click();
+      await expect(
+        frame.getByRole("button", { name: "Run", exact: true }),
+      ).toBeVisible();
+      await expect(command).toHaveCSS(
+        "white-space",
+        width === "mobile" ? "normal" : "pre-wrap",
+      );
+      const parts = await finishRound(page, artifact, index + 2);
+      expect
+        .soft(
+          parts.map(({ hash }) => hash),
+          width,
+        )
+        .toEqual(desktop.map(({ hash }) => hash));
+    }
+  });
+
   test("follows the agent's ids through a rewrite and shows what changed since the last round @smoke", async ({
     page,
     request,
@@ -982,6 +1047,13 @@ test.describe("HTML artifact review", () => {
       "opt-a",
       "opt-b",
     ]);
+
+    expect(ended.parts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "risks", label: "Risks" }),
+        expect.objectContaining({ id: "opt-a", label: "Polling" }),
+      ]),
+    );
 
     // The agent rewrites every word it was asked about, keeps the ids it
     // still means, drops one option and adds another, then answers.

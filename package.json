@@ -42,7 +42,8 @@
   ],
   "dependencies": {
     "@roughdraft/rfm": "file:packages/rfm",
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "parse5": "^8.0.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.12",

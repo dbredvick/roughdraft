@@ -34,6 +34,12 @@ describe("injectBridge", () => {
     );
   });
 
+  it("keeps markup-like characters in source ids inside the bridge script", () => {
+    const frame = injectBridge('<p id="&lt;/script&gt;">Approval</p>');
+    expect(frame.match(/<\/script>/gi)).toHaveLength(1);
+    expect(frame).toContain('<p id="&lt;/script&gt;">Approval</p>');
+  });
+
   it("handles fragments with no head or html element", () => {
     expect(injectBridge("<!DOCTYPE html><p>hi</p>", "B")).toBe(
       "<!DOCTYPE html><script data-roughdraft-bridge>B</script><p>hi</p>",

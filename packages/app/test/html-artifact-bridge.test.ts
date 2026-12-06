@@ -23,18 +23,9 @@ interface Anchor {
   ancestorContext?: { depth: number; tag: string; text: string } | null;
 }
 
-interface Part {
-  id: string;
-  tag: string;
-  label: string;
-  hash: string;
-  parent: string;
-}
-
 interface Bridge {
   buildSelector(element: Element): string;
   describeElement(element: Element): Anchor;
-  describeParts(): Part[];
   locateAnchor(anchor: Anchor): { element: Element; widened: boolean } | null;
   resolveAnchor(anchor: Anchor): Element | null;
 }
@@ -45,7 +36,7 @@ function loadPage(html: string): Bridge {
     window as unknown as { __roughdraftArtifactBridge?: Bridge }
   ).__roughdraftArtifactBridge;
   if (existing) return existing;
-  new Function(bridgeSource)();
+  new Function(`${bridgeSource}; installArtifactBridge([]);`)();
   return (window as unknown as { __roughdraftArtifactBridge: Bridge })
     .__roughdraftArtifactBridge;
 }
@@ -647,88 +638,5 @@ describe("artifact bridge, agent-written ids", () => {
 
     loadPage(card(southId, "South", false));
     expect(bridge.locateAnchor(anchor)).toBeNull();
-  });
-});
-
-describe("artifact bridge, parts between review rounds", () => {
-  let bridge: Bridge;
-
-  beforeEach(() => {
-    bridge = loadPage("");
-  });
-
-  const byId = (parts: Part[]) =>
-    Object.fromEntries(parts.map((part) => [part.id, part]));
-
-  const page = (item: string, extra = "") => `
-    <section id="rollout">
-      <h2>Rollout</h2>
-      <p>Three steps.</p>
-      <ol><li id="step-1">Ship behind a flag</li><li id="step-2">${item}</li>${extra}</ol>
-    </section>
-    <svg><defs><marker id="arrow"></marker></defs></svg>`;
-
-  it("names each part by its heading or text, and its enclosing part", () => {
-    bridge = loadPage(page("Turn it on"));
-    const parts = byId(bridge.describeParts());
-    expect(parts.rollout?.parent).toBe("");
-    expect(parts["step-2"]?.parent).toBe("rollout");
-    expect(Object.keys(parts)).toEqual(["rollout", "step-1", "step-2"]);
-    expect(parts.rollout).toMatchObject({ tag: "section", label: "Rollout" });
-    expect(parts["step-2"]?.label).toBe("Turn it on");
-  });
-
-  it("attributes a change to the innermost part that changed", () => {
-    bridge = loadPage(page("Turn it on"));
-    const before = byId(bridge.describeParts());
-    loadPage(page("Turn it on for 10% first"));
-    const after = byId(bridge.describeParts());
-
-    expect(after["step-2"]?.hash).not.toBe(before["step-2"]?.hash);
-    expect(after["step-1"]?.hash).toBe(before["step-1"]?.hash);
-    expect(after.rollout?.hash).toBe(before.rollout?.hash);
-  });
-
-  it("counts an added or removed child as the child's change, not the section's", () => {
-    bridge = loadPage(page("Turn it on"));
-    const before = byId(bridge.describeParts());
-    loadPage(page("Turn it on", '<li id="step-3">Remove the flag</li>'));
-    const after = byId(bridge.describeParts());
-    expect(after["step-3"]).toBeDefined();
-    expect(after.rollout?.hash).toBe(before.rollout?.hash);
-  });
-
-  it("ignores whitespace and attribute order from a regenerated file", () => {
-    bridge = loadPage(
-      '<p id="note" class="lede" data-kind="x">Keep   it\n short.</p>',
-    );
-    const before = byId(bridge.describeParts());
-    loadPage('<p data-kind="x" class="lede" id="note">Keep it short.</p>');
-    expect(byId(bridge.describeParts()).note?.hash).toBe(before.note?.hash);
-  });
-
-  // QA on PR #9: un-indenting one line of code changes what it means, so it
-  // must read as a change even though the words are the same.
-  it.each([
-    ["a <pre> block", "<pre><code>", "</code></pre>"],
-    [
-      "an element styled white-space: pre",
-      '<div style="white-space: pre">',
-      "</div>",
-    ],
-  ])("counts whitespace inside %s as content", (_name, open, close) => {
-    const code = (body: string) =>
-      `<section id="snapshot"><h2>Snapshot</h2>${open}${body}${close}</section>`;
-    bridge = loadPage(code("if retry:\n    reload()\n    save_snapshot()"));
-    const before = byId(bridge.describeParts());
-    loadPage(code("if retry:\n    reload()\nsave_snapshot()"));
-    expect(byId(bridge.describeParts()).snapshot?.hash).not.toBe(
-      before.snapshot?.hash,
-    );
-  });
-
-  it("leaves out ids that are duplicated", () => {
-    bridge = loadPage('<p id="a">One</p><p id="a">Two</p><p id="b">Three</p>');
-    expect(bridge.describeParts().map((part) => part.id)).toEqual(["b"]);
   });
 });
