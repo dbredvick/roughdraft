@@ -502,12 +502,15 @@ test.describe("HTML artifact review", () => {
     await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
       "Or keep Pro and rename Team.",
     );
-    expect(readReview(projectDir, "pricing.html").threads[0].replies).toEqual([
-      expect.objectContaining({
-        id: "r1",
-        body: "Or keep Pro and rename Team.",
-      }),
-    ]);
+    // The thread shows the reply before the sidecar write lands.
+    await expect
+      .poll(() => readReview(projectDir, "pricing.html").threads[0].replies)
+      .toEqual([
+        expect.objectContaining({
+          id: "r1",
+          body: "Or keep Pro and rename Team.",
+        }),
+      ]);
 
     await page.getByTestId("review-handoff-button").click();
     await expect(page.getByTestId("review-handoff-status")).toContainText(
@@ -585,6 +588,87 @@ test.describe("HTML artifact review", () => {
     );
     await expect(page.getByTestId("html-artifact-pin-c1")).toBeHidden();
     expect(readReview(projectDir, "pricing.html").threads).toHaveLength(1);
+  });
+
+  test("toggles comment mode with C while focus is inside the artifact, but not while typing there", async ({
+    page,
+  }) => {
+    // Wide enough that Desktop is shown unscaled, so clicks land on target.
+    await page.setViewportSize({ width: 1720, height: 900 });
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "shortcuts.html",
+      `<!doctype html><main>
+        <p><button type="button">Plain button</button></p>
+        <p><label>Search <input aria-label="Search"></label></p>
+        <p><button type="button" data-testid="own-c">Owns C</button></p>
+        <p><search-box></search-box></p>
+        <script>
+          document.querySelector("[data-testid=own-c]").addEventListener("keydown", (event) => {
+            if (event.key === "c") event.preventDefault();
+          });
+          customElements.define("search-box", class extends HTMLElement {
+            connectedCallback() {
+              this.attachShadow({ mode: "open" }).innerHTML =
+                '<input aria-label="Component filter">';
+            }
+          });
+        </script>
+      </main>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const toggle = page.getByTestId("html-artifact-comment-toggle");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+    // Clicking into the artifact moves keyboard focus into its frame.
+    const plainButton = frame.getByRole("button", { name: "Plain button" });
+    await plainButton.click();
+    await page.keyboard.press("c");
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("c");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    // Caps Lock: an uppercase C without Shift is still a bare C.
+    await page.keyboard.press("C");
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("c");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+    // Frame messages arrive in order, so if an earlier key had leaked through
+    // as a toggle, this probe would land on the opposite state.
+    const expectModeUntouched = async () => {
+      await plainButton.focus();
+      await page.keyboard.press("c");
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      await page.keyboard.press("c");
+      await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    };
+
+    // Typing in the artifact's own fields stays with the artifact.
+    const search = frame.getByRole("textbox", { name: "Search" });
+    await search.click();
+    await page.keyboard.type("cat");
+    await expect(search).toHaveValue("cat");
+    await expectModeUntouched();
+    // Including fields inside a component's shadow root.
+    const componentSearch = frame.getByRole("textbox", {
+      name: "Component filter",
+    });
+    await componentSearch.click();
+    await page.keyboard.type("cat");
+    await expect(componentSearch).toHaveValue("cat");
+    await expectModeUntouched();
+
+    // So does a C the artifact handles itself, and a C with a modifier.
+    await frame.getByTestId("own-c").focus();
+    await page.keyboard.press("c");
+    await expectModeUntouched();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expectModeUntouched();
+    await page.keyboard.press("Alt+c");
+    await expectModeUntouched();
+    await page.keyboard.press("Shift+c");
+    await expectModeUntouched();
   });
 
   test("works in a phone-width window: full-width artifact, comments in a sheet", async ({

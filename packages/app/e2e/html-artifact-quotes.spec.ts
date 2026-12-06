@@ -309,6 +309,12 @@ test.describe("HTML artifact review, comments on selected words", () => {
     await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
       "“large reports”",
     );
+    // Commenting on the words takes precedence over C's other job: comment
+    // mode was not toggled on as well.
+    await page.waitForTimeout(100);
+    await expect(
+      page.getByTestId("html-artifact-comment-toggle"),
+    ).toHaveAttribute("aria-pressed", "false");
     await page.getByTestId("html-artifact-composer-cancel").click();
 
     // Adjust a selection with the keyboard and press C at once, before the

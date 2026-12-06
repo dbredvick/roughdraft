@@ -113,7 +113,8 @@ export type FrameMessage =
   | { type: "anchors"; positions: AnchorPosition[] }
   | { type: "parts"; request: string | null; parts: ArtifactPart[] }
   | { type: "resource-failed"; url: string }
-  | { type: "escape" };
+  | { type: "escape" }
+  | { type: "toggle-comment-mode" };
 
 export type AppMessage =
   | { type: "set-mode"; commenting: boolean }
@@ -415,6 +416,8 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
         : null;
     case "escape":
       return { type: "escape" };
+    case "toggle-comment-mode":
+      return { type: "toggle-comment-mode" };
     default:
       return null;
   }
