@@ -181,20 +181,23 @@
   }
 
   // An id on the page's own frame names the whole page, not a part of it:
-  // any <main>, and each element that is the only content child of <body>
-  // (and of that element, and so on down), like <div id="root"> or
-  // <article id="plan"> around everything. Holding a comment on such an id
-  // would let a deleted paragraph fall back onto the whole page. The rule is
-  // structural on purpose: adding an unrelated id elsewhere, or changing how
-  // much prose a section holds, never changes where a comment belongs.
+  // any <main>, and a generic <div> that is the only content child of <body>
+  // (or of such a <div> or <main>, and so on down), like <div id="root">.
+  // Holding a comment on the frame would let a deleted paragraph fall back
+  // onto the whole page. Only those two tags qualify: a <section>, <article>,
+  // list item or figure is a part the agent named, even when it is the only
+  // one on the page. The rule depends on nothing else, so adding an unrelated
+  // id or changing how much prose a section holds never moves a comment.
   function isPageWrapper(element) {
     if (element.tagName === "MAIN") return true;
+    if (element.tagName !== "DIV") return false;
     let current = document.body;
     while (current) {
       const children = contentChildren(current);
       if (children.length !== 1) return false;
       current = children[0];
       if (current === element) return true;
+      if (current.tagName !== "DIV" && current.tagName !== "MAIN") return false;
     }
     return false;
   }
@@ -233,8 +236,27 @@
   // not itself changed; the list item has, or is new. Attributes are sorted
   // and whitespace collapsed so that a rewrite that only reformats the file
   // does not read as a change.
-  function ownMarkup(node, root) {
-    if (node.nodeType === 3) return normalizeText(node.data);
+  // Where the page itself keeps whitespace (code in <pre>, anything styled
+  // white-space: pre…), spaces and line breaks are content: un-indenting a
+  // line of code changes what it means. Elsewhere they are formatting.
+  function keepsWhitespace(element, cache) {
+    if (!element) return false;
+    if (cache.has(element)) return cache.get(element);
+    let keeps = !!element.closest("pre, textarea, listing, xmp, plaintext");
+    if (!keeps) {
+      const whiteSpace = window.getComputedStyle?.(element)?.whiteSpace ?? "";
+      keeps = /^(pre|break-spaces)/.test(whiteSpace);
+    }
+    cache.set(element, keeps);
+    return keeps;
+  }
+
+  function ownMarkup(node, root, cache = new Map()) {
+    if (node.nodeType === 3) {
+      return keepsWhitespace(node.parentElement, cache)
+        ? node.data.replace(/\r\n?/g, "\n")
+        : normalizeText(node.data);
+    }
     if (node.nodeType !== 1) return "";
     if (node !== root && isPartElement(node)) return "";
     const tag = node.tagName.toLowerCase();
@@ -244,7 +266,7 @@
       .join(" ");
     let inner = "";
     for (const child of node.childNodes) {
-      const markup = ownMarkup(child, root);
+      const markup = ownMarkup(child, root, cache);
       if (markup)
         inner += `${inner && child.nodeType === 3 ? " " : ""}${markup}`;
     }

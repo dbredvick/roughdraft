@@ -476,11 +476,11 @@ describe("artifact bridge", () => {
   it("still requires distinguishing button markup after only one label remains", () => {
     const north = '<footer><button class="north">Details</button></footer>';
     const south = '<footer><button class="south">Details</button></footer>';
-    bridge = loadPage(`<article id="plans">${north}${south}</article>`);
+    bridge = loadPage(`<div id="plans">${north}${south}</div>`);
     const anchor = bridge.describeElement(query(".north"));
     expect(bridge.resolveAnchor(anchor)).toBe(query(".north"));
 
-    loadPage(`<article id="plans">${south}</article>`);
+    loadPage(`<div id="plans">${south}</div>`);
     expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
@@ -616,13 +616,36 @@ describe("artifact bridge, agent-written ids", () => {
     });
   });
 
-  it("does not hold an intro paragraph on a wrapper around every section", () => {
+  it("does not hold an intro paragraph on a wrapper div around every section", () => {
     bridge = loadPage(
-      `<article id="plan"><p>Intro.</p><section id="a"><p>A</p></section><section id="b"><p>B</p></section></article>`,
+      `<div id="plan"><p>Intro.</p><section id="a"><p>A</p></section><section id="b"><p>B</p></section></div>`,
     );
-    expect(saved(query("article > p")).id).toBeUndefined();
+    expect(saved(query("#plan > p")).id).toBeUndefined();
     expect(saved(query("#a p")).id).toBe("a");
     expect(saved(query("#plan")).id).toBe("plan");
+  });
+
+  // QA on PR #9: a one-section plan inside <main>. The section is the only
+  // child of <main>, but it is a part the agent named, not the page's frame.
+  it("holds a paragraph on the only section of a short plan", () => {
+    const plan = (text: string) =>
+      `<main><section id="summary"><h1>Quick plan</h1><p>${text}</p></section></main>`;
+    bridge = loadPage(plan("Start with scheduled polling."));
+    const anchor = saved(query("#summary p"));
+    expect(anchor.id).toBe("summary");
+
+    loadPage(plan("On reconnect, use the cursor to replay missed events."));
+    expect(bridge.locateAnchor(anchor)).toEqual({
+      element: query("#summary"),
+      widened: true,
+    });
+  });
+
+  it("treats an article the agent wrapped around everything as a part it named", () => {
+    bridge = loadPage(
+      `<article id="plan"><p>Intro.</p><section id="a"><p>A</p></section></article>`,
+    );
+    expect(saved(query("article > p")).id).toBe("plan");
   });
 
   // QA fixture e34920e-qa-cards: the rewrite removed North and enabled
@@ -701,6 +724,26 @@ describe("artifact bridge, parts between review rounds", () => {
     const before = byId(bridge.describeParts());
     loadPage('<p data-kind="x" class="lede" id="note">Keep it short.</p>');
     expect(byId(bridge.describeParts()).note?.hash).toBe(before.note?.hash);
+  });
+
+  // QA on PR #9: un-indenting one line of code changes what it means, so it
+  // must read as a change even though the words are the same.
+  it.each([
+    ["a <pre> block", "<pre><code>", "</code></pre>"],
+    [
+      "an element styled white-space: pre",
+      '<div style="white-space: pre">',
+      "</div>",
+    ],
+  ])("counts whitespace inside %s as content", (_name, open, close) => {
+    const code = (body: string) =>
+      `<section id="snapshot"><h2>Snapshot</h2>${open}${body}${close}</section>`;
+    bridge = loadPage(code("if retry:\n    reload()\n    save_snapshot()"));
+    const before = byId(bridge.describeParts());
+    loadPage(code("if retry:\n    reload()\nsave_snapshot()"));
+    expect(byId(bridge.describeParts()).snapshot?.hash).not.toBe(
+      before.snapshot?.hash,
+    );
   });
 
   it("leaves out ids that are duplicated", () => {

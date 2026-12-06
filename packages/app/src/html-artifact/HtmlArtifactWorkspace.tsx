@@ -647,22 +647,24 @@ export function HtmlArtifactWorkspace({
       className="flex h-full min-h-0 flex-col gap-3 px-4 pt-3 pb-4 sm:px-6"
     >
       <header className="flex min-h-9 items-center gap-3">
-        <div className="min-w-0 flex-1">
+        {/* The filename gives way on a narrow screen; the round number
+            doesn't, since it is how the reviewer knows the page came back. */}
+        <div className="flex min-w-0 flex-1 items-baseline gap-2 text-[0.8rem] font-medium tracking-[0.01em]">
           <div
             data-testid="html-artifact-filename"
-            className="truncate text-[0.8rem] font-medium tracking-[0.01em] text-stone-400 dark:text-slate-400"
+            className="min-w-0 truncate text-stone-400 dark:text-slate-400"
             title={artifact.reviewPath}
           >
             {filenameLabel}
-            {lastReview ? (
-              <span
-                data-testid="html-artifact-round"
-                className="ml-2 text-stone-300 tabular-nums dark:text-slate-500"
-              >
-                Round {lastReview.round + 1}
-              </span>
-            ) : null}
           </div>
+          {lastReview ? (
+            <span
+              data-testid="html-artifact-round"
+              className="shrink-0 text-stone-300 tabular-nums dark:text-slate-500"
+            >
+              Round {lastReview.round + 1}
+            </span>
+          ) : null}
         </div>
         {isWide ? (
           <ToggleGroup
