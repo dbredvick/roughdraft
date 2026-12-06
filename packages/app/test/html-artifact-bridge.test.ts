@@ -31,11 +31,30 @@ interface Part {
   parent: string;
 }
 
+interface Quote {
+  exact: string;
+  prefix: string;
+  suffix: string;
+  start: number;
+  truncated?: boolean;
+}
+
+interface QuoteAnchor extends Anchor {
+  quote?: Quote;
+}
+
 interface Bridge {
   buildSelector(element: Element): string;
   describeElement(element: Element): Anchor;
   describeParts(): Part[];
+  describeSelection(range: Range): QuoteAnchor | null;
   locateAnchor(anchor: Anchor): { element: Element; widened: boolean } | null;
+  locateQuoteAnchor(anchor: QuoteAnchor): {
+    element: Element;
+    widened: boolean;
+    range?: Range;
+    quoteLost?: boolean;
+  } | null;
   resolveAnchor(anchor: Anchor): Element | null;
 }
 
@@ -730,5 +749,298 @@ describe("artifact bridge, parts between review rounds", () => {
   it("leaves out ids that are duplicated", () => {
     bridge = loadPage('<p id="a">One</p><p id="a">Two</p><p id="b">Three</p>');
     expect(bridge.describeParts().map((part) => part.id)).toEqual(["b"]);
+  });
+});
+
+describe("artifact bridge, quotes", () => {
+  let bridge: Bridge;
+
+  // A Range over the first occurrence of `words` in the page's text nodes,
+  // which may span inline tags.
+  function select(words: string, within: Element = document.body): Range {
+    const walker = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      nodes.push(node as Text);
+    }
+    const joined = nodes.map((node) => node.data).join("");
+    const at = joined.indexOf(words);
+    if (at < 0) throw new Error(`"${words}" is not on the page`);
+    const position = (index: number, isEnd: boolean) => {
+      let seen = 0;
+      for (const node of nodes) {
+        const end = seen + node.data.length;
+        if (index < end || (isEnd && index === end)) {
+          return { node, offset: index - seen };
+        }
+        seen = end;
+      }
+      throw new Error("out of range");
+    };
+    const start = position(at, false);
+    const end = position(at + words.length, true);
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    return range;
+  }
+
+  function quoted(anchor: QuoteAnchor) {
+    const located = bridge.locateQuoteAnchor(anchor);
+    if (!located) return "detached";
+    if (located.quoteLost)
+      return { lost: located.element.id || located.element.tagName };
+    return located.range?.toString().replace(/\s+/g, " ");
+  }
+
+  const plan = (paragraph: string) =>
+    `<main><section id="options"><h2>Options</h2><p id="option-server">${paragraph}</p></section></main>`;
+  const original =
+    "Build the file on the server and stream it as rows come back, so large reports never stall.";
+
+  beforeEach(() => {
+    bridge = loadPage(plan(original));
+  });
+
+  it("saves the selected words with the paragraph that holds them", () => {
+    const anchor = bridge.describeSelection(
+      select("stream it as rows come back"),
+    );
+    expect(anchor).toMatchObject({
+      id: "option-server",
+      tag: "p",
+      quote: {
+        exact: "stream it as rows come back",
+        suffix: ", so large reports never stall.",
+        start: 33,
+      },
+    });
+    expect(anchor?.quote?.prefix).toMatch(/the file on the server and $/);
+    expect(quoted(anchor as QuoteAnchor)).toBe("stream it as rows come back");
+  });
+
+  it("quotes across inline tags and across two blocks", () => {
+    bridge = loadPage(
+      '<section id="s"><p>Ship it <em>behind a flag</em> first.</p><p>Then remove the flag.</p></section>',
+    );
+    const inline = bridge.describeSelection(select("it behind a flag first"));
+    expect(inline?.tag).toBe("p");
+    expect(inline?.quote?.exact).toBe("it behind a flag first");
+
+    const across = bridge.describeSelection(select("first.Then remove"));
+    expect(across?.tag).toBe("section");
+    expect(across?.quote?.exact).toBe("first. Then remove");
+    expect(quoted(across as QuoteAnchor)).toBe("first.Then remove");
+  });
+
+  it("finds the words after the file was reformatted and its punctuation curled", () => {
+    const anchor = bridge.describeSelection(
+      select("stream it as rows come back, so large"),
+    ) as QuoteAnchor;
+    loadPage(
+      plan(
+        "Build the file on the\n      server and stream it   as rows come back,\n so large reports never stall.",
+      ),
+    );
+    expect(quoted(anchor)).toBe("stream it as rows come back, so large");
+
+    bridge = loadPage(plan('Don\'t block - just stream "rows" ... then stop.'));
+    const typographic = bridge.describeSelection(
+      select('Don\'t block - just stream "rows" ...'),
+    ) as QuoteAnchor;
+    loadPage(plan("Don’t block — just stream “rows” … then stop."));
+    expect(quoted(typographic)).toBe("Don’t block — just stream “rows” …");
+  });
+
+  it("finds the words at their new place when the paragraph around them was rewritten", () => {
+    const anchor = bridge.describeSelection(
+      select("stream it as rows come back"),
+    ) as QuoteAnchor;
+    loadPage(
+      plan(
+        "Large reports must never stall. We considered batching. Instead, stream it as rows come back from the database.",
+      ),
+    );
+    expect(quoted(anchor)).toBe("stream it as rows come back");
+  });
+
+  it("keeps the quote on the id after the markup under it was restructured", () => {
+    bridge = loadPage(
+      '<h1>Plan</h1><section id="risks"><p>One risk: the stream is cut off halfway.</p></section>',
+    );
+    const anchor = bridge.describeSelection(
+      select("the stream is cut off"),
+    ) as QuoteAnchor;
+    loadPage(
+      '<h1>Plan</h1><section id="risks"><ul><li>Another risk.</li><li>One risk: <strong>the stream is cut off</strong> halfway.</li></ul></section>',
+    );
+    expect(quoted(anchor)).toBe("the stream is cut off");
+  });
+
+  it("says the words were rewritten, and keeps the paragraph, when they are gone", () => {
+    const anchor = bridge.describeSelection(
+      select("stream it as rows come back"),
+    ) as QuoteAnchor;
+    loadPage(plan("Build the file on the server and send it in pages."));
+    expect(quoted(anchor)).toEqual({ lost: "option-server" });
+
+    // A changed word is a rewrite too.
+    loadPage(
+      plan("Build the file on the server and stream it as rows arrive."),
+    );
+    expect(quoted(anchor)).toEqual({ lost: "option-server" });
+  });
+
+  it("does not follow words that moved to another paragraph", () => {
+    const anchor = bridge.describeSelection(
+      select("stream it as rows come back"),
+    ) as QuoteAnchor;
+    loadPage(
+      `<main><section id="options"><p id="option-server">Build it on the server.</p><p id="option-client">Or stream it as rows come back.</p></section></main>`,
+    );
+    expect(quoted(anchor)).toEqual({ lost: "option-server" });
+  });
+
+  it("detaches with the paragraph, as any comment does", () => {
+    const anchor = bridge.describeSelection(
+      select("stream it as rows come back"),
+    ) as QuoteAnchor;
+    loadPage(
+      '<main><section id="options"><p id="option-client">Other.</p></section></main>',
+    );
+    expect(quoted(anchor)).toBe("detached");
+  });
+
+  it("picks the right one of a repeated phrase by the text around it", () => {
+    bridge = loadPage(
+      '<p id="p">Rows come back fast on reads. Rows come back slow on writes.</p>',
+    );
+    const second = bridge.describeSelection(
+      select("Rows come back slow").cloneRange(),
+    ) as QuoteAnchor;
+    // Select only "Rows come back" from the second sentence.
+    const range = select("Rows come back slow");
+    range.setEnd(
+      range.startContainer,
+      range.startOffset + "Rows come back".length,
+    );
+    const anchor = bridge.describeSelection(range) as QuoteAnchor;
+    expect(anchor.quote?.exact).toBe("Rows come back");
+    expect(second.quote?.exact).toBe("Rows come back slow");
+
+    loadPage(
+      '<p id="p">New first line. Rows come back fast on reads. Rows come back slow on writes.</p>',
+    );
+    const located = bridge.locateQuoteAnchor(anchor);
+    expect(located?.range?.toString()).toBe("Rows come back");
+    const after = document.createRange();
+    after.setStart(
+      located?.range?.endContainer as Node,
+      located?.range?.endOffset as number,
+    );
+    after.setEnd(
+      document.getElementById("p")?.firstChild as Node,
+      (document.getElementById("p")?.firstChild as Text).data.length,
+    );
+    expect(after.toString().startsWith(" slow")).toBe(true);
+  });
+
+  it("reports the words lost rather than guess between look-alikes", () => {
+    bridge = loadPage('<p id="p">Pro plan. Then the rest.</p>');
+    const range = select("Pro");
+    const anchor = bridge.describeSelection(range) as QuoteAnchor;
+    loadPage('<p id="p">Choose Pro or Pro.</p>');
+    expect(quoted(anchor)).toEqual({ lost: "p" });
+  });
+
+  it("doesn't move a repeated word to the occurrence that survived a rewrite", () => {
+    bridge = loadPage(
+      '<h1>Plan</h1><p id="p">Use Pro for exports. Use Pro for imports.</p>',
+    );
+    const first = select("Pro");
+    const anchor = bridge.describeSelection(first) as QuoteAnchor;
+    expect(anchor.quote?.repeated).toBe(true);
+    expect(bridge.locateQuoteAnchor(anchor)?.range?.toString()).toBe("Pro");
+    expect(bridge.locateQuoteAnchor(anchor)?.range?.startOffset).toBe(
+      "Use ".length,
+    );
+
+    // The quoted "Pro" became "Basic"; the other "Pro" is not the one meant.
+    loadPage(
+      '<h1>Plan</h1><p id="p">Use Basic for exports. Use Pro for imports.</p>',
+    );
+    expect(quoted(anchor)).toEqual({ lost: "p" });
+  });
+
+  it("keeps a whole-word quote whole: Pro is not the start of Proxy", () => {
+    bridge = loadPage('<h1>Plan</h1><p id="p">Use Pro for exports.</p>');
+    const anchor = bridge.describeSelection(select("Pro")) as QuoteAnchor;
+    loadPage('<h1>Plan</h1><p id="p">Use Proxy for exports.</p>');
+    expect(quoted(anchor)).toEqual({ lost: "p" });
+
+    // Part of a word stays part of a word.
+    bridge = loadPage('<h1>Plan</h1><p id="p">Use Proxy for exports.</p>');
+    const partial = bridge.describeSelection(select("Prox")) as QuoteAnchor;
+    loadPage('<h1>Plan</h1><p id="p">Then use Proxy.</p>');
+    expect(quoted(partial)).toBe("Prox");
+  });
+
+  it("quotes only the words the reviewer could see", () => {
+    bridge = loadPage(
+      '<h1>Plan</h1><p id="p">Stream <span hidden>obsolete </span>the rows. <span style="display:none">gone</span>Then stop.</p>',
+    );
+    const anchor = bridge.describeSelection(
+      select("Stream obsolete the rows. goneThen"),
+    ) as QuoteAnchor;
+    expect(anchor.quote?.exact).toBe("Stream the rows. Then");
+    expect(quoted(anchor)).toBe("Stream obsolete the rows. goneThen");
+  });
+
+  it("still finds words inside a closed disclosure, so they can read as hidden", () => {
+    bridge = loadPage(
+      '<h1>Plan</h1><details id="d" open><summary>More</summary><p>Retry on a cut stream.</p></details>',
+    );
+    const anchor = bridge.describeSelection(
+      select("Retry on a cut stream"),
+    ) as QuoteAnchor;
+    // jsdom has no layout; hide the paragraph the way a closed disclosure
+    // does in a browser.
+    loadPage(
+      '<h1>Plan</h1><details id="d"><summary>More</summary><p hidden>Retry on a cut stream.</p></details>',
+    );
+    expect(quoted(anchor)).toBe("Retry on a cut stream");
+  });
+
+  it("keeps the opening of a very long selection, unchanged", () => {
+    const long = Array.from({ length: 200 }, (_, index) => `word${index}`).join(
+      " ",
+    );
+    bridge = loadPage(`<p id="long">${long}</p>`);
+    const anchor = bridge.describeSelection(select(long)) as QuoteAnchor;
+    expect(anchor.quote?.truncated).toBe(true);
+    expect(anchor.quote?.exact.length).toBeLessThanOrEqual(1000);
+    expect(long.startsWith(anchor.quote?.exact ?? "x")).toBe(true);
+    expect(quoted(anchor)).toBe(anchor.quote?.exact);
+  });
+
+  it("ignores selections inside inputs and editable regions", () => {
+    bridge = loadPage(
+      '<p id="p">Read me.</p><div contenteditable="true" id="e">Type here.</div>',
+    );
+    expect(
+      bridge.describeSelection(select("Type here", query("#e"))),
+    ).toBeNull();
+    const empty = document.createRange();
+    empty.setStart(query("#p").firstChild as Node, 2);
+    expect(bridge.describeSelection(empty)).toBeNull();
+  });
+
+  it("leaves element comments alone", () => {
+    const anchor = bridge.describeElement(query("#option-server"));
+    expect(anchor).not.toHaveProperty("quote");
+    expect(bridge.locateQuoteAnchor(anchor)).toEqual({
+      element: query("#option-server"),
+      widened: false,
+    });
   });
 });

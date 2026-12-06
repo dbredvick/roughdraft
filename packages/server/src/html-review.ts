@@ -18,6 +18,9 @@ const MAX_AUTHOR_LENGTH = 80;
 const MAX_ID_LENGTH = 200;
 const MAX_LABEL_LENGTH = 120;
 const MAX_PARTS = 2_000;
+// Long enough for a paragraph; a longer selection keeps its opening.
+const MAX_QUOTE_LENGTH = 1_000;
+const MAX_QUOTE_CONTEXT_LENGTH = 64;
 
 export interface HtmlRect {
   x: number;
@@ -55,6 +58,31 @@ export interface HtmlElementAnchor {
   viewport: { width: number; height: number };
   /** Where inside the element the pin sits, as fractions of its box. */
   point: { x: number; y: number };
+  /**
+   * The words the reviewer selected, when the comment is about a span of
+   * text rather than the whole element. The element above is the smallest
+   * one holding the whole selection; the quote is looked for inside it (or
+   * inside the element with `id`), never elsewhere on the page.
+   */
+  quote?: HtmlTextQuote;
+}
+
+/** A W3C-style text quote selector, whitespace collapsed. */
+export interface HtmlTextQuote {
+  exact: string;
+  /** A little of the element's text just before the quote. */
+  prefix: string;
+  /** A little of the element's text just after the quote. */
+  suffix: string;
+  /** Where the quote started in the element's text; a last tie-breaker. */
+  start: number;
+  /** The selection was longer than Roughdraft keeps; `exact` is its opening. */
+  truncated?: boolean;
+  /**
+   * The words appeared more than once in the element when quoted, so the
+   * text on either side is what tells which occurrence was meant.
+   */
+  repeated?: boolean;
 }
 
 export interface HtmlReviewReply {
@@ -436,6 +464,7 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
   const viewport = isRecord(value.viewport) ? value.viewport : {};
   const point = isRecord(value.point) ? value.point : {};
   const ancestorContext = normalizeAncestorContext(value.ancestorContext);
+  const quote = normalizeQuote(value.quote);
 
   const id =
     typeof value.id === "string" &&
@@ -481,6 +510,38 @@ function normalizeAnchor(value: unknown, where = "anchor"): HtmlElementAnchor {
       x: clamp01(finiteNumber(point.x, 0.5)),
       y: clamp01(finiteNumber(point.y, 0.5)),
     },
+    ...(quote ? { quote } : {}),
+  };
+}
+
+/**
+ * A malformed quote is dropped, not fatal: the comment is still a comment on
+ * the element. Lengths are clamped with a plain slice, never an ellipsis,
+ * because the saved words have to match the page's words again later.
+ */
+function normalizeQuote(value: unknown): HtmlTextQuote | null {
+  if (!isRecord(value) || typeof value.exact !== "string") return null;
+  const collapsed = value.exact.replace(/\s+/g, " ").trim();
+  if (!collapsed) return null;
+  const exact = collapsed.slice(0, MAX_QUOTE_LENGTH).trimEnd();
+  const context = (text: unknown) =>
+    typeof text === "string"
+      ? text.replace(/\s+/g, " ").slice(0, MAX_QUOTE_CONTEXT_LENGTH)
+      : "";
+  return {
+    exact,
+    prefix: context(value.prefix),
+    suffix: context(value.suffix),
+    start:
+      typeof value.start === "number" &&
+      Number.isSafeInteger(value.start) &&
+      value.start >= 0
+        ? value.start
+        : 0,
+    ...(value.truncated === true || exact.length < collapsed.length
+      ? { truncated: true }
+      : {}),
+    ...(value.repeated === true ? { repeated: true } : {}),
   };
 }
 
@@ -709,7 +770,15 @@ export function formatHtmlFeedbackForTerminal(
     const label = element
       ? `<${element.tag}>${element.text ? ` "${truncate(element.text, 80)}"` : ""}`
       : "whole page";
-    lines.push(`${item.id}  ${label}`);
+    if (element?.quote) {
+      // The words the reviewer selected are what the comment is about, so
+      // they lead; the element they were in follows.
+      const ellipsis = element.quote.truncated ? "…" : "";
+      lines.push(`${item.id}  "${element.quote.exact}${ellipsis}"`);
+      lines.push(`    in: ${label}`);
+    } else {
+      lines.push(`${item.id}  ${label}`);
+    }
     if (element?.id) lines.push(`    id: ${element.id}`);
     if (element) lines.push(`    selector: ${element.selector}`);
     if (element && !element.id) {

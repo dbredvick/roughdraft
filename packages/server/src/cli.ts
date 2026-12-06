@@ -1093,7 +1093,11 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  roughdraft open /absolute/path/to/report.html");
   log("");
   log("  Roughdraft renders the page with its CSS and scripts in a sandboxed");
-  log("  frame. Choose Comment or press C, then select where to leave a pin.");
+  log(
+    "  frame. Choose Comment or press C, then click where to leave a pin, or",
+  );
+  log("  drag across the words a comment is about. Selecting words outside");
+  log("  comment mode offers a Comment button too.");
   log("  Writing a plan? Run `roughdraft help plan` first.");
   log("");
   log("Where the comments live:");
@@ -1108,10 +1112,21 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("        selector: #option-server > h3");
   log("        seen at: 390px wide");
   log("        user: What happens when the stream is cut off halfway?");
+  log("  A comment on selected words leads with the words, then the element:");
+  log('    c2  "stream it as rows come back"');
+  log('        in: <p> "Build the file on the server and stream it as rows…"');
+  log("        id: option-server");
   log("  With --json, find `review.completed` in `events`. Its `feedback`");
   log("  lists open threads. Each `element` has these fields.");
-  log("  { id, selector, tag, text, html, rect, viewport, point }");
+  log("  { id, selector, tag, text, html, rect, viewport, point, quote? }");
   log("  `element` is null for a comment on the whole page.");
+  log(
+    "  `quote` is present when the reviewer selected words: { exact, prefix,",
+  );
+  log("  suffix, start }. `exact` is what the comment is about (whitespace");
+  log(
+    "  collapsed), inside `element`; prefix and suffix are the text around it.",
+  );
   log("  `id` is the id the comment holds on to: the element's own, or its");
   log("  nearest ancestor's. It is missing when nothing near had an id; give");
   log("  that part an id in your next version.");
@@ -1152,6 +1167,12 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  Comments without an id are matched by their saved markup, which a");
   log("  rewrite of that element breaks. Either way the thread stays in the");
   log("  review file and in the comment list.");
+  log("  A quote is looked for only inside its element (or the element with");
+  log(
+    "  its id). If the words are still there, they stay highlighted, even if",
+  );
+  log("  you changed the text around them; if you rewrote them, the pin moves");
+  log("  to that element and the reviewer is told the words were rewritten.");
 }
 
 const EXAMPLE_PLAN_FILE = "example-plan.html";
@@ -1233,7 +1254,9 @@ Open it and wait
   Do not interrupt, kill or background it.
 
 Answer every thread, then open it again
-  When the review comes back, read every open comment, then:
+  When the review comes back, read every open comment. A comment that
+  starts with quoted words is about exactly those words, inside the part
+  named on its in: line. Then:
   - Revise the plan where comments ask for it, keeping existing ids.
   - Reply to every thread, saying what you changed or answering the
     question: roughdraft reply <file> <id> "<message>" --by <your name>.

@@ -1,0 +1,576 @@
+import fs from "node:fs";
+import path from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import {
+  createMarkdownProject,
+  removeMarkdownProject,
+  writeProjectFile,
+} from "./helpers";
+
+// Comments on the exact words a reviewer selects in an HTML artifact. The
+// selection is built inside a sandboxed, scaled iframe from the caret under
+// the pointer, so the geometry and the sandbox boundary are the behavior
+// under test; the matching rules themselves are covered in jsdom.
+
+const proseFixture = fs.readFileSync(
+  path.join(import.meta.dirname, "fixtures", "prose-plan.html"),
+  "utf8",
+);
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+async function openArtifact(page: Page, absolutePath: string) {
+  await page.goto(`/?${new URLSearchParams({ path: absolutePath })}`);
+}
+
+function artifactFrame(page: Page) {
+  return page.frameLocator('[data-testid="html-artifact-frame"]');
+}
+
+function readReview(projectDir: string, artifact: string) {
+  const reviewPath = path.join(projectDir, `${artifact}.roughdraft.json`);
+  return fs.existsSync(reviewPath)
+    ? JSON.parse(fs.readFileSync(reviewPath, "utf8"))
+    : null;
+}
+
+/**
+ * Where `words` are drawn on the page, in page pixels: the box of their
+ * first occurrence inside the frame, mapped through the frame's position
+ * and scale.
+ */
+async function wordsOnScreen(page: Page, words: string): Promise<Box> {
+  const frameBox = await page.getByTestId("html-artifact-frame").boundingBox();
+  if (!frameBox) throw new Error("frame not laid out");
+  const inside = await artifactFrame(page)
+    .getByTestId("plan")
+    .evaluate((_plan, target) => {
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+      );
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node as Text;
+        const at = text.data.indexOf(target);
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + target.length);
+        const rect = range.getBoundingClientRect();
+        return {
+          rect: {
+            x: rect.left,
+            y: rect.top,
+            width: rect.width,
+            height: rect.height,
+          },
+          innerWidth: window.innerWidth,
+        };
+      }
+      throw new Error(`"${target}" is not in the artifact`);
+    }, words);
+  const scale = frameBox.width / inside.innerWidth;
+  return {
+    x: frameBox.x + inside.rect.x * scale,
+    y: frameBox.y + inside.rect.y * scale,
+    width: inside.rect.width * scale,
+    height: inside.rect.height * scale,
+  };
+}
+
+/** Press just inside the first letter and release just inside the last. */
+async function dragAcross(page: Page, words: string) {
+  const box = await wordsOnScreen(page, words);
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, y, { steps: 4 });
+  await page.mouse.move(box.x + box.width - 1, y, { steps: 4 });
+  await page.mouse.up();
+}
+
+async function screenBox(page: Page, testId: string): Promise<Box> {
+  const box = await page.getByTestId(testId).first().boundingBox();
+  if (!box) throw new Error(`${testId} is not laid out`);
+  return box;
+}
+
+test.describe("HTML artifact review, comments on selected words", () => {
+  let projectDir: string;
+
+  test.beforeEach(() => {
+    projectDir = createMarkdownProject("html-quotes");
+  });
+
+  test.afterEach(() => {
+    removeMarkdownProject(projectDir);
+  });
+
+  test("quotes the words dragged across in comment mode, without the page seeing the press @smoke", async ({
+    page,
+    request,
+  }) => {
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, proseFixture);
+    const watch = request
+      .post("/api/review-events/watch", {
+        data: {
+          projectPath: projectDir,
+          path: artifact,
+          timeoutSeconds: 25,
+          batchWindowSeconds: 0,
+        },
+      })
+      .then((response) => response.json());
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await expect(frame.getByTestId("option-server")).toBeVisible();
+
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await dragAcross(page, "stream it as rows come back");
+
+    const composer = page.getByTestId("html-artifact-composer");
+    await expect(composer).toBeVisible();
+    await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“stream it as rows come back”",
+    );
+    // Roughdraft's highlight replaces the native selection, on the words.
+    await expect(page.getByTestId("html-artifact-quote-draft")).toHaveCount(1);
+    expect(
+      await frame
+        .getByTestId("plan")
+        .evaluate(() => String(document.getSelection())),
+    ).toBe("");
+    // Comment mode still swallowed every press.
+    await expect(frame.getByTestId("clicks")).toHaveText("0");
+
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("What if the stream is cut off halfway?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+
+    const saved = readReview(projectDir, artifact);
+    expect(saved.threads[0].anchor).toMatchObject({
+      id: "option-server",
+      tag: "p",
+      quote: {
+        exact: "stream it as rows come back",
+        suffix: ", so large reports never stall.",
+      },
+    });
+
+    // The faint wash sits on the words, and the pin in the margin beside
+    // their line, not on top of them.
+    const words = await wordsOnScreen(page, "stream it as rows come back");
+    const mark = await screenBox(page, "html-artifact-quote-c1");
+    expect(Math.abs(mark.x - words.x)).toBeLessThan(3);
+    expect(Math.abs(mark.y - words.y)).toBeLessThan(3);
+    expect(Math.abs(mark.width - words.width)).toBeLessThan(4);
+    const paragraph = await frame.getByTestId("option-server").boundingBox();
+    const pin = await screenBox(page, "html-artifact-pin-c1");
+    expect(pin.x + pin.width).toBeLessThanOrEqual((paragraph?.x ?? 0) + 1);
+    expect(pin.y).toBeLessThan(words.y + words.height);
+    expect(pin.y + pin.height).toBeGreaterThan(words.y);
+
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "“stream it as rows come back”",
+    );
+
+    // A plain click still pins the element.
+    await frame.getByTestId("option-client").click();
+    await expect(composer).toBeVisible();
+    await expect(composer).toContainText("<p>");
+    await page.getByTestId("html-artifact-composer-cancel").click();
+
+    // A native <select> never opened and the page saw no clicks.
+    await expect(frame.getByTestId("clicks")).toHaveText("0");
+
+    await page.getByTestId("review-handoff-button").click();
+    const payload = await watch;
+    expect(payload.events[0].feedback[0].element.quote.exact).toBe(
+      "stream it as rows come back",
+    );
+  });
+
+  test("a double-click narrows the element composer to the word, without moving it", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "plan.html",
+      proseFixture,
+    );
+    await openArtifact(page, artifactPath);
+    await expect(
+      artifactFrame(page).getByTestId("option-server"),
+    ).toBeVisible();
+    await page.getByTestId("html-artifact-comment-toggle").click();
+
+    const word = await wordsOnScreen(page, "stream");
+    const x = word.x + word.width / 2;
+    const y = word.y + word.height / 2;
+    // Comment mode reaches the frame a moment after the toggle; hover
+    // until the frame shows it is listening.
+    await expect(async () => {
+      await page.mouse.move(x, y + 2);
+      await page.mouse.move(x, y);
+      await expect(
+        page.getByTestId("html-artifact-hover-highlight"),
+      ).toBeVisible({ timeout: 300 });
+    }).toPass();
+    await page.mouse.click(x, y);
+    const composer = page.getByTestId("html-artifact-composer");
+    await expect(composer).toContainText("<p>");
+    const opened = await composer.boundingBox();
+
+    await page.mouse.dblclick(x, y);
+    await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“stream”",
+    );
+    // Same composer, same place: only its chip and the marking changed.
+    const narrowed = await composer.boundingBox();
+    expect({ x: narrowed?.x, y: narrowed?.y }).toEqual({
+      x: opened?.x,
+      y: opened?.y,
+    });
+    await expect(page.getByTestId("html-artifact-hover-highlight")).toHaveCount(
+      0,
+    );
+    await expect(page.getByTestId("html-artifact-quote-draft")).toHaveCount(1);
+
+    // Once text is typed, another double-click doesn't retarget it.
+    await page.getByTestId("html-artifact-composer-input").fill("Why stream?");
+    const other = await wordsOnScreen(page, "browser");
+    await page.mouse.dblclick(
+      other.x + other.width / 2,
+      other.y + other.height / 2,
+    );
+    await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“stream”",
+    );
+    await expect(composer).toHaveAttribute("data-nudged", "true");
+    await expect(artifactFrame(page).getByTestId("clicks")).toHaveText("0");
+  });
+
+  test("outside comment mode, selecting words offers a Comment button", async ({
+    page,
+  }) => {
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, proseFixture);
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await expect(frame.getByTestId("option-client")).toBeVisible();
+
+    // The page's own clicks still work outside comment mode.
+    await frame.getByTestId("title").click();
+    await expect(frame.getByTestId("clicks")).toHaveText("1");
+
+    const words = await wordsOnScreen(page, "quick");
+    await page.mouse.dblclick(
+      words.x + words.width / 2,
+      words.y + words.height / 2,
+    );
+    const button = page.getByTestId("html-artifact-selection-comment");
+    await expect(button).toHaveAttribute("data-visible", "true");
+    await button.click();
+
+    const composer = page.getByTestId("html-artifact-composer");
+    await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“quick”",
+    );
+    await expect(button).toHaveCount(0);
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Quick for whom?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    expect(readReview(projectDir, artifact).threads[0].anchor).toMatchObject({
+      id: "option-client",
+      quote: { exact: "quick" },
+    });
+
+    // Select, then press C: the key reaches the app from inside the frame.
+    const more = await wordsOnScreen(page, "large reports");
+    await page.mouse.move(more.x + 1, more.y + more.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(more.x + more.width - 1, more.y + more.height / 2, {
+      steps: 6,
+    });
+    await page.mouse.up();
+    // The frame has reported the selection once its button is offered.
+    await expect(button).toHaveCount(1);
+    await page.keyboard.press("c");
+    await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“large reports”",
+    );
+    // Commenting on the words takes precedence over C's other job: comment
+    // mode was not toggled on as well.
+    await page.waitForTimeout(100);
+    await expect(
+      page.getByTestId("html-artifact-comment-toggle"),
+    ).toHaveAttribute("aria-pressed", "false");
+    await page.getByTestId("html-artifact-composer-cancel").click();
+
+    // Adjust a selection with the keyboard and press C at once, before the
+    // adjustment has settled: the quote and its highlight are both the
+    // words selected now.
+    const reports = await wordsOnScreen(page, "reports");
+    await page.mouse.dblclick(
+      reports.x + reports.width / 2,
+      reports.y + reports.height / 2,
+    );
+    for (let step = 0; step < " never".length; step += 1) {
+      await page.keyboard.press("Shift+ArrowRight");
+    }
+    await page.keyboard.press("c");
+    await expect(composer.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“reports never”",
+    );
+    const extended = await wordsOnScreen(page, "reports never");
+    await expect
+      .poll(async () => {
+        const mark = await screenBox(page, "html-artifact-quote-draft");
+        return Math.round(mark.width - extended.width);
+      })
+      .toBeLessThan(4);
+    await page.getByTestId("html-artifact-composer-cancel").click();
+
+    // A copied selection gets no button.
+    await page.mouse.dblclick(
+      words.x + words.width / 2,
+      words.y + words.height / 2,
+    );
+    await expect(button).toHaveCount(1);
+    await frame
+      .getByTestId("plan")
+      .evaluate(() => document.execCommand("copy"));
+    await page.waitForTimeout(700);
+    await expect(button).toHaveCount(0);
+  });
+
+  test("follows the words through a rewrite, and says so when they are gone", async ({
+    page,
+  }) => {
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, proseFixture);
+    writeProjectFile(
+      projectDir,
+      `${artifact}.roughdraft.json`,
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        artifact,
+        lastIds: { thread: 1, reply: 0 },
+        threads: [
+          {
+            id: "c1",
+            body: "What if the stream is cut off halfway?",
+            by: "user",
+            at: "2026-12-05T14:00:00Z",
+            status: "open",
+            replies: [],
+            anchor: {
+              id: "option-server",
+              selector: "#option-server",
+              tag: "p",
+              text: "Build the file on the server and stream it as rows come back, so large reports never stall.",
+              html: '<p id="option-server">Build the file on the server and stream it as rows come back, so large reports never stall.</p>',
+              rect: { x: 300, y: 200, width: 600, height: 54 },
+              viewport: { width: 1280, height: 720 },
+              point: { x: 0.4, y: 0.2 },
+              quote: {
+                exact: "stream it as rows come back",
+                prefix: "Build the file on the server and ",
+                suffix: ", so large reports never stall.",
+                start: 33,
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await expect(page.getByTestId("html-artifact-quote-c1")).toHaveCount(1);
+
+    const marksLineUp = async (words: string) => {
+      await expect
+        .poll(async () => {
+          const target = await wordsOnScreen(page, words);
+          const mark = await screenBox(page, "html-artifact-quote-c1");
+          return Math.abs(mark.x - target.x) + Math.abs(mark.y - target.y);
+        })
+        .toBeLessThan(4);
+    };
+
+    // The agent keeps the id, reorders the sentences, adds one in front and
+    // curls the punctuation: the highlight follows the words.
+    writeProjectFile(
+      projectDir,
+      artifact,
+      proseFixture.replace(
+        "Build the file on the server and stream it as rows come back, so large reports never stall.",
+        'Large reports must never stall. We considered batching on a schedule. So the server builds the file and will <em data-testid="rewritten">stream it as rows come back</em>\u2014no waiting.',
+      ),
+    );
+    await expect(frame.getByTestId("rewritten")).toBeVisible();
+    await marksLineUp("stream it as rows come back");
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-quote-lost"),
+    ).toHaveCount(0);
+
+    // The agent rewrites the words: the pin widens to the paragraph.
+    writeProjectFile(
+      projectDir,
+      artifact,
+      proseFixture.replace(
+        "Build the file on the server and stream it as rows come back, so large reports never stall.",
+        "Build the file on the server and send it in pages.",
+      ),
+    );
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-quote-lost"),
+    ).toBeVisible();
+    await expect(page.getByTestId("html-artifact-quote-c1")).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "“stream it as rows come back”",
+    );
+  });
+
+  test("lines the highlight up with the words at Mobile width", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "plan.html",
+      proseFixture,
+    );
+    await openArtifact(page, artifactPath);
+    await expect(
+      artifactFrame(page).getByTestId("option-server"),
+    ).toBeVisible();
+    await page.getByTestId("html-artifact-width-mobile").click();
+    await expect
+      .poll(() =>
+        artifactFrame(page)
+          .getByTestId("plan")
+          .evaluate(() => window.innerWidth),
+      )
+      .toBe(390);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await dragAcross(page, "never stall");
+    await page.getByTestId("html-artifact-composer-input").fill("Promise?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const words = await wordsOnScreen(page, "never stall");
+    const mark = await screenBox(page, "html-artifact-quote-c1");
+    expect(Math.abs(mark.x - words.x)).toBeLessThan(3);
+    expect(Math.abs(mark.y - words.y)).toBeLessThan(3);
+    // Text runs close to the edge on a phone; the pin stays on screen.
+    const pin = await screenBox(page, "html-artifact-pin-c1");
+    const frameBox = await page
+      .getByTestId("html-artifact-frame")
+      .boundingBox();
+    expect(pin.x).toBeGreaterThanOrEqual(frameBox?.x ?? 0);
+    expect(pin.x).toBeLessThan(words.x);
+  });
+
+  test("two quotes on one line share one margin control that reaches both", async ({
+    page,
+  }) => {
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, proseFixture);
+    const paragraph =
+      "Build the file on the server and stream it as rows come back, so large reports never stall.";
+    const thread = (id: string, exact: string, body: string) => {
+      const start = paragraph.indexOf(exact);
+      return {
+        id,
+        body,
+        by: "user",
+        at: "2026-12-05T14:00:00Z",
+        status: "open",
+        replies: [],
+        anchor: {
+          id: "option-server",
+          selector: "#option-server",
+          tag: "p",
+          text: paragraph,
+          html: `<p id="option-server" data-testid="option-server">${paragraph}</p>`,
+          rect: { x: 300, y: 200, width: 600, height: 54 },
+          viewport: { width: 1280, height: 720 },
+          point: { x: 0.1, y: 0.2 },
+          quote: {
+            exact,
+            prefix: paragraph.slice(Math.max(0, start - 32), start),
+            suffix: paragraph.slice(
+              start + exact.length,
+              start + exact.length + 32,
+            ),
+            start,
+          },
+        },
+      };
+    };
+    writeProjectFile(
+      projectDir,
+      `${artifact}.roughdraft.json`,
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        artifact,
+        lastIds: { thread: 2, reply: 0 },
+        threads: [
+          thread("c1", "Build the file", "Which file?"),
+          thread("c2", "on the server", "Why not the client?"),
+        ],
+      }),
+    );
+    await openArtifact(page, artifactPath);
+    await expect(page.getByTestId("html-artifact-quote-c1")).toHaveCount(1);
+    await expect(page.getByTestId("html-artifact-quote-c2")).toHaveCount(1);
+
+    const group = page.getByTestId("html-artifact-pin-group");
+    await expect(group).toHaveCount(1);
+    await expect(group).toHaveText("12");
+    // The control stays in the margin, left of the words.
+    const words = await wordsOnScreen(page, "Build the file");
+    const groupBox = await screenBox(page, "html-artifact-pin-group");
+    expect(groupBox.x + groupBox.width).toBeLessThanOrEqual(words.x);
+
+    // Moving between the numbers lights up each comment's words in turn.
+    await page.getByTestId("html-artifact-pin-c1").hover();
+    await expect(page.getByTestId("html-artifact-quote-c1")).toHaveAttribute(
+      "data-strong",
+      "true",
+    );
+    await expect(
+      page.getByTestId("html-artifact-quote-c2"),
+    ).not.toHaveAttribute("data-strong", "true");
+    await page.getByTestId("html-artifact-pin-c2").hover();
+    await expect(page.getByTestId("html-artifact-quote-c2")).toHaveAttribute(
+      "data-strong",
+      "true",
+    );
+
+    // And each opens its own comment.
+    await page.getByTestId("html-artifact-pin-c1").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toHaveAttribute(
+      "data-selected",
+      "true",
+    );
+    await page.getByTestId("html-artifact-pin-c2").click();
+    await expect(page.getByTestId("html-artifact-thread-c2")).toHaveAttribute(
+      "data-selected",
+      "true",
+    );
+  });
+});
