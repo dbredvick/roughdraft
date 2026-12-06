@@ -64,11 +64,6 @@ function topCenterPlacement(frame: { width: number }) {
 
 export interface CommentDraft {
   anchor: ElementAnchor;
-  /**
-   * A double-click narrowed this draft from the element to a word. The
-   * composer stays where it opened; only its chip and the marking change.
-   */
-  refined?: boolean;
 }
 
 // How long a selection sits before its Comment button fades in, so select
@@ -215,25 +210,29 @@ export function ArtifactFrame({
     draft?.anchor.quote && draftPosition?.status === "anchored"
       ? (draftPosition.quoteRects ?? [])
       : [];
-  // When a double-click narrows a draft to a word, its pin moves to the
-  // margin but the composer stays where the first click opened it.
+  // Once open, the composer stays where it opened. When a double-click
+  // narrows the draft to a word, or the frame first reports where the words
+  // are, its pin moves (to the margin) but the composer does not; only
+  // scrolling moves it, with the page.
   const composerShift = useRef({ x: 0, y: 0 });
   const lastDraft = useRef<{
     anchor: ElementAnchor;
+    quote: boolean;
     point: { x: number; y: number };
   } | null>(null);
   if (!draft) {
     composerShift.current = { x: 0, y: 0 };
     lastDraft.current = null;
-  } else if (draftPoint) {
+  } else if (draftPoint && draftPosition?.status === "anchored") {
+    const quote = !!draftPosition.quoteRects;
     const last = lastDraft.current;
-    if (last && last.anchor !== draft.anchor && draft.refined) {
+    if (last && (last.anchor !== draft.anchor || last.quote !== quote)) {
       composerShift.current = {
         x: composerShift.current.x + last.point.x - draftPoint.x,
         y: composerShift.current.y + last.point.y - draftPoint.y,
       };
     }
-    lastDraft.current = { anchor: draft.anchor, point: draftPoint };
+    lastDraft.current = { anchor: draft.anchor, quote, point: draftPoint };
   }
   const composerPoint = draftPoint
     ? {

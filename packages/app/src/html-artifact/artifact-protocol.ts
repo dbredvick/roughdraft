@@ -107,7 +107,7 @@ export type FrameMessage =
       refine?: boolean;
     } & QuoteGeometry)
   | { type: "selection"; selection: FrameSelection | null }
-  | { type: "comment-selection" }
+  | { type: "comment-selection"; selection: FrameSelection }
   | { type: "anchors"; positions: AnchorPosition[] }
   | { type: "parts"; request: string | null; parts: ArtifactPart[] }
   | { type: "resource-failed"; url: string }
@@ -220,6 +220,20 @@ function parseQuoteGeometry(item: Record<string, unknown>): QuoteGeometry {
           : {}),
       }
     : {};
+}
+
+function parseSelection(value: unknown): FrameSelection | null {
+  if (!isRecord(value)) return null;
+  const anchor = parseAnchor(value.anchor);
+  const rect = parseRect(value.rect);
+  const geometry = parseQuoteGeometry(value);
+  if (!anchor?.quote || !rect || !geometry.quoteRects) return null;
+  return {
+    anchor: { ...anchor, quote: anchor.quote },
+    rect,
+    quoteRects: geometry.quoteRects,
+    ...(geometry.gutterX !== undefined ? { gutterX: geometry.gutterX } : {}),
+  };
 }
 
 function parseAnchor(value: unknown): ElementAnchor | null {
@@ -365,27 +379,16 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
         : null;
     }
     case "selection": {
-      if (data.selection === null)
+      if (data.selection === null) {
         return { type: "selection", selection: null };
-      if (!isRecord(data.selection)) return null;
-      const anchor = parseAnchor(data.selection.anchor);
-      const rect = parseRect(data.selection.rect);
-      const geometry = parseQuoteGeometry(data.selection);
-      if (!anchor?.quote || !rect || !geometry.quoteRects) return null;
-      return {
-        type: "selection",
-        selection: {
-          anchor: { ...anchor, quote: anchor.quote },
-          rect,
-          quoteRects: geometry.quoteRects,
-          ...(geometry.gutterX !== undefined
-            ? { gutterX: geometry.gutterX }
-            : {}),
-        },
-      };
+      }
+      const selection = parseSelection(data.selection);
+      return selection ? { type: "selection", selection } : null;
     }
-    case "comment-selection":
-      return { type: "comment-selection" };
+    case "comment-selection": {
+      const selection = parseSelection(data.selection);
+      return selection ? { type: "comment-selection", selection } : null;
+    }
     case "anchors": {
       const positions = parsePositions(data.positions);
       return positions ? { type: "anchors", positions } : null;

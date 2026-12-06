@@ -301,9 +301,8 @@ export function HtmlArtifactWorkspace({
         quoteRects?: FrameRect[];
         gutterX?: number;
       },
-      refined = false,
     ) => {
-      setDraft({ anchor, ...(refined ? { refined: true } : {}) });
+      setDraft({ anchor });
       setDraftBody("");
       setSelectedThreadId(null);
       setPendingSelection(null);
@@ -371,7 +370,7 @@ export function HtmlArtifactWorkspace({
             // was just opened to the word under it. Once the reviewer has
             // typed, the target stays put, as for any other click.
             if (message.refine && !draftBody.trim()) {
-              openDraft(message.anchor, message, true);
+              openDraft(message.anchor, message);
               return;
             }
             setDraftNudge((count) => count + 1);
@@ -384,7 +383,9 @@ export function HtmlArtifactWorkspace({
           setPendingSelection(draft || commenting ? null : message.selection);
           return;
         case "comment-selection":
-          commentOnSelection();
+          if (!draft && !commenting) {
+            openDraft(message.selection.anchor, message.selection);
+          }
           return;
         case "anchors":
           setPositions(
@@ -413,7 +414,6 @@ export function HtmlArtifactWorkspace({
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
   }, [
-    commentOnSelection,
     commenting,
     draft,
     draftBody,

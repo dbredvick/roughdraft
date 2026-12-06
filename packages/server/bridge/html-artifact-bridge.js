@@ -1502,7 +1502,16 @@
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        post({ type: "comment-selection" });
+        // Carry the selection along, so the app needn't have caught up
+        // with the last selection message to act on this one.
+        const range = currentRange();
+        const position = range && quotePosition(range);
+        if (position) {
+          post({
+            type: "comment-selection",
+            selection: { anchor: reportedSelection, ...position },
+          });
+        }
       }
     },
     true,
