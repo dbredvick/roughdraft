@@ -102,7 +102,18 @@ How this is tested:
 
 ### 4. Same handoff as Markdown
 
-Done Reviewing on an artifact emits the same `review.completed` event through `roughdraft open`/`watch` and the MCP watch tool. HTML events add `format: "html-artifact"`, `reviewPath`, and `feedback`: the open threads, each with its `element` (the anchor above, or `null` for the whole page) and replies. Human-readable `roughdraft open` output prints each open comment with its tag, text and selector. The MCP tools accept `.html` paths: pending feedback and the review index read the sidecar; reply and resolve write it.
+Done Reviewing on an artifact emits the same `review.completed` event through `roughdraft open`/`watch` and the MCP watch tool. HTML events add `format: "html-artifact"`, `reviewPath`, and `feedback`: the open threads, each with its `element` (the anchor above, or `null` for the whole page) and replies. Human-readable `roughdraft open` output prints each open comment with its tag, text and selector (a comment on selected words leads with the words; see section 5). The MCP tools accept `.html` paths: pending feedback and the review index read the sidecar; reply and resolve write it.
+
+### 5. Comments on selected words (clarification, 2026-12-05)
+
+A comment can be about a span of words rather than a whole element. This extends sections 1 to 3 and reverses nothing in them.
+
+- **Anchor.** A selection is saved as an ordinary element anchor (the smallest element holding the whole selection, with everything section 1 records) plus an optional `quote`: `{ exact, prefix, suffix, start, truncated? }`, shaped like the W3C text quote selector. `exact` is the selected text with whitespace collapsed; `prefix` and `suffix` are a little of the element's text on either side, used only to tell repeated occurrences apart; `start` is a last tie-breaker. Long selections keep their opening and set `truncated`; every layer clamps with a plain slice, never an ellipsis, so the saved words can match again. A malformed quote is dropped and the comment kept. The format stays version 1.
+- **Following a rewrite.** The element is found by the rules in section 2 and ADR 0006, unchanged. The words are then looked for only inside that element, or inside the element with the comment's `id` when the part itself was rewritten, never elsewhere on the page. Comparison folds whitespace, typographic quotes and apostrophes, dashes and the ellipsis character; letters, case and wording must match. One match wins; several are decided by the saved surrounding text, and when that cannot decide, the words count as lost. Found: the words are highlighted, even if the text around them or the markup under the id changed. Not found: the pin falls back to the element and the card says the words were rewritten. Element gone: the comment detaches as any comment does, and keeps its quote.
+- **The bridge.** Section 3's bridge gains two jobs. It reports the text the reviewer selects outside comment mode (once the selection settles; not for touch, inputs or editable regions; not again after a copy) and forwards a plain C while a selection exists. In comment mode it still swallows every press, and builds the selection itself from the caret under the pointer: a drag across words quotes them, and the second press of a double-click quotes the word under it. Preventing `pointerdown` also stops the browser from sending `mousedown` and `mouseup`, so this runs on pointer events. Highlights and margin pins are drawn by Roughdraft above the frame, like pins; the artifact is never edited.
+- **Handoff.** `element.quote` reaches the agent through `--json`, the watch event and the MCP tools without new plumbing. Terminal output leads a quoted comment with the words and moves the element to an `in:` line.
+
+Quoting by touch is not offered: on a phone, comment mode stays tap-to-pick, and a touch selection shows no Comment button. Quotes made elsewhere still render on a phone.
 
 ## Consequences
 

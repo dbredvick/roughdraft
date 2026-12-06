@@ -137,7 +137,7 @@ If you're running from the fork's checkout, use its `roughdraft-dev-<worktree>` 
 
 After the user clicks **I'm done** (or **Approve** if they made no changes), the command prints the open threads. Use the id, tag, visible text, and CSS selector to find the part of the page each thread refers to. A thread printed with "no id here or around it" landed on something without an id; give that part one in your next version.
 
-The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. Use `anchor.viewport.width` to reproduce the frame width the user saw when they pinned the comment. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
+The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. When the user selected words, `anchor.quote.exact` holds them: the comment is about those words inside that element. An `anchor` of `null` means the comment is about the whole page. Use `anchor.viewport.width` to reproduce the frame width the user saw when they pinned the comment. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
 
 After making changes, reply and resolve with `roughdraft reply` and `roughdraft resolve` (or the MCP tools `roughdraft_reply_to_comment` and `roughdraft_mark_resolved`) with the HTML file path, then open the artifact again. Run `roughdraft help html` for the details, including how to edit the review file directly.
 

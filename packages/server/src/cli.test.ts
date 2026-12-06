@@ -1107,6 +1107,11 @@ describe("cli", () => {
     expect(help).toContain(
       "id, selector, tag, text, html, rect, viewport, point",
     );
+    // Comments on selected words lead with the words.
+    expect(help).toContain('c2  "stream it as rows come back"');
+    expect(help).toContain(
+      "`quote` is present when the reviewer selected words",
+    );
   });
 
   it("teaches an agent to write a plan as an HTML artifact, with an example", async () => {
