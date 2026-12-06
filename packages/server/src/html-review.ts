@@ -15,9 +15,9 @@ const MAX_SELECTOR_LENGTH = 2_000;
 const MAX_TEXT_LENGTH = 500;
 const MAX_HTML_LENGTH = 1_000;
 const MAX_AUTHOR_LENGTH = 80;
-const MAX_ID_LENGTH = 200;
+export const MAX_ID_LENGTH = 200;
 const MAX_LABEL_LENGTH = 120;
-const MAX_PARTS = 2_000;
+export const MAX_PARTS = 2_000;
 
 export interface HtmlRect {
   x: number;

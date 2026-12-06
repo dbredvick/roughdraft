@@ -85,4 +85,27 @@ QA found that `<main><section id="summary">…</section></main>` lost its id. Th
 
 ## QA retest on PR #9: indentation in code
 
-QA un-indented one line inside a `<pre><code>` block, which moved `save_snapshot()` out of an `if`. Round 2 said "No changes to the page." because the fingerprint collapsed whitespace everywhere. Whitespace is now kept as content wherever the page renders it (`<pre>`, `<textarea>`, `white-space: pre…`). On the worktree CLI, the same edit now shows "Page: 1 changed." with the section listed. Replaying the five drafts from the real session gives exactly the counts reported above, so the change adds no noise. The same retest found the round label clipped to "Ro…" next to a long filename at 390 px. Now the filename truncates and "Round N" stays whole.
+QA un-indented one line inside a `<pre><code>` block, which moved `save_snapshot()` out of an `if`. Round 2 said "No changes to the page." because the fingerprint collapsed whitespace everywhere. That fix kept whitespace as content wherever the page rendered it (`<pre>`, `<textarea>`, `white-space: pre…`). On the worktree CLI, the same edit now shows "Page: 1 changed." with the section listed. Replaying the five drafts from the real session gives exactly the counts reported above, so the change adds no noise. The same retest found the round label clipped to "Ro…" next to a long filename at 390 px. Now the filename truncates and "Round N" stays whole.
+
+## Source fingerprint retest on PR #9
+
+I replayed QA's fixtures in Chrome through the worktree CLI. Each review pinned a real comment, handed it off with **I'm done**, used the CLI to reply and resolve, then reopened the file. Before this fix, the approval correction produced identical hashes and the unchanged responsive command produced two different hashes. Both failures reproduced on the prior head, `98bbc43`.
+
+| Reviewed edit | Reopened result |
+| --- | --- |
+| Move `save_snapshot()` outside a Python conditional by un-indenting it in `pre > code`. | The snapshot section was Changed. Its row jumped to the section. [Reopened view](html-planning-loop/indentation-round-2.png) |
+| Change “Click Approve .” to “Click Approve.” by deleting one space after `</strong>`. | Approval was Changed and the thread was resolved. [Reopened view](html-planning-loop/inline-spacing-round-2.png) |
+| Resolve the question about the responsive command and leave the HTML untouched. | Both desktop and phone showed one resolved thread and no page changes. The saved hashes matched even though the phone collapsed the command's indentation. [Desktop view](html-planning-loop/responsive-spacing-round-2.png) |
+
+The smoke test also finished reviews at all three width presets. The reviewer clicked a demo button on desktop that changed its text from Run to Running. Reopening reset the button. The source hashes for both the demo and the responsive command stayed identical across the three handoffs.
+
+I replayed all five saved Claude drafts using the new fingerprints and compared each transition with the recorded sidecars. Each draft compared with itself had zero changes.
+
+| Drafts | Previously changed | Now changed | Added | Removed | Moved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 → 2 | 54 | 58 | 14 | 4 | 0 |
+| 2 → 3 | 18 | 20 | 6 | 0 | 0 |
+| 3 → 4 | 8 | 9 | 7 | 0 | 0 |
+| 4 → 5 | 3 | 3 | 0 | 0 | 0 |
+
+The seven extra rows were parents of added or removed named children. On the first rewrite they were `plan`, `goals`, `design-messages-table` and `order`. The second added `goals` and `design`, and the third added `design`. Each parent's own non-whitespace content was identical. Adding or deleting lines for children changed the spacing between them. The drafts carry a stylesheet, so Roughdraft keeps that spacing when it cannot establish what a reader would see from the markup alone. Every part previously reported as changed still appeared.
