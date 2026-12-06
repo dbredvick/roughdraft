@@ -33,6 +33,11 @@ export interface CompleteReviewResult {
 
 export interface CompleteReviewOptions {
   overallComment?: string;
+  /**
+   * HTML artifacts only: the id-carrying parts of the page as the reviewer
+   * saw it, saved so the next round can show what the agent changed.
+   */
+  parts?: unknown[];
 }
 
 export interface ReviewWatchStatus {

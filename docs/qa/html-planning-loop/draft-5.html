@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan: comment on a text selection in HTML artifact review</title>
+<style>
+  :root { color-scheme: light; --ink: #1f1b16; --muted: #6b645b; --line: #e4dfd7; --accent: #2f6f5e; --soft: #f6f3ee; --yellow: #ffd000; --dark: #2b2420; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: var(--ink); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 48rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .5rem; }
+  h2 { font-size: 1.25rem; margin: 2.5rem 0 .75rem; padding-top: .5rem; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 1.5rem 0 .4rem; }
+  p, ul, ol { margin: 0 0 1rem; }
+  li { margin: .3rem 0; }
+  .meta { color: var(--muted); font-size: .9rem; margin-bottom: 1.5rem; }
+  .summary { background: var(--soft); border-radius: 10px; padding: 1rem 1.25rem; }
+  .options { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1rem; }
+  .option { border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
+  .option h4 { margin: .2rem 0 .4rem; font-size: 1rem; }
+  .option p:last-child { margin-bottom: 0; }
+  .option.chosen { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .tag { display: inline-block; font-size: .75rem; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+  .tag.alt { color: var(--muted); }
+  .table-wrap { overflow-x: auto; margin-bottom: 1rem; }
+  table { border-collapse: collapse; width: 100%; font-size: .93rem; }
+  th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; background: var(--soft); white-space: nowrap; }
+  figure { margin: 1rem 0 1.5rem; }
+  figcaption { color: var(--muted); font-size: .9rem; margin-top: .5rem; }
+  svg { max-width: 100%; height: auto; display: block; }
+  code { font: .88em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--soft); padding: .1em .3em; border-radius: 4px; }
+  pre { background: var(--soft); border-radius: 10px; padding: .9rem 1rem; overflow-x: auto; font: .85rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0 0 1rem; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  .added { background: #e6f4ea; display: inline-block; width: 100%; }
+
+  /* The mock of the three states. */
+  .mock { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; }
+  .panel { border: 1px solid var(--line); border-radius: 10px; padding: .75rem; background: #fbfaf8; font-size: .82rem; line-height: 1.5; position: relative; min-height: 13rem; }
+  .panel h4 { margin: 0 0 .5rem; font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .page { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: .6rem; }
+  .page.gutter { position: relative; padding-left: 1.75rem; }
+  .page.gutter .pin { position: absolute; left: .35rem; top: 1.85rem; }
+  .sel { background: #b4d5fe; }
+  .quote-hl { background: rgba(255, 208, 0, .38); box-shadow: 0 1px 0 var(--yellow); }
+  .btn { display: inline-flex; align-items: center; gap: .3rem; background: var(--dark); color: #fff; border-radius: 7px; padding: .2rem .55rem; font-weight: 600; font-size: .78rem; margin-top: .5rem; box-shadow: 0 6px 16px rgba(0,0,0,.25); }
+  .btn kbd { border: 1px solid rgba(255,255,255,.35); border-radius: 4px; padding: 0 .25rem; font: inherit; font-size: .65rem; opacity: .8; }
+  .composer, .card { background: #fff; border: 1px solid #dfdfdc; border-radius: 10px; padding: .5rem; margin-top: .6rem; box-shadow: 0 12px 28px rgba(57,47,38,.16); }
+  .chip { color: var(--muted); font-size: .74rem; border-left: 3px solid var(--yellow); padding-left: .4rem; margin-bottom: .4rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .field { border: 1px solid var(--line); border-radius: 6px; padding: .3rem .4rem; color: var(--muted); min-height: 2.2rem; }
+  .pin { display: inline-flex; width: 1.15rem; height: 1.15rem; align-items: center; justify-content: center; background: var(--yellow); color: var(--dark); border-radius: 50% 50% 50% 3px; font-size: .65rem; font-weight: 700; box-shadow: 0 0 0 1px rgba(43,36,32,.35); }
+  .note { color: var(--muted); font-size: .74rem; margin-top: .35rem; }
+
+  @media (max-width: 640px) {
+    main { padding-top: 1.5rem; }
+    h1 { font-size: 1.5rem; }
+    .options, .mock { grid-template-columns: 1fr; }
+    .panel { min-height: 0; }
+  }
+</style>
+</head>
+<body>
+<main id="plan">
+  <header id="intro">
+    <h1>Plan: comment on a text selection in HTML artifact review</h1>
+    <p class="meta">Draft 5 · revised after four reviews · nothing is implemented yet</p>
+    <p class="summary" id="summary">Today a reviewer can only pin a comment to a whole element: press <code>C</code>, click, type. That fits a dashboard or a mockup, where the thing you mean is a button or a chart. It is too coarse for a prose plan, where the thing you mean is one sentence inside a paragraph. I propose letting the reviewer <strong>comment on exactly the words they select</strong>: by dragging across them in comment mode, or by selecting normally outside it. The quote is saved as an optional <code>quote</code> on the existing element anchor, so the rules that already decide whether a comment survives a rewrite keep working, and the agent gets the exact words in the handoff.</p>
+  </header>
+
+  <section id="today">
+    <h2>What exists today</h2>
+    <p id="today-flow">The artifact runs in a sandboxed, opaque-origin iframe. A small bridge script injected by the server (<code>packages/server/bridge/html-artifact-bridge.js</code>) is the only Roughdraft code inside it. In comment mode it swallows the whole press and reports the clicked element as an anchor (selector, tag, text, opening HTML, nearby id, box, click point). The app draws the hover box, pins and composer above the frame and saves threads to <code>report.html.roughdraft.json</code>.</p>
+    <p id="today-gap">The gap: an anchor names an element, never a span of words. A comment like "this sentence overpromises" lands on a whole paragraph or list item, and the agent has to guess which sentence. The Markdown side already has select-then-comment (<code>selection-menu-action-comment</code> in <code>EditorContextMenu.tsx</code>), so HTML review is the odd one out.</p>
+    <p id="today-comment-mode">One constraint from the current code shapes the design: comment mode calls <code>preventDefault</code> on <code>pointerdown</code> and <code>mousedown</code>, so the browser cannot start a text selection while it is on. Outside comment mode, selection already works natively and nothing listens to it. The design below gets words selectable in comment mode without loosening that swallow.</p>
+  </section>
+
+  <section id="goals">
+    <h2>Goals and non-goals</h2>
+    <ul>
+      <li id="goal-select">Comment on exact words from wherever you already are: drag across them in comment mode, or select them normally outside it and use the Comment button.</li>
+      <li id="goal-see">The quoted words are visibly marked on the page (not just a pin), and the rail card shows the quote.</li>
+      <li id="goal-follow">A quote follows a rewrite when the words survive, and degrades honestly when they do not: the pin falls back to the element around it and the card says so. It never jumps to a look-alike.</li>
+      <li id="goal-agent">The agent receives the exact words in <code>roughdraft open</code> output, <code>--json</code>, and the MCP tools.</li>
+      <li id="nongoal-suggest">Not in scope: suggested edits, strikethroughs or any other change to the HTML. ADR 0005 says Roughdraft does not edit artifacts or offer text suggestions inside one, and this plan keeps that.</li>
+      <li id="nongoal-fuzzy">Not in scope: fuzzy matching, or searching the whole page for a quote whose container is gone. A short quote like "Pro" matching somewhere else is exactly the look-alike failure the anchoring rules exist to prevent.</li>
+      <li id="nongoal-touch">Not in v1: quoting words by touch. Phone review is element pins only: tap-to-pick in comment mode, as today. A selection made by touch offers no Comment button. Quotes made on a computer still show on a phone, with their highlight and pin, and the Mobile frame width on a computer gets the full feature, since that is a mouse.</li>
+      <li id="nongoal-surfaces">Not in scope: selections inside form fields, shadow roots or nested iframes. Picking is already limited to the outer document.</li>
+    </ul>
+  </section>
+
+  <section id="experience">
+    <h2>What the reviewer sees</h2>
+    <figure id="experience-mock">
+      <div class="mock">
+        <div class="panel" id="mock-select">
+          <h4>1. Select</h4>
+          <div class="page">Build the file on the server and <span class="sel">stream it as rows come back</span>, so large reports never stall.</div>
+          <span class="btn">Comment <kbd>C</kbd></span>
+          <p class="note">Outside comment mode. In comment mode there is no button: releasing the drag goes straight to step 2.</p>
+        </div>
+        <div class="panel" id="mock-compose">
+          <h4>2. Write</h4>
+          <div class="page">Build the file on the server and <span class="quote-hl">stream it as rows come back</span>, so large reports never stall.</div>
+          <div class="composer">
+            <div class="chip">“stream it as rows come back”</div>
+            <div class="field">What if the stream is cut off halfway?</div>
+          </div>
+        </div>
+        <div class="panel" id="mock-saved">
+          <h4>3. Saved</h4>
+          <div class="page gutter"><span class="pin">1</span>Build the file on the server and <span class="quote-hl">stream it as rows come back</span>, so large reports never stall.</div>
+          <div class="card">
+            <div class="chip">“stream it as rows come back”</div>
+            <div><strong>Me</strong><br>What if the stream is cut off halfway?</div>
+          </div>
+        </div>
+      </div>
+      <figcaption>The same composer, pin and rail card as an element comment. The differences are a quote where the <code>&lt;tag&gt;</code> chip was, a highlight over the words, and the pin sitting in the margin beside the line the quote starts on, so it never covers what you quoted.</figcaption>
+    </figure>
+    <ol>
+      <li id="step-select">Two ways in, same result. <strong>In comment mode</strong> a click still picks an element, a drag across words selects them and opens the composer when you let go, and a double-click quotes the word under the pointer. <strong>Outside comment mode</strong> you select the way you would on any page (drag, double-click a word, shift-arrow), and after a short pause a small <strong>Comment</strong> button appears at the end of the selection. Click it, or press <code>C</code>.</li>
+      <li id="step-open">The composer is the existing one. Its chip shows the quote instead of <code>&lt;p&gt; text</code>. The native selection is cleared and replaced by Roughdraft's own yellow highlight, so the words stay marked while focus is in the textarea.</li>
+      <li id="step-saved">After submitting, the words keep a highlight and get a numbered pin in the margin, level with the first line of the quote. The rail card leads with the quote. Hovering or selecting the card or pin strengthens the highlight and scrolls it into view.</li>
+      <li id="step-rewritten">After the agent rewrites the page: if the words are still there, the highlight is on them. If they were rewritten, the pin sits on the element around them and the card says <em>"The words you quoted were rewritten. The pin marks the part around them."</em> If the element is gone too, the thread detaches exactly as today, and the card still shows the quote.</li>
+      <li id="step-empty-copy">The empty rail copy changes from "Choose Comment or press C, then select a part of the page." to something like "Press C, then click a part of the page or drag across the words you mean."</li>
+    </ol>
+  </section>
+
+  <section id="decisions">
+    <h2>Decisions (both settled in review)</h2>
+
+    <h3 id="decision-mode-title">A. Where selecting works (decided in review)</h3>
+    <div class="options" id="decision-mode">
+      <article class="option" id="option-mode-outside">
+        <span class="tag alt">Was my recommendation</span>
+        <h4>Outside comment mode only</h4>
+        <p>Select text any time, button appears. Comment mode stays click-an-element only.</p>
+        <p>You pointed out the cost I underweighted: you review in comment mode, so this makes you leave it to quote words and gives you two modes to learn.</p>
+      </article>
+      <article class="option chosen" id="option-mode-both">
+        <span class="tag">Decided</span>
+        <h4>Drag-to-select inside comment mode, and select outside it</h4>
+        <p>In comment mode a click picks an element and a drag selects words, opening the composer on release. Outside comment mode, selecting shows the Comment button.</p>
+        <p>My worry was that allowing drags means letting presses through to the page (native <code>&lt;select&gt;</code> menus opening, inputs taking focus, images dragging). The design below avoids that: the bridge keeps swallowing every press and builds the selection itself. See <a href="#design-commentmode-title">Dragging across words in comment mode</a>.</p>
+      </article>
+    </div>
+
+    <h3 id="decision-highlight-title">B. How saved quotes are marked on the page (decided in review)</h3>
+    <div class="options" id="decision-highlight">
+      <article class="option chosen" id="option-highlight-always">
+        <span class="tag">Decided</span>
+        <h4>Faint highlight always, strong on hover</h4>
+        <p>Open quote threads keep a light yellow wash over their words plus the numbered pin in the margin. Hovering or selecting the card or pin strengthens it.</p>
+        <p>You can see which words each comment is about while reading, the way the Markdown editor shows comment highlights. Costs a little visual noise on a designed page.</p>
+      </article>
+      <article class="option" id="option-highlight-hover">
+        <span class="tag alt">Considered</span>
+        <h4>Pin only, highlight on hover</h4>
+        <p>Only the pin is persistent. The words light up when the card or pin is hovered or selected.</p>
+        <p>Keeps the artifact pristine, but with the pin now in the margin, two comments on one line look identical until you hover each.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="design">
+    <h2>Design</h2>
+
+    <h3 id="design-anchor-title">The anchor gains an optional quote</h3>
+    <p id="design-anchor">A selection comment is an element comment plus a quote. The element is the smallest one that contains the whole selection (the range's common ancestor). Everything already saved about an element stays: <code>id</code>, <code>selector</code>, <code>tag</code>, <code>text</code>, <code>html</code>, the context fields, <code>rect</code>, <code>viewport</code>, <code>point</code>. The new part is <code>quote</code>, shaped like the W3C text quote selector that Hypothesis and similar tools use:</p>
+<pre id="design-anchor-example"><code>"anchor": {
+  "id": "option-server",
+  "selector": "#option-server &gt; p:nth-of-type(1)",
+  "tag": "p",
+  "text": "Build the file on the server and stream it as rows come back, so large…",
+  "html": "&lt;p&gt;Build the file on the server and stream it as rows…",
+<span class="added">  "quote": {</span>
+<span class="added">    "exact": "stream it as rows come back",</span>
+<span class="added">    "prefix": "Build the file on the server and ",</span>
+<span class="added">    "suffix": ", so large reports never stall.",</span>
+<span class="added">    "start": 33</span>
+<span class="added">  },</span>
+  "rect": { "x": 96, "y": 412, "width": 640, "height": 52 },
+  "viewport": { "width": 1280, "height": 822 },
+  "point": { "x": 0.42, "y": 0.1 }
+}</code></pre>
+    <ul>
+      <li id="design-anchor-exact"><code>exact</code> is the selected text with whitespace collapsed. <code>prefix</code> and <code>suffix</code> are a short run of the text on either side inside the container, used only to tell two occurrences apart. <code>start</code> is where the quote began in the container's text, a last tie-breaker hint.</li>
+      <li id="design-anchor-point"><code>point</code> records where the selection started inside the container's box, so the pin has a sensible place when the words are later rewritten and it falls back to the container.</li>
+      <li id="design-anchor-cap">The quote is capped like every other field that comes out of the frame. A selection longer than the cap keeps its opening and sets <code>truncated: true</code>; the highlight then covers the saved part. The server must clamp it with a plain slice: the existing <code>truncate()</code> helper swaps the last character for an ellipsis, which would stop the quote from ever matching again.</li>
+      <li id="design-anchor-version"><code>quote</code> is one optional field on the anchor and the format stays <code>version: 1</code>, because that is the least code, not to protect old files. A thread without it is an element comment. No migration and no compatibility work is planned.</li>
+    </ul>
+
+    <h3 id="design-commentmode-title">Dragging across words in comment mode</h3>
+    <p id="design-commentmode-intro">Comment mode's promise is that the artifact does not react to anything you do in it, and a lot of QA went into that (disclosure buttons, forms, repeated controls). So the swallow stays exactly as it is: every press event is still prevented and stopped before the page sees it. Because that also stops the browser from starting a selection, the bridge builds the selection itself:</p>
+    <ul>
+      <li id="design-commentmode-caret">On press, the bridge notes the text position under the pointer (<code>document.caretPositionFromPoint</code>, or <code>caretRangeFromPoint</code> where that is what the browser has). Once the pointer has clearly moved, it sets the document's selection from that position to the one under the pointer, on every move. The browser paints it like any selection.</li>
+      <li id="design-commentmode-release">On release with visible text selected, the bridge reports it as a <code>pick</code> whose anchor carries a <code>quote</code>, and the composer opens through today's pick path. The click the browser fires afterwards is not treated as an element pick.</li>
+      <li id="design-commentmode-click">A press that does not move, or a drag that ends with no text selected (across an image, say), is today's click: it picks the element.</li>
+      <li id="design-commentmode-hover">The element hover box hides while a drag is selecting, so it does not fight the selection for attention.</li>
+      <li id="design-commentmode-dblclick">A double-click quotes the word under the pointer. What you see, in order:
+        <ol>
+          <li id="dblclick-see-first">First click: the composer opens beside the pointer, exactly as any click in comment mode does today. Its chip names the paragraph and the paragraph has the yellow box it already had from hovering.</li>
+          <li id="dblclick-see-second">Second press, a fraction of a second later: the composer does not move, close or lose focus. Two things change inside the same frame: the chip's text becomes the quoted word, and the hover box around the paragraph gives way to a highlight on the word (the hover box stays hidden while a quote is being written, so the word is the only thing marked). The draft pin moves to the margin.</li>
+        </ol>
+        So it is one composer that narrows its target, not one that closes and another that opens. The swap happens on the second press rather than its release. The composer has no entrance animation today; I would give it a short fade-in as part of this, so that on a quick double-click the swap lands while it is still appearing. The bridge finds the word with the browser's own word boundaries, so it takes what a native double-click would. Once you have typed anything, the target stays fixed as it does today. A double-click where there is no word (an image, a gap) leaves the element comment from the first click.</li>
+      <li id="design-commentmode-dblclick-alt">Decided in review: the swap is the design, and it gets judged by feel in the spike build. There will be no version where a click on text waits to see whether a second click follows; that wait would sit on every paragraph pick. If the swap reads badly in the spike build, the double-click is dropped and the drag stays.</li>
+      <li id="design-commentmode-limits">What this still gives up compared with native selection in comment mode: triple-click does not take a paragraph, and dragging past the frame's edge does not auto-scroll. Both work outside comment mode, where selection is native.</li>
+      <li id="design-commentmode-touch">On touch, a drag scrolls the page, so comment mode stays tap-to-pick there, and v1 does not offer quoting by touch at all. Phone review is element pins only.</li>
+      <li id="design-commentmode-rejected">The alternative I rejected: stop preventing the default on <code>mousedown</code> so the browser selects natively. That lets native <code>&lt;select&gt;</code> menus open, inputs take focus and fire the artifact's focus handlers, and links and images start dragging, each needing its own guard and its own QA.</li>
+    </ul>
+
+    <figure id="design-dblclick-mock">
+      <div class="mock" style="grid-template-columns: 1fr 1fr;">
+        <div class="panel" id="mock-dblclick-first">
+          <h4>First click</h4>
+          <div class="page" style="box-shadow: 0 0 0 2px var(--yellow), 0 0 0 3px var(--dark);">Build the file on the server and stream it as rows come back, so large reports never stall.</div>
+          <div class="composer">
+            <div class="chip" style="border-left-color: var(--line);"><code>&lt;p&gt;</code> Build the file on the server and…</div>
+            <div class="field">Leave a comment</div>
+          </div>
+        </div>
+        <div class="panel" id="mock-dblclick-second">
+          <h4>Second press, same composer</h4>
+          <div class="page">Build the file on the server and <span class="quote-hl">stream</span> it as rows come back, so large reports never stall.</div>
+          <div class="composer">
+            <div class="chip">“stream”</div>
+            <div class="field">Leave a comment</div>
+          </div>
+        </div>
+      </div>
+      <figcaption>A double-click on "stream" in comment mode. The composer stays where it opened and keeps focus. Only its chip and the marking on the page change.</figcaption>
+    </figure>
+
+    <h3 id="design-capture-title">Selecting outside comment mode</h3>
+    <ul>
+      <li id="design-capture-settle">The bridge listens for <code>selectionchange</code> and reports once the selection has settled (pointer released, or a key released for keyboard selection), not on every drag frame.</li>
+      <li id="design-capture-copy">Selecting to copy should not be interrupted. The Comment button fades in only after the selection has sat for a short pause (tuned by feel in the hands-on pass, long enough that select-then-copy never sees it). And the bridge listens for the page's <code>copy</code> event: once you copy a selection, its button stays away until the selection changes.</li>
+      <li id="design-capture-text">The quote text comes from walking the text nodes inside the range, skipping <code>script</code> and <code>style</code>, rather than from <code>Selection.toString()</code>. Re-finding uses the same walk, so capture and lookup agree by construction, including around hidden text. Comment-mode drags use the same function.</li>
+      <li id="design-capture-ignore">Nothing is reported for a collapsed selection, one with no visible text, one inside an input, textarea or contenteditable region, or one made by touch (the bridge knows which kind of pointer last pressed).</li>
+      <li id="design-capture-shortcut">Selecting text moves keyboard focus into the frame, where the app's <code>C</code> handler cannot hear it. So the bridge forwards a plain <code>C</code> (no modifiers, so copy still works) only while a reportable selection exists, and swallows that one key.</li>
+    </ul>
+
+    <h3 id="design-refind-title">Finding the quote again</h3>
+    <p id="design-refind-intro">The bridge first locates the element the words were in, using the rules it has today, untouched. That decides where to search. Then it looks for the words there.</p>
+    <figure id="design-refind-diagram">
+      <svg viewBox="0 0 730 365" role="img" aria-label="Decision flow for finding a quote again after a rewrite">
+        <defs><marker id="refind-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6b645b"/></marker></defs>
+        <g font-family="system-ui, sans-serif" font-size="13" fill="#1f1b16">
+          <rect x="20" y="20" width="240" height="56" rx="8" fill="#eaf3f0" stroke="#2f6f5e"/>
+          <text x="140" y="43" text-anchor="middle">1. Is the element the words were</text>
+          <text x="140" y="61" text-anchor="middle">in still found by today's rules?</text>
+
+          <rect x="20" y="150" width="240" height="56" rx="8" fill="#eaf3f0" stroke="#2f6f5e"/>
+          <text x="140" y="173" text-anchor="middle">2. Does the comment hold an id</text>
+          <text x="140" y="191" text-anchor="middle">that is still on the page?</text>
+
+          <rect x="20" y="290" width="240" height="60" rx="8" fill="#f6f3ee" stroke="#e4dfd7"/>
+          <text x="140" y="315" text-anchor="middle" font-weight="600">Detached, as today</text>
+          <text x="140" y="333" text-anchor="middle" fill="#6b645b">Card and handoff keep the quote</text>
+
+          <rect x="420" y="85" width="280" height="76" rx="8" fill="#eaf3f0" stroke="#2f6f5e"/>
+          <text x="560" y="109" text-anchor="middle">3. Are the quoted words in there?</text>
+          <text x="560" y="127" text-anchor="middle" fill="#6b645b">Once, or one occurrence fits the</text>
+          <text x="560" y="145" text-anchor="middle" fill="#6b645b">text saved on either side</text>
+
+          <rect x="330" y="290" width="180" height="60" rx="8" fill="#fff8d6" stroke="#ffd000"/>
+          <text x="420" y="315" text-anchor="middle" font-weight="600">Highlight on the words</text>
+          <text x="420" y="333" text-anchor="middle" fill="#6b645b">Pin in the margin</text>
+
+          <rect x="530" y="290" width="180" height="60" rx="8" fill="#f6f3ee" stroke="#e4dfd7"/>
+          <text x="620" y="315" text-anchor="middle" font-weight="600">Pin on what was searched</text>
+          <text x="620" y="333" text-anchor="middle" fill="#6b645b">"Words were rewritten"</text>
+
+          <g stroke="#6b645b" stroke-width="1.5" marker-end="url(#refind-arrow)" fill="none">
+            <path d="M140,76 V146"/>
+            <path d="M140,206 V286"/>
+            <path d="M260,48 H600 V81"/>
+            <path d="M260,178 H480 V165"/>
+            <path d="M540,161 V235 H420 V286"/>
+            <path d="M650,161 V286"/>
+          </g>
+          <text x="150" y="116"><tspan font-weight="700">No</tspan><tspan fill="#6b645b"> to 1</tspan></text>
+          <text x="150" y="251"><tspan font-weight="700">No</tspan><tspan fill="#6b645b"> to 2</tspan></text>
+          <text x="272" y="40"><tspan font-weight="700">Yes</tspan><tspan fill="#6b645b"> to 1: search that element</tspan></text>
+          <text x="272" y="198"><tspan font-weight="700">Yes</tspan><tspan fill="#6b645b"> to 2: search the</tspan></text>
+          <text x="272" y="215" fill="#6b645b">element with the id</text>
+          <text x="430" y="268"><tspan font-weight="700">Yes</tspan><tspan fill="#6b645b"> to 3</tspan></text>
+          <text x="660" y="230"><tspan font-weight="700">No</tspan><tspan fill="#6b645b"> to 3</tspan></text>
+        </g>
+      </svg>
+      <figcaption>Three numbered questions, three outcomes. Every arrow says which question it answers and how. Words that are found but not laid out right now (a closed disclosure, a different frame width) show the existing hidden note instead of a highlight.</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table id="design-refind-table">
+        <thead><tr><th>What the agent did</th><th>What you see</th></tr></thead>
+        <tbody>
+          <tr id="refind-found"><td>Left the sentence alone, or edited around it</td><td>Highlight on the words.</td></tr>
+          <tr id="refind-id-rescue"><td>Rewrapped or restructured the markup under an id, keeping the sentence</td><td>Highlight on the words. Element comments cannot manage this today; they widen to the id.</td></tr>
+          <tr id="refind-lost-words"><td>Rewrote the sentence</td><td>Pin on the element around it, with the "words were rewritten" note.</td></tr>
+          <tr id="refind-hidden"><td>Nothing, but the words are inside a closed disclosure or a layout not showing</td><td>The existing hidden note. Highlight returns when the words do.</td></tr>
+          <tr id="refind-detached"><td>Removed the element, and no id was near</td><td>Detached, as today, with the quote still on the card.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li id="design-refind-whitespace">Matching compares a folded form of the text, so the things agents change without meaning to do not break a quote: whitespace and line wrapping, straight versus curly quotes and apostrophes, hyphen versus en and em dashes, three dots versus the ellipsis character, and non-breaking spaces. Letters, case and wording still have to match exactly. The saved <code>exact</code> stays as you saw it; folding happens only when comparing.</li>
+      <li id="design-refind-live">Within one loaded document the bridge holds the located range live, the same way it treats a found element as authoritative, and only searches again when the range collapses or leaves the document. That avoids re-walking a section's text on every mutation of an animated page.</li>
+    </ul>
+
+    <h3 id="design-messages-title">What crosses the sandbox boundary</h3>
+    <figure id="design-messages-diagram">
+      <svg viewBox="0 0 700 300" role="img" aria-label="Message flow between the artifact frame, the Roughdraft app and the sidecar file for a text selection comment">
+        <defs><marker id="plan-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6b645b"/></marker></defs>
+        <g font-family="system-ui, sans-serif" font-size="13" fill="#1f1b16">
+          <rect x="10" y="10" width="190" height="36" rx="8" fill="#f6f3ee" stroke="#e4dfd7"/>
+          <text x="105" y="33" text-anchor="middle" font-weight="600">Artifact frame (bridge)</text>
+          <rect x="255" y="10" width="190" height="36" rx="8" fill="#eaf3f0" stroke="#2f6f5e"/>
+          <text x="350" y="33" text-anchor="middle" font-weight="600">Roughdraft app</text>
+          <rect x="500" y="10" width="190" height="36" rx="8" fill="#f6f3ee" stroke="#e4dfd7"/>
+          <text x="595" y="33" text-anchor="middle" font-weight="600">Server and sidecar</text>
+          <g stroke="#e4dfd7" stroke-dasharray="4 4">
+            <line x1="105" y1="46" x2="105" y2="290"/><line x1="350" y1="46" x2="350" y2="290"/><line x1="595" y1="46" x2="595" y2="290"/>
+          </g>
+          <g stroke="#6b645b" stroke-width="1.5" marker-end="url(#plan-arrow)">
+            <line x1="105" y1="85" x2="346" y2="85"/>
+            <line x1="350" y1="135" x2="109" y2="135"/>
+            <line x1="105" y1="185" x2="346" y2="185"/>
+            <line x1="350" y1="235" x2="591" y2="235"/>
+            <line x1="350" y1="275" x2="109" y2="275"/>
+          </g>
+          <text x="228" y="76" text-anchor="middle">selection: anchor + rects</text>
+          <text x="228" y="103" text-anchor="middle" fill="#6b645b" font-size="12">shows the Comment button</text>
+          <text x="228" y="126" text-anchor="middle">track draft, clear-selection</text>
+          <text x="228" y="153" text-anchor="middle" fill="#6b645b" font-size="12">reviewer clicked Comment</text>
+          <text x="228" y="176" text-anchor="middle">anchors: rect + quoteRects</text>
+          <text x="228" y="203" text-anchor="middle" fill="#6b645b" font-size="12">highlight and composer placed</text>
+          <text x="472" y="226" text-anchor="middle">POST thread: body + anchor</text>
+          <text x="472" y="253" text-anchor="middle" fill="#6b645b" font-size="12">only after typing and submit</text>
+          <text x="228" y="266" text-anchor="middle">track c1 (anchor with quote)</text>
+        </g>
+      </svg>
+      <figcaption>The path outside comment mode. A comment-mode drag skips the first two arrows: it arrives as a <code>pick</code> and the composer opens at once. The comment body never enters the frame. The quote goes back in only as text the artifact already contains.</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table id="design-messages-table">
+        <thead><tr><th>Message</th><th>Direction</th><th>Change</th></tr></thead>
+        <tbody>
+          <tr id="msg-pick"><td><code>pick</code></td><td>frame to app</td><td>Its anchor may carry <code>quote</code>, when a comment-mode drag or double-click selected words. A double-click's pick is marked as refining the one before it, which lets it replace an empty draft's target instead of nudging. The bridge sends no pick for the second click of a double-click.</td></tr>
+          <tr id="msg-selection"><td><code>selection</code></td><td>frame to app</td><td>New. The anchor (with <code>quote</code>) and the selection's line boxes, or <code>null</code> when the selection clears or is copied. Re-sent on scroll and resize so the button follows.</td></tr>
+          <tr id="msg-shortcut"><td><code>comment-selection</code></td><td>frame to app</td><td>New. The reviewer pressed <code>C</code> with a live selection.</td></tr>
+          <tr id="msg-anchors"><td><code>anchors</code></td><td>frame to app</td><td>Each position may add <code>quoteRects</code> (line boxes of the located words, merged per line and capped) and <code>gutterX</code> (the left edge of the text block the quote starts in, for the margin pin), or <code>quoteLost: true</code>. When the words are found, <code>rect</code> is their bounding box, so reveal and the existing highlight path keep working.</td></tr>
+          <tr id="msg-track"><td><code>track</code></td><td>app to frame</td><td>Anchors carry <code>quote</code>.</td></tr>
+          <tr id="msg-clear"><td><code>clear-selection</code></td><td>app to frame</td><td>New. Sent when the composer opens, so the native selection does not sit under Roughdraft's highlight.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p id="design-trust">The trust model does not change. Artifact scripts can forge a <code>selection</code> message just as they can forge a <code>pick</code>; the worst outcome is a Comment button or composer the reviewer did not ask for, and nothing is saved until they type and submit. <code>parseFrameMessage</code> validates and clamps the new fields like the rest, and the server validates the anchor again on save. The quote is rendered as text, never as HTML.</p>
+
+    <h3 id="design-app-title">App</h3>
+    <ul>
+      <li id="design-app-state"><code>HtmlArtifactWorkspace</code> keeps a pending selection (anchor and rects) alongside the draft. It is dropped when the frame leaves the artifact, when comment mode turns on, and when a draft opens. While a draft is open, new selections show no button, so the reviewer can still select text to copy into their comment.</li>
+      <li id="design-app-overlay"><code>ArtifactFrame</code> draws the Comment button and the quote highlights in the existing overlay, multiplying by the frame scale like pins do. Highlights are <code>pointer-events: none</code>, so the artifact stays fully interactive underneath. The button uses the existing shadcn <code>Button</code>.</li>
+      <li id="design-app-pin">A quote's pin sits in the margin: just left of the text block the quote starts in, level with its first line, so it never covers the words. Where the text runs to the frame's edge and there is no margin (a phone layout), the pin is clamped to the edge and overlaps the page's padding rather than disappearing. It sits outside the thin bar that marks a changed part, so the two do not stack. Element comments keep their pin where you clicked. When the words are lost the pin falls back to <code>pinPoint(rect, anchor.point)</code> on the container, which is today's code path.</li>
+      <li id="design-app-chip"><code>ElementChip</code> gains a quote form, used by the composer and the rail card. The rail card adds the "words were rewritten" note next to the existing widened, hidden and detached notes.</li>
+    </ul>
+
+    <h3 id="design-handoff-title">Server and handoff</h3>
+    <ul>
+      <li id="design-handoff-normalize"><code>normalizeAnchor</code> in <code>html-review.ts</code> accepts and clamps <code>quote</code>, and drops it if <code>exact</code> is empty or it is not an object. The thread routes and the lock need no change.</li>
+      <li id="design-handoff-terminal">In terminal output a quoted thread leads with the quote, since that is what the agent needs most. The element moves down to an <code>in:</code> line. Element comments print as they do today.</li>
+    </ul>
+<pre id="design-handoff-example"><code><span class="added">c1  "stream it as rows come back"</span>
+<span class="added">    in: &lt;p&gt; "Build the file on the server and stream it as rows come back, so…"</span>
+    id: option-server
+    selector: #option-server &gt; p:nth-of-type(1)
+    seen at: 1280px wide
+    user: What if the stream is cut off halfway?</code></pre>
+    <ul>
+      <li id="design-handoff-json"><code>--json</code> and the MCP tools already pass the whole anchor through as <code>element</code>, so <code>element.quote</code> arrives with no new plumbing. The work is telling agents what it means: <code>roughdraft help html</code>, the three MCP tool descriptions, <code>prompt.md</code>, <code>setup.md</code> and the README.</li>
+    </ul>
+  </section>
+
+  <section id="adr">
+    <h2>ADR alignment</h2>
+    <ul>
+      <li id="adr-0005-extends">This extends ADR 0005 and does not reverse anything in it. Section 1 (anchor fields) and section 2 (how pins follow a rewrite) need a dated clarification describing <code>quote</code> and the lookup above, and section 3's description of what the bridge does needs two additions: it reports the text the reviewer selected, and in comment mode it turns a drag into a selection itself while still swallowing the press. I would write that clarification in the same change.</li>
+      <li id="adr-0005-boundary">"Roughdraft does not edit HTML, sanitize it, or offer text suggestions inside an artifact" stays true. A comment on a quote is still a comment.</li>
+      <li id="adr-others">ADRs 0001 to 0004 are unaffected: one file at a time, Markdown keeps CriticMarkup, no new state outside the sidecar.</li>
+    </ul>
+  </section>
+
+  <section id="files">
+    <h2>Proposed file changes</h2>
+    <div class="table-wrap">
+      <table id="files-table">
+        <thead><tr><th>File</th><th>Change</th></tr></thead>
+        <tbody>
+          <tr id="file-bridge"><td><code>packages/server/bridge/html-artifact-bridge.js</code></td><td>Describe a selection as an anchor with a quote; locate a quote inside a container or id owner, with folded comparison; build a selection from a comment-mode drag or double-click; skip selections made by touch; report <code>selection</code>, <code>quoteRects</code>, <code>gutterX</code>, <code>quoteLost</code>; handle <code>clear-selection</code> and <code>copy</code>; forward <code>C</code> on a live selection. Expose the describe and locate functions on <code>__roughdraftArtifactBridge</code> for tests.</td></tr>
+          <tr id="file-protocol"><td><code>packages/app/src/html-artifact/artifact-protocol.ts</code></td><td><code>quote</code> on <code>ElementAnchor</code>; parse the new messages and position fields; a helper for where a quote's pin sits.</td></tr>
+          <tr id="file-workspace"><td><code>packages/app/src/html-artifact/HtmlArtifactWorkspace.tsx</code></td><td>Pending-selection state, opening a draft from it, passing <code>quote</code> in <code>track</code>, sending <code>clear-selection</code>.</td></tr>
+          <tr id="file-frame"><td><code>packages/app/src/html-artifact/ArtifactFrame.tsx</code></td><td>Selection Comment button with its pause, quote highlights, margin pin placement, quote form of the chip.</td></tr>
+          <tr id="file-rail"><td><code>packages/app/src/html-artifact/ArtifactCommentRail.tsx</code></td><td>Quote on the card, "words were rewritten" note, empty-state copy.</td></tr>
+          <tr id="file-review"><td><code>packages/server/src/html-review.ts</code></td><td><code>quote</code> on <code>HtmlElementAnchor</code>, validation, quote-first terminal output for quoted threads.</td></tr>
+          <tr id="file-cli"><td><code>packages/server/src/cli.ts</code>, <code>mcp.ts</code></td><td><code>help html</code> and tool descriptions explain <code>quote</code>. One line in the plan guide that reviewers can comment on a selection.</td></tr>
+          <tr id="file-docs"><td><code>docs/adr/0005-html-artifact-review.md</code>, <code>README.md</code>, <code>packages/app/public/prompt.md</code>, <code>setup.md</code>, <code>docs/spec/ui-state-screenshot-guide.md</code></td><td>ADR clarification; agent-facing docs; new screenshot states (comment-mode drag, selection button, composer with quote, saved quote with margin pin, words rewritten).</td></tr>
+          <tr id="file-tests"><td>Tests listed below, plus a prose fixture in <code>packages/app/e2e/fixtures/</code></td><td>The pricing dashboard fixture has almost no running text, so the e2e needs a small plan-like page with ids, a native <code>&lt;select&gt;</code> and a click counter to prove comment mode still swallows presses.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tests">
+    <h2>Test strategy</h2>
+    <p id="tests-intro">The rule from the Test Desiderata as it applies here: the matching logic is pure DOM and text, so it gets many fast cases in jsdom. Geometry, caret-from-point and the sandbox boundary are the product behavior, and jsdom has no layout, so those get real-browser tests rather than mocked rects pretending to prove them.</p>
+    <div class="table-wrap">
+      <table id="tests-table">
+        <thead><tr><th>Where</th><th>What it proves</th></tr></thead>
+        <tbody>
+          <tr id="test-bridge"><td><code>test/html-artifact-bridge.test.ts</code> (jsdom)</td><td>A new group against a real DOM: a selection inside one paragraph, across inline tags, across two blocks; re-found after whitespace reformatting and after quotes, dashes and ellipses were swapped for their typographic twins; a changed word is not matched; the right one of a repeated phrase chosen by context; words that moved inside the same id'd paragraph, with different text around them, found at their new place; words that moved out to another paragraph reported lost, since only the id's element is searched; ambiguous without context reports lost rather than guessing; words rewritten falls back to the container; id owner rescue when the container markup changed; truncated long selection; selections in inputs ignored. Asserted through the located range's text, not internals.</td></tr>
+          <tr id="test-protocol"><td><code>artifact-protocol.test.ts</code></td><td>Well-formed <code>selection</code> and quoted <code>pick</code> accepted; malformed or oversized quote dropped or clamped; <code>quoteRects</code> capped.</td></tr>
+          <tr id="test-server"><td><code>html-review.test.ts</code>, <code>cli.test.ts</code>, <code>mcp.test.ts</code></td><td>Quote round-trips through disk unchanged; a capped quote is not given an ellipsis; a bad quote is dropped while the thread is kept; terminal output and MCP feedback carry it.</td></tr>
+          <tr id="test-workspace"><td><code>test/html-artifact-workspace.test.tsx</code></td><td>A selection message shows the button; clicking it opens the composer with the quote and posts the anchor with <code>quote</code>; a cleared or copied selection hides it; a quoted pick opens the composer directly; a double-click's pick retargets an empty draft to the word but only nudges once text has been typed; selections from a frame that left the artifact are ignored; the rail says so when the words are lost.</td></tr>
+          <tr id="test-e2e"><td><code>e2e/html-artifact-review.spec.ts</code> (Chromium, the comment-mode case tagged <code>@smoke</code>)</td><td><strong>Comment mode:</strong> drag across words in the sandboxed frame, the composer opens with that quote; the page's click counter did not move and its <code>&lt;select&gt;</code> did not open; a plain click still picks the element; a double-click on a word turns the element composer into one quoting that word. <strong>Outside:</strong> double-click a word, Comment appears, submit. <strong>Both:</strong> the sidecar holds the quote; the highlight's box lines up with the words' own box inside the frame and the pin is left of it, at scaled Desktop and at Mobile width. Rewrite the file keeping the id but restructuring the paragraph and curling its quotes: highlight follows. <strong>Words that move:</strong> rewrite the whole file so the paragraph keeps its id but its sentences are reordered and a new one is added in front, leaving the quoted words at a different place with different text on either side: the highlight and the margin pin move to where the words are now. Rewrite the words: card says so, pin on the container. I'm done: the watch event's <code>feedback[0].element.quote.exact</code> is the quote.</td></tr>
+          <tr id="test-realistic"><td>Hands-on, before handoff</td><td>Open a real plan through <code>roughdraft-dev-&lt;worktree&gt;</code> in Chrome: comment-mode drag and double-click, then drag, double-click and keyboard selection outside it; select-then-copy to tune the button's pause; a dark artifact for highlight contrast; confirm the terminal prints the quote. <strong>Phone-width pass:</strong> phone review is element pins only in v1, so this pass checks that the feature is cleanly absent on touch and that nothing regressed. At a 375px window with touch emulation: a tap in comment mode still picks, a touch selection shows no Comment button, and a quote made on a computer shows its highlight and margin pin on text that runs to the edge, in the page and in the comments sheet. Then the same in mobile Safari through the iOS Simulator against the local server, for real long-press selection and scrolling in comment mode. If the Simulator is not available on the machine, I will say so in the summary as an open gap rather than call emulation enough. <code>slog</code> on the thread save path to confirm what the server received and stored. Then <code>pnpm check</code> and <code>pnpm test:smoke</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="risks">
+    <h2>Risks</h2>
+    <ul>
+      <li id="risk-synthetic">The comment-mode drag is a selection Roughdraft builds, not the browser's, so it is the newest and least proven code here. It depends on caret-from-point behaving inside the sandboxed, scaled frame, which I have not run yet. That is why it is the first implementation step, timeboxed, with the results that kill it written down under the implementation order.</li>
+      <li id="risk-artifact-selection">Artifacts that manage selection themselves (code editors, pages with <code>user-select: none</code>, apps that clear the selection on mouseup) may never produce a settled selection. Element comments still work there, so the fallback is today's behavior.</li>
+      <li id="risk-noise">Outside comment mode, a Comment button on every selection could annoy someone selecting only to copy. The pause before it appears and hiding it after a copy are aimed at exactly that. It also takes no focus and goes away with the selection. In comment mode there is no button at all.</li>
+      <li id="risk-touch">Touch is where quoting would most likely break (the system's selection callout, drag meaning scroll), so v1 leaves it out: phone review is element pins only. The remaining risk is smaller: quotes made on a computer still have to render well on a phone, and the bridge has to tell a touch selection from a mouse one reliably. The phone pass in the test plan covers both.</li>
+      <li id="risk-multiblock">A selection across several blocks takes their common ancestor as its container, often a whole section. Without an id, that container is matched by its full text and markup, so any rewrite inside it detaches the thread. With ids, as plans are written, it holds. Agents already get told when a comment had no id.</li>
+      <li id="risk-performance">Long documents with many quoted threads: holding ranges live keeps the per-frame cost to reading rectangles, the same order of work as today's pins.</li>
+    </ul>
+  </section>
+
+  <section id="order">
+    <h2>Suggested implementation order</h2>
+    <ol>
+      <li id="order-spike">Spike the comment-mode drag in real Chromium first, timeboxed to one hour: caret-from-point inside the sandboxed frame, at scaled Desktop and at Mobile width, with the press still swallowed, plus the word under a double-click. Any one of these results kills it:
+        <ul>
+          <li id="spike-kill-caret">The words selected are not the words under the pointer. Caret-from-point returns nothing in the sandboxed frame, or is off at the scaled Desktop width.</li>
+          <li id="spike-kill-default">A visible selection only appears if the press is let through to the page. If the selection the bridge sets does not paint, or is wiped by the swallowed press, the approach is the rejected alternative in disguise.</li>
+          <li id="spike-kill-swallow">The existing comment-mode Chromium tests (disclosure button, form, repeated controls, navigation) fail with the drag code in place.</li>
+          <li id="spike-kill-time">The hour runs out without a drag that quotes the right words in the pricing fixture and in a prose page.</li>
+        </ul>
+        Missing auto-scroll or rough edges in how it looks do not kill it. The spike build is also where you judge the double-click swap by feel; a bad swap drops the double-click only, not the drag.
+        <p id="spike-fallback"><strong>Fallback if it dies:</strong> this change ships quoting by selecting outside comment mode (Comment button, or <code>C</code>), comment mode stays click-only, and the comment-mode drag and double-click become a follow-up that starts from what the spike found.</p>
+        Nothing else waits on the spike: the quote anchor, re-finding and the handoff are the same either way. I will tell you which way it went before building further.</li>
+      <li id="order-1">Bridge, pure part: describe a selection, locate a quote with folded comparison. Bridge tests written first. No UI yet.</li>
+      <li id="order-2">Sidecar and handoff: <code>quote</code> in <code>html-review.ts</code>, terminal output, server tests. At this point a hand-written sidecar with a quote already reaches the agent.</li>
+      <li id="order-3">Protocol and bridge messaging: quoted <code>pick</code>, <code>selection</code>, <code>quoteRects</code>, <code>gutterX</code>, <code>clear-selection</code>, copy, the <code>C</code> forward. Protocol tests.</li>
+      <li id="order-4">App: pending selection, button, highlights, margin pin, quote chip, rail note and copy. Workspace tests.</li>
+      <li id="order-5">The Chromium tests and their prose fixture, then the hands-on pass through the worktree CLI, including the phone-width pass.</li>
+      <li id="order-6">Docs: ADR 0005 clarification, <code>help html</code>, MCP descriptions, prompt and setup, README, screenshot guide.</li>
+      <li id="order-7"><code>pnpm check</code>, <code>pnpm test:smoke</code>, then the PR.</li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>

@@ -14,6 +14,7 @@ const bridgeSource = fs.readFileSync(
 );
 
 interface Anchor {
+  id?: string;
   selector: string;
   tag: string;
   text: string;
@@ -22,9 +23,19 @@ interface Anchor {
   ancestorContext?: { depth: number; tag: string; text: string } | null;
 }
 
+interface Part {
+  id: string;
+  tag: string;
+  label: string;
+  hash: string;
+  parent: string;
+}
+
 interface Bridge {
   buildSelector(element: Element): string;
   describeElement(element: Element): Anchor;
+  describeParts(): Part[];
+  locateAnchor(anchor: Anchor): { element: Element; widened: boolean } | null;
   resolveAnchor(anchor: Anchor): Element | null;
 }
 
@@ -135,7 +146,16 @@ const anchorCases = [
 const anchorRewrites = anchorCases.flatMap((scenario) => {
   const cases = [
     { scenario, rewrite: "unchanged", expected: "first" },
-    { scenario, rewrite: "edited", expected: "detached" },
+    {
+      scenario,
+      rewrite: "edited",
+      // A current capture inside an identified card holds the card's id, so
+      // an edited button widens the pin to its card instead of detaching.
+      expected:
+        scenario.version === "current" && "ids" in scenario
+          ? "north card"
+          : "detached",
+    },
     { scenario, rewrite: "deleted", expected: "detached" },
     { scenario, rewrite: "regenerated", expected: "detached" },
   ];
@@ -428,18 +448,20 @@ describe("artifact bridge", () => {
     const element =
       expected === "detached"
         ? null
-        : query(`article:${expected}-child footer > ${tag}`);
+        : expected === "north card"
+          ? query("#north")
+          : query(`article:${expected}-child footer > ${tag}`);
     expect(bridge.resolveAnchor(anchor)).toBe(element);
   });
 
   it("still requires distinguishing button markup after only one label remains", () => {
     const north = '<footer><button class="north">Details</button></footer>';
     const south = '<footer><button class="south">Details</button></footer>';
-    bridge = loadPage(`<article id="plans">${north}${south}</article>`);
+    bridge = loadPage(`<div id="plans">${north}${south}</div>`);
     const anchor = bridge.describeElement(query(".north"));
     expect(bridge.resolveAnchor(anchor)).toBe(query(".north"));
 
-    loadPage(`<article id="plans">${south}</article>`);
+    loadPage(`<div id="plans">${south}</div>`);
     expect(bridge.resolveAnchor(anchor)).toBeNull();
   });
 
@@ -463,5 +485,250 @@ describe("artifact bridge", () => {
     expect(
       bridge.resolveAnchor({ selector: ":::", tag: "p", text: "Three" }),
     ).toBeNull();
+  });
+});
+
+// A plan the agent wrote with ids on the parts it may revise. The agent is
+// on both ends, so a comment holds on to the id and follows it through any
+// rewrite that keeps it; the evidence matcher above is only the fallback.
+describe("artifact bridge, agent-written ids", () => {
+  let bridge: Bridge;
+
+  beforeEach(() => {
+    bridge = loadPage("");
+  });
+
+  // Serialize and parse, as the sidecar does between capture and reload.
+  function saved(element: Element): Anchor {
+    return JSON.parse(JSON.stringify(bridge.describeElement(element)));
+  }
+
+  const plan = (risk: string, options = "") => `
+    <header><h1>Plan</h1><p>Intro without an id.</p></header>
+    <section id="risks"><h2>Risks</h2><p>${risk}</p><p>Second risk.</p></section>
+    <ul id="options">${options || '<li id="opt-a">Polling</li><li id="opt-b">SSE</li>'}</ul>`;
+
+  it("holds a comment on an element's own id through any rewrite that keeps the id", () => {
+    bridge = loadPage(plan("Network flakiness."));
+    const anchor = saved(query("#opt-b"));
+    expect(anchor.id).toBe("opt-b");
+
+    // Reworded, reordered and turned from a list item into a card.
+    loadPage(
+      plan(
+        "Network flakiness.",
+        '<div id="opt-b">Server-sent events, with a polling fallback</div><li id="opt-a">Polling</li>',
+      ),
+    );
+    expect(bridge.locateAnchor(anchor)).toEqual({
+      element: query("#opt-b"),
+      widened: false,
+    });
+  });
+
+  it("pins the clicked part while it is recognizable and widens to its id once it is rewritten", () => {
+    bridge = loadPage(plan("Network flakiness."));
+    const anchor = saved(query("#risks p"));
+    expect(anchor.id).toBe("risks");
+
+    loadPage(plan("Network flakiness."));
+    expect(bridge.locateAnchor(anchor)).toEqual({
+      element: query("#risks p"),
+      widened: false,
+    });
+
+    loadPage(
+      plan("Flaky networks drop the stream; we reconnect with backoff."),
+    );
+    expect(bridge.locateAnchor(anchor)).toEqual({
+      element: query("#risks"),
+      widened: true,
+    });
+  });
+
+  it("detaches when the id is gone, even if a look-alike took its place", () => {
+    bridge = loadPage(plan("Network flakiness."));
+    const anchor = saved(query("#risks p"));
+
+    loadPage(plan("Network flakiness.").replace('id="risks"', 'id="concerns"'));
+    expect(bridge.locateAnchor(anchor)).toBeNull();
+  });
+
+  it("detaches when a rewrite duplicated the id", () => {
+    bridge = loadPage(plan("Network flakiness."));
+    const anchor = saved(query("#opt-a"));
+
+    loadPage(
+      plan(
+        "Network flakiness.",
+        '<li id="opt-a">Polling</li><li id="opt-a">Long polling</li>',
+      ),
+    );
+    expect(bridge.locateAnchor(anchor)).toBeNull();
+  });
+
+  it("does not let a comment fall back onto an id that wraps the whole page", () => {
+    bridge = loadPage(
+      '<main id="plan"><h1>Plan</h1><p>Ship it Friday.</p><p>Then rest.</p></main>',
+    );
+    const anchor = saved(query("main p"));
+    expect(anchor.id).toBeUndefined();
+
+    loadPage('<main id="plan"><h1>Plan</h1><p>Then rest.</p></main>');
+    expect(bridge.locateAnchor(anchor)).toBeNull();
+  });
+
+  it("holds a paragraph on its section even when that section is most of the page", () => {
+    // One big section that holds nearly all the prose and every other id is
+    // still a part of the plan, not the page's frame.
+    const long = "Streaming keeps memory flat. ".repeat(40);
+    bridge = loadPage(
+      `<header><h1>Plan</h1></header><section id="design"><p>${long}</p><ul><li id="d-1">One</li></ul></section><footer>Draft</footer>`,
+    );
+    const anchor = saved(query("#design p"));
+    expect(anchor.id).toBe("design");
+
+    loadPage(
+      `<header><h1>Plan</h1></header><section id="design"><p>Rewritten.</p><ul><li id="d-1">One</li></ul></section><footer>Draft</footer>`,
+    );
+    expect(bridge.locateAnchor(anchor)).toEqual({
+      element: query("#design"),
+      widened: true,
+    });
+  });
+
+  it("does not hold an intro paragraph on a wrapper div around every section", () => {
+    bridge = loadPage(
+      `<div id="plan"><p>Intro.</p><section id="a"><p>A</p></section><section id="b"><p>B</p></section></div>`,
+    );
+    expect(saved(query("#plan > p")).id).toBeUndefined();
+    expect(saved(query("#a p")).id).toBe("a");
+    expect(saved(query("#plan")).id).toBe("plan");
+  });
+
+  // QA on PR #9: a one-section plan inside <main>. The section is the only
+  // child of <main>, but it is a part the agent named, not the page's frame.
+  it("holds a paragraph on the only section of a short plan", () => {
+    const plan = (text: string) =>
+      `<main><section id="summary"><h1>Quick plan</h1><p>${text}</p></section></main>`;
+    bridge = loadPage(plan("Start with scheduled polling."));
+    const anchor = saved(query("#summary p"));
+    expect(anchor.id).toBe("summary");
+
+    loadPage(plan("On reconnect, use the cursor to replay missed events."));
+    expect(bridge.locateAnchor(anchor)).toEqual({
+      element: query("#summary"),
+      widened: true,
+    });
+  });
+
+  it("treats an article the agent wrapped around everything as a part it named", () => {
+    bridge = loadPage(
+      `<article id="plan"><p>Intro.</p><section id="a"><p>A</p></section></article>`,
+    );
+    expect(saved(query("article > p")).id).toBe("plan");
+  });
+
+  // QA fixture e34920e-qa-cards: the rewrite removed North and enabled
+  // South's disabled button, which then looked exactly like North's did.
+  it.each([
+    ["with card ids", ' id="north"', ' id="south"'],
+    ["without ids", "", ""],
+  ])("detaches North's comment when North is removed and South's button enabled (%s)", (_name, northId, southId) => {
+    const card = (id: string, name: string, disabled: boolean) =>
+      `<article${id}><h2>${name}</h2><footer><button type="button"${disabled ? " disabled" : ""}>Details</button></footer></article>`;
+    bridge = loadPage(
+      card(northId, "North", false) + card(southId, "South", true),
+    );
+    const anchor = saved(query("article:first-child button"));
+    expect(bridge.resolveAnchor(anchor)).toBe(
+      query("article:first-child button"),
+    );
+
+    loadPage(card(southId, "South", false));
+    expect(bridge.locateAnchor(anchor)).toBeNull();
+  });
+});
+
+describe("artifact bridge, parts between review rounds", () => {
+  let bridge: Bridge;
+
+  beforeEach(() => {
+    bridge = loadPage("");
+  });
+
+  const byId = (parts: Part[]) =>
+    Object.fromEntries(parts.map((part) => [part.id, part]));
+
+  const page = (item: string, extra = "") => `
+    <section id="rollout">
+      <h2>Rollout</h2>
+      <p>Three steps.</p>
+      <ol><li id="step-1">Ship behind a flag</li><li id="step-2">${item}</li>${extra}</ol>
+    </section>
+    <svg><defs><marker id="arrow"></marker></defs></svg>`;
+
+  it("names each part by its heading or text, and its enclosing part", () => {
+    bridge = loadPage(page("Turn it on"));
+    const parts = byId(bridge.describeParts());
+    expect(parts.rollout?.parent).toBe("");
+    expect(parts["step-2"]?.parent).toBe("rollout");
+    expect(Object.keys(parts)).toEqual(["rollout", "step-1", "step-2"]);
+    expect(parts.rollout).toMatchObject({ tag: "section", label: "Rollout" });
+    expect(parts["step-2"]?.label).toBe("Turn it on");
+  });
+
+  it("attributes a change to the innermost part that changed", () => {
+    bridge = loadPage(page("Turn it on"));
+    const before = byId(bridge.describeParts());
+    loadPage(page("Turn it on for 10% first"));
+    const after = byId(bridge.describeParts());
+
+    expect(after["step-2"]?.hash).not.toBe(before["step-2"]?.hash);
+    expect(after["step-1"]?.hash).toBe(before["step-1"]?.hash);
+    expect(after.rollout?.hash).toBe(before.rollout?.hash);
+  });
+
+  it("counts an added or removed child as the child's change, not the section's", () => {
+    bridge = loadPage(page("Turn it on"));
+    const before = byId(bridge.describeParts());
+    loadPage(page("Turn it on", '<li id="step-3">Remove the flag</li>'));
+    const after = byId(bridge.describeParts());
+    expect(after["step-3"]).toBeDefined();
+    expect(after.rollout?.hash).toBe(before.rollout?.hash);
+  });
+
+  it("ignores whitespace and attribute order from a regenerated file", () => {
+    bridge = loadPage(
+      '<p id="note" class="lede" data-kind="x">Keep   it\n short.</p>',
+    );
+    const before = byId(bridge.describeParts());
+    loadPage('<p data-kind="x" class="lede" id="note">Keep it short.</p>');
+    expect(byId(bridge.describeParts()).note?.hash).toBe(before.note?.hash);
+  });
+
+  // QA on PR #9: un-indenting one line of code changes what it means, so it
+  // must read as a change even though the words are the same.
+  it.each([
+    ["a <pre> block", "<pre><code>", "</code></pre>"],
+    [
+      "an element styled white-space: pre",
+      '<div style="white-space: pre">',
+      "</div>",
+    ],
+  ])("counts whitespace inside %s as content", (_name, open, close) => {
+    const code = (body: string) =>
+      `<section id="snapshot"><h2>Snapshot</h2>${open}${body}${close}</section>`;
+    bridge = loadPage(code("if retry:\n    reload()\n    save_snapshot()"));
+    const before = byId(bridge.describeParts());
+    loadPage(code("if retry:\n    reload()\nsave_snapshot()"));
+    expect(byId(bridge.describeParts()).snapshot?.hash).not.toBe(
+      before.snapshot?.hash,
+    );
+  });
+
+  it("leaves out ids that are duplicated", () => {
+    bridge = loadPage('<p id="a">One</p><p id="a">Two</p><p id="b">Three</p>');
+    expect(bridge.describeParts().map((part) => part.id)).toEqual(["b"]);
   });
 });

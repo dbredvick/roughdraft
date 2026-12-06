@@ -4,7 +4,7 @@ import path from "node:path";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ARTIFACT_SANDBOX, injectBridge } from "./html-artifact";
-import { htmlReviewPathFor } from "./html-review";
+import { htmlReviewPathFor, readHtmlReview } from "./html-review";
 import { createApp } from "./index";
 
 const ARTIFACT = [
@@ -246,6 +246,33 @@ describe("HTML artifact routes", () => {
         { id: "c1", body: "Make this primary", element: anchor },
         { id: "c2", body: "Ship it after this", element: null },
       ],
+    });
+  });
+
+  it("saves what the page looked like each time the reviewer finishes a round", async () => {
+    const server = app();
+    const query = { projectPath: projectDir, path: "dashboard.html" };
+    const parts = [{ id: "goals", tag: "section", label: "Goals", hash: "1" }];
+    await request(server)
+      .post("/api/html-artifact/threads")
+      .query(query)
+      .send({ body: "Make this primary", anchor });
+
+    await request(server)
+      .post("/api/review-events")
+      .send({ ...query, parts })
+      .expect(201);
+    expect(readHtmlReview(artifactPath).lastReview).toMatchObject({
+      round: 1,
+      parts,
+      threads: [{ id: "c1", status: "open", replies: 0 }],
+    });
+
+    // Approve with nothing to say still ends the round.
+    await request(server).post("/api/review-events").send(query).expect(201);
+    expect(readHtmlReview(artifactPath).lastReview).toMatchObject({
+      round: 2,
+      parts: null,
     });
   });
 });

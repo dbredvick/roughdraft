@@ -18,6 +18,7 @@ import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactFrame, type CommentDraft } from "./ArtifactFrame";
 import {
   type AnchorPosition,
+  type ArtifactPart,
   type FrameRect,
   parseFrameMessage,
   postToFrame,
@@ -27,8 +28,18 @@ import {
   type HtmlArtifact,
   type HtmlReview,
 } from "./html-artifact-api";
+import {
+  compareParts,
+  type ThreadRoundStatus,
+  threadRoundStatus,
+} from "./review-rounds";
 
 const DRAFT_TRACKING_ID = "__draft";
+// Tracking ids for the page's changed and new parts; never a thread id (cN).
+const PART_TRACKING_PREFIX = "part:";
+// How long I'm done waits for the frame to describe the page before it
+// hands off without a snapshot (the next round then can't show changes).
+const PARTS_REQUEST_TIMEOUT_MS = 1_000;
 // Below this the rail moves into a sheet so the artifact keeps the width.
 const WIDE_LAYOUT_QUERY = "(min-width: 768px)";
 // How long a newly loaded document has to announce itself before Roughdraft
@@ -128,6 +139,18 @@ export function HtmlArtifactWorkspace({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
   const [changedSinceOpen, setChangedSinceOpen] = useState(false);
+  // The page's id-carrying parts as the frame sees them now, compared with
+  // the snapshot saved when the last round ended.
+  const [parts, setParts] = useState<ArtifactPart[] | null>(null);
+  const partsRequests = useRef(
+    new Map<string, (parts: ArtifactPart[]) => void>(),
+  );
+  const [showChanges, setShowChanges] = useState(true);
+  const [highlightedPartId, setHighlightedPartId] = useState<string | null>(
+    null,
+  );
+  // Files the artifact asked for and couldn't get in the sandbox.
+  const [failedResources, setFailedResources] = useState<string[]>([]);
   const [frameTarget, setFrameTarget] = useState<number>(
     FRAME_WIDTH_PRESETS[0].width,
   );
@@ -154,6 +177,43 @@ export function HtmlArtifactWorkspace({
   );
 
   const threads = useMemo(() => review?.threads ?? [], [review?.threads]);
+  const lastReview = review?.lastReview;
+  const partChanges = useMemo(
+    () =>
+      lastReview?.parts && parts ? compareParts(lastReview.parts, parts) : null,
+    [lastReview?.parts, parts],
+  );
+  const roundStatuses = useMemo(() => {
+    const statuses = new Map<string, ThreadRoundStatus>();
+    for (const thread of threads) {
+      const status = threadRoundStatus(thread, lastReview);
+      if (status) statuses.set(thread.id, status);
+    }
+    return statuses;
+  }, [lastReview, threads]);
+  // Every part on the page that changed, is new or moved. They are always
+  // tracked so a row in the round summary can reveal its part; the marks
+  // toggle only decides whether their bars are drawn.
+  const changedParts = useMemo(
+    () =>
+      partChanges
+        ? [
+            ...partChanges.changed.map((part) => ({
+              part,
+              kind: "changed" as const,
+            })),
+            ...partChanges.added.map((part) => ({
+              part,
+              kind: "added" as const,
+            })),
+            ...partChanges.moved.map((part) => ({
+              part,
+              kind: "moved" as const,
+            })),
+          ]
+        : [],
+    [partChanges],
+  );
   const openThreads = useMemo(
     () => threads.filter((thread) => thread.status === "open"),
     [threads],
@@ -192,6 +252,7 @@ export function HtmlArtifactWorkspace({
         if (reloadFrame) {
           setFrameLocation("loading");
           setFrameKey((key) => key + 1);
+          setFailedResources([]);
         }
       } catch (loadError) {
         if (cancelled) return;
@@ -218,6 +279,7 @@ export function HtmlArtifactWorkspace({
     : null;
 
   const leaveArtifact = useCallback((next: FrameLocation) => {
+    frameLocationRef.current = next;
     setFrameLocation(next);
     setHoverRect(null);
     setDraft(null);
@@ -239,6 +301,9 @@ export function HtmlArtifactWorkspace({
 
       if (message.type === "ready") {
         if (expectedFramePath && samePath(message.path, expectedFramePath)) {
+          // Messages that follow in the same task (the page's parts, first
+          // pin positions) must not wait for a render to be accepted.
+          frameLocationRef.current = "artifact";
           setFrameLocation("artifact");
         } else {
           leaveArtifact("elsewhere");
@@ -277,9 +342,25 @@ export function HtmlArtifactWorkspace({
             new Map(message.positions.map((item) => [item.id, item])),
           );
           return;
+        case "parts": {
+          setParts(message.parts);
+          const resolve = message.request
+            ? partsRequests.current.get(message.request)
+            : undefined;
+          resolve?.(message.parts);
+          return;
+        }
+        case "resource-failed":
+          setFailedResources((current) =>
+            current.includes(message.url) ? current : [...current, message.url],
+          );
+          return;
         case "escape":
           if (draft) setDraft(null);
           else setCommenting(false);
+          return;
+        case "toggle-comment-mode":
+          setCommenting((current) => !current);
           return;
       }
     };
@@ -298,6 +379,7 @@ export function HtmlArtifactWorkspace({
   const returnToArtifact = useCallback(() => {
     setFrameLocation("loading");
     setFrameKey((key) => key + 1);
+    setFailedResources([]);
   }, []);
 
   useEffect(() => {
@@ -346,33 +428,55 @@ export function HtmlArtifactWorkspace({
         active: true,
       });
     }
+    // Changed and new parts are located by their id alone.
+    const partAnchors = changedParts.map(({ part }) => ({
+      id: `${PART_TRACKING_PREFIX}${part.id}`,
+      active: true,
+      anchor: {
+        id: part.id,
+        selector: `#${CSS.escape(part.id)}`,
+        tag: part.tag,
+        text: "",
+        html: "",
+      },
+    }));
     postToFrame(frameRef.current, {
       type: "track",
-      anchors: tracked.map(({ id, anchor, active }) => ({
-        id,
-        active,
-        anchor: {
-          selector: anchor.selector,
-          tag: anchor.tag,
-          text: anchor.text,
-          html: anchor.html,
-          parentText: anchor.parentText,
-          ancestorContext: anchor.ancestorContext,
-          markupFingerprint: anchor.markupFingerprint,
-          matchCount: anchor.matchCount,
-        },
-      })),
+      anchors: [
+        ...partAnchors,
+        ...tracked.map(({ id, anchor, active }) => ({
+          id,
+          active,
+          anchor: {
+            id: anchor.id,
+            selector: anchor.selector,
+            tag: anchor.tag,
+            text: anchor.text,
+            html: anchor.html,
+            parentText: anchor.parentText,
+            ancestorContext: anchor.ancestorContext,
+            markupFingerprint: anchor.markupFingerprint,
+            matchCount: anchor.matchCount,
+          },
+        })),
+      ],
     });
-  }, [draft, frameReady, threads]);
+  }, [changedParts, draft, frameReady, threads]);
 
   // C toggles comment mode, Escape leaves it: the Vercel preview comments
-  // muscle memory. Keys typed inside the artifact stay with the artifact.
+  // muscle memory. Keys typed inside the artifact stay with the artifact; the
+  // bridge forwards C from there when the artifact isn't using it.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) {
         return;
       }
-      if (event.key === "c" || event.key === "C") {
+      // A bare C, as in the bridge; either case so Caps Lock still works.
+      if (
+        (event.key === "c" || event.key === "C") &&
+        !event.shiftKey &&
+        !event.altKey
+      ) {
         event.preventDefault();
         setCommenting((current) => !current);
       } else if (event.key === "Escape") {
@@ -386,6 +490,7 @@ export function HtmlArtifactWorkspace({
 
   const handleSelectThread = useCallback((threadId: string) => {
     setSelectedThreadId(threadId);
+    setHighlightedPartId(null);
     setDraft(null);
     postToFrame(frameRef.current, { type: "reveal", id: threadId });
   }, []);
@@ -399,13 +504,44 @@ export function HtmlArtifactWorkspace({
     [handleSelectThread, isWide],
   );
 
+  // The page as the reviewer sees it right now, straight from the frame.
+  const describeParts = useCallback((): Promise<ArtifactPart[] | null> => {
+    if (frameLocationRef.current !== "artifact") return Promise.resolve(null);
+    const request = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const finish = (value: ArtifactPart[] | null) => {
+        window.clearTimeout(timer);
+        partsRequests.current.delete(request);
+        resolve(value);
+      };
+      const timer = window.setTimeout(
+        () => finish(null),
+        PARTS_REQUEST_TIMEOUT_MS,
+      );
+      partsRequests.current.set(request, finish);
+      postToFrame(frameRef.current, { type: "describe-parts", request });
+    });
+  }, []);
+
   const handleCompleteReview = useCallback(
-    async (options?: CompleteReviewOptions) =>
-      backend.completeReview
-        ? backend.completeReview(relativePath, options)
-        : { delivered: false },
-    [backend, relativePath],
+    async (options?: CompleteReviewOptions) => {
+      if (!backend.completeReview) return { delivered: false };
+      // Ending the round saves what the page looked like, so the next round
+      // can show what the agent changed.
+      const snapshot = await describeParts();
+      return backend.completeReview(relativePath, {
+        ...options,
+        ...(snapshot ? { parts: snapshot } : {}),
+      });
+    },
+    [backend, describeParts, relativePath],
   );
+
+  const handleSelectPart = useCallback((partId: string) => {
+    const trackingId = `${PART_TRACKING_PREFIX}${partId}`;
+    setHighlightedPartId(trackingId);
+    postToFrame(frameRef.current, { type: "reveal", id: trackingId });
+  }, []);
 
   const rail = (
     <ArtifactCommentRail
@@ -426,6 +562,19 @@ export function HtmlArtifactWorkspace({
         runAction(() => client.setResolved(threadId, resolved))
       }
       onDelete={(threadId) => runAction(() => client.deleteThread(threadId))}
+      lastReview={lastReview}
+      roundStatuses={roundStatuses}
+      partChanges={partChanges}
+      pageHasParts={(parts?.length ?? 0) > 0}
+      showChanges={showChanges}
+      onShowChangesChange={setShowChanges}
+      onSelectPart={(partId) => {
+        handleSelectPart(partId);
+        if (!isWide) setRailSheetOpen(false);
+      }}
+      onHoverPart={(partId) =>
+        setHighlightedPartId(partId ? `${PART_TRACKING_PREFIX}${partId}` : null)
+      }
     />
   );
 
@@ -446,14 +595,24 @@ export function HtmlArtifactWorkspace({
       className="flex h-full min-h-0 flex-col gap-3 px-4 pt-3 pb-4 sm:px-6"
     >
       <header className="flex min-h-9 items-center gap-3">
-        <div className="min-w-0 flex-1">
+        {/* The filename gives way on a narrow screen; the round number
+            doesn't, since it is how the reviewer knows the page came back. */}
+        <div className="flex min-w-0 flex-1 items-baseline gap-2 text-[0.8rem] font-medium tracking-[0.01em]">
           <div
             data-testid="html-artifact-filename"
-            className="truncate text-[0.8rem] font-medium tracking-[0.01em] text-stone-400 dark:text-slate-400"
+            className="min-w-0 truncate text-stone-400 dark:text-slate-400"
             title={artifact.reviewPath}
           >
             {filenameLabel}
           </div>
+          {lastReview ? (
+            <span
+              data-testid="html-artifact-round"
+              className="shrink-0 text-stone-300 tabular-nums dark:text-slate-500"
+            >
+              Round {lastReview.round + 1}
+            </span>
+          ) : null}
         </div>
         {isWide ? (
           <ToggleGroup
@@ -562,6 +721,26 @@ export function HtmlArtifactWorkspace({
           {error}
         </div>
       ) : null}
+      {failedResources.length > 0 && frameLocation !== "elsewhere" ? (
+        <div
+          data-testid="html-artifact-not-self-contained"
+          role="status"
+          className="flex items-start gap-2 rounded-[8px] border border-[#DFDFDC] bg-white px-3 py-2 text-xs leading-5 text-stone-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-stone-500 dark:text-slate-400" />
+          <span className="min-w-0">
+            This page isn't self-contained. It asked for{" "}
+            <span className="font-medium break-all">
+              {failedResources.slice(0, 3).join(", ")}
+              {failedResources.length > 3
+                ? ` and ${failedResources.length - 3} more`
+                : ""}
+            </span>
+            , which didn't load here. Roughdraft reviews single-file pages, so
+            what you see may be incomplete.
+          </span>
+        </div>
+      ) : null}
       {frameLocation === "elsewhere" ? (
         <div
           data-testid="html-artifact-away"
@@ -607,7 +786,18 @@ export function HtmlArtifactWorkspace({
               positions={positions}
               openThreads={openThreads}
               selectedThreadId={selectedThreadId}
-              highlightedThreadId={hoveredThreadId ?? selectedThreadId}
+              highlightedThreadId={
+                hoveredThreadId ?? highlightedPartId ?? selectedThreadId
+              }
+              partMarks={
+                showChanges
+                  ? changedParts.map(({ part, kind }) => ({
+                      trackingId: `${PART_TRACKING_PREFIX}${part.id}`,
+                      kind,
+                      label: part.label,
+                    }))
+                  : []
+              }
               draft={draft}
               draftBody={draftBody}
               onDraftBodyChange={setDraftBody}

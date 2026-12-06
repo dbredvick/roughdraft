@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan: CSV export for the reports page</title>
+<style>
+  :root { color-scheme: light; --ink: #1f1b16; --muted: #6b645b; --line: #e4dfd7; --accent: #2f6f5e; --soft: #f6f3ee; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: var(--ink); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .5rem; }
+  h2 { font-size: 1.25rem; margin: 2.5rem 0 .75rem; padding-top: .5rem; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 0 0 .4rem; }
+  p, ul, ol { margin: 0 0 1rem; }
+  li { margin: .25rem 0; }
+  .meta { color: var(--muted); font-size: .9rem; margin-bottom: 1.5rem; }
+  .summary { background: var(--soft); border-radius: 10px; padding: 1rem 1.25rem; }
+  .options { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .option { border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
+  .option.chosen { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .tag { display: inline-block; font-size: .75rem; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+  th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; background: var(--soft); }
+  figure { margin: 1rem 0; }
+  figcaption { color: var(--muted); font-size: .9rem; margin-top: .4rem; }
+  svg { max-width: 100%; height: auto; display: block; }
+  code { font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--soft); padding: .1em .3em; border-radius: 4px; }
+  @media (max-width: 640px) {
+    main { padding-top: 1.5rem; }
+    h1 { font-size: 1.5rem; }
+    .options { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<main id="plan">
+  <header id="intro">
+    <h1>Plan: CSV export for the reports page</h1>
+    <p class="meta">Draft 1 · for review</p>
+    <p class="summary" id="summary">Add an <strong>Export CSV</strong> button to the reports page that downloads exactly the rows the user is looking at, filters included. I recommend building the file on the server and streaming it, because reports can run to hundreds of thousands of rows and the browser would stall building them.</p>
+  </header>
+
+  <section id="goals">
+    <h2>Goals and non-goals</h2>
+    <ul>
+      <li id="goal-match-view">The file matches the table on screen: same filters, same columns, same order.</li>
+      <li id="goal-large">Exports of 500,000 rows finish without the tab freezing.</li>
+      <li id="nongoal-scheduled">Not in scope: scheduled exports or emailing files. Those need a job queue we don't have yet.</li>
+    </ul>
+  </section>
+
+  <section id="options">
+    <h2>Where the file gets built</h2>
+    <div class="options">
+      <article class="option chosen" id="option-server">
+        <span class="tag">Recommended</span>
+        <h3>Stream it from the server</h3>
+        <p>A new <code>GET /reports/:id/export.csv</code> runs the same query as the table and writes rows as they come back.</p>
+        <p>Handles any size. Costs one new endpoint and a test for the filter mapping.</p>
+      </article>
+      <article class="option" id="option-browser">
+        <span class="tag">Considered</span>
+        <h3>Build it in the browser</h3>
+        <p>Page through the existing API and assemble the file client-side.</p>
+        <p>No server work, but large reports take minutes and can run the tab out of memory.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="flow">
+    <h2>How a download works</h2>
+    <figure id="flow-diagram">
+      <svg viewBox="0 0 640 120" role="img" aria-label="Browser requests export, server queries the database and streams CSV rows back">
+        <defs><marker id="arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6b645b"/></marker></defs>
+        <g font-family="system-ui, sans-serif" font-size="14" fill="#1f1b16">
+          <rect x="10" y="35" width="150" height="50" rx="8" fill="#f6f3ee" stroke="#e4dfd7"/>
+          <text x="85" y="65" text-anchor="middle">Reports page</text>
+          <rect x="245" y="35" width="150" height="50" rx="8" fill="#eaf3f0" stroke="#2f6f5e"/>
+          <text x="320" y="65" text-anchor="middle">export.csv route</text>
+          <rect x="480" y="35" width="150" height="50" rx="8" fill="#f6f3ee" stroke="#e4dfd7"/>
+          <text x="555" y="65" text-anchor="middle">Reports query</text>
+        </g>
+        <g stroke="#6b645b" stroke-width="1.5" fill="none" marker-end="url(#arrowhead)">
+          <path d="M160 52 H243"/><path d="M395 52 H478"/><path d="M478 72 H397"/><path d="M243 72 H162"/>
+        </g>
+        <g font-family="system-ui, sans-serif" font-size="11" fill="#6b645b">
+          <text x="202" y="46" text-anchor="middle">filters</text>
+          <text x="437" y="46" text-anchor="middle">same SQL</text>
+          <text x="437" y="90" text-anchor="middle">row cursor</text>
+          <text x="202" y="90" text-anchor="middle">CSV stream</text>
+        </g>
+      </svg>
+      <figcaption>The route reuses the table's query, so the file and the screen can't drift apart.</figcaption>
+    </figure>
+  </section>
+
+  <section id="steps">
+    <h2>Steps</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Step</th><th>What changes</th><th>Done when</th></tr></thead>
+        <tbody>
+          <tr id="step-query"><td>1</td><td>Pull the table's filter-to-SQL mapping into one function both callers use.</td><td>Existing report tests pass unchanged.</td></tr>
+          <tr id="step-route"><td>2</td><td>Add the export route, streaming rows with a database cursor.</td><td>A 500,000-row fixture downloads in under 30 seconds.</td></tr>
+          <tr id="step-button"><td>3</td><td>Add the button, disabled while a download is starting.</td><td>The file opens in Sheets with the same rows as the screen.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="risks">
+    <h2>Risks</h2>
+    <ul>
+      <li id="risk-timeout">A slow query could hit the 300 second function limit. The cursor keeps memory flat, but time still adds up; we log export duration from day one.</li>
+      <li id="risk-formulas">Cells that start with <code>=</code> can run as formulas in spreadsheets. Prefix them with a quote.</li>
+    </ul>
+  </section>
+
+  <section id="questions">
+    <h2>Open questions</h2>
+    <ol>
+      <li id="q-columns">Should hidden columns be in the file? I assumed no, to match the screen.</li>
+      <li id="q-limit">Do we cap exports at a row count, or trust the stream?</li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>

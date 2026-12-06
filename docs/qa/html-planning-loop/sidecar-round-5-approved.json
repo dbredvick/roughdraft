@@ -1,0 +1,1725 @@
+{
+  "format": "roughdraft-html-review",
+  "version": 1,
+  "artifact": "html-artifact-text-selection-comments-plan.html",
+  "lastIds": {
+    "thread": 19,
+    "reply": 22
+  },
+  "threads": [
+    {
+      "id": "c1",
+      "body": "I disagree with recommending outside-only. I'll be in comment mode most of the time while reviewing; making me leave it to select words is two modes to learn. Make drag-to-select work inside comment mode too.",
+      "by": "user",
+      "at": "2026-12-05T22:59:03.573Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "option-mode-both",
+        "selector": "#option-mode-both > h4",
+        "tag": "h4",
+        "text": "Also drag-to-select inside comment mode",
+        "html": "<h4>Also drag-to-select inside comment mode</h4>",
+        "matchCount": 1,
+        "rect": {
+          "x": 665,
+          "y": 2424.94,
+          "width": 322,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.02,
+          "y": 0.1
+        }
+      },
+      "replies": [
+        {
+          "id": "r1",
+          "body": "Agreed, and changed. Decision A is now both: in comment mode a click picks an element and a drag across words opens the composer on that quote; selecting outside comment mode still works too. To do it without letting presses through to the page, the bridge keeps swallowing every press and builds the selection itself from the caret position under the pointer. See the new section 'Dragging across words in comment mode'. It gives up double-click word selection and edge auto-scroll inside comment mode only. I have not run caret-from-point in the sandboxed frame yet, so that is now the first implementation step.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:31.345Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:03:58.240Z",
+      "resolvedBy": "Claude",
+      "resolution": "Decision A is now drag-to-select in comment mode plus selecting outside it"
+    },
+    {
+      "id": "c2",
+      "body": "Does this also cover curly vs straight quotes and dashes? Agents rewrite those all the time.",
+      "by": "user",
+      "at": "2026-12-05T22:59:04.357Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "design-refind-whitespace",
+        "selector": "#design-refind-whitespace",
+        "tag": "li",
+        "text": "Matching ignores whitespace differences, so a regenerated file that re-wraps lines or splits a sentence across inline tags still matches. It is otherwise exact.",
+        "html": "<li id=\"design-refind-whitespace\">Matching ignores whitespace differences, so a regenerated file that re-wraps lines or splits a sentence across inline tags still matches. It is otherwise exact.</li>",
+        "rect": {
+          "x": 316,
+          "y": 5046.02,
+          "width": 688,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.12
+        }
+      },
+      "replies": [
+        {
+          "id": "r2",
+          "body": "It did not; it does now. Matching compares a folded form: whitespace, straight vs curly quotes and apostrophes, hyphen vs en and em dashes, three dots vs the ellipsis character, and non-breaking spaces all compare equal. Letters, case and wording still have to match exactly, and the saved quote stays as you saw it. Added bridge test cases for it, including one that a changed word still does not match.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:33.815Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:03:59.627Z",
+      "resolvedBy": "Claude",
+      "resolution": "Matching folds quotes, dashes, ellipses and whitespace"
+    },
+    {
+      "id": "c3",
+      "body": "Cut this section. File the C-key issue as its own task, it isn't part of this plan.",
+      "by": "user",
+      "at": "2026-12-05T22:59:05.191Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "noticed",
+        "selector": "#noticed > h2",
+        "tag": "h2",
+        "text": "Noticed along the way",
+        "html": "<h2>Noticed along the way</h2>",
+        "matchCount": 1,
+        "rect": {
+          "x": 276,
+          "y": 10273.08,
+          "width": 728,
+          "height": 41
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.17
+        }
+      },
+      "replies": [
+        {
+          "id": "r3",
+          "body": "Section cut. I could not file the task: this checkout has no git remote and this session was not allowed to call gh, and I do not know where you track tasks besides GitHub. The write-up is ready to file at .context/task-c-key-inside-artifact-frame.md. Tell me where it should go (an issue on dbredvick/roughdraft, or somewhere else) and I will file it. Leaving this open until it is filed.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:36.502Z"
+        },
+        {
+          "id": "r10",
+          "body": "Fine, I'll file it myself. Resolve this once the section is gone.",
+          "by": "user",
+          "at": "2026-12-05T23:05:49.354Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:08:09.276Z",
+      "resolvedBy": "Claude",
+      "resolution": "Section removed; Drew will file the C-key task (draft at .context/task-c-key-inside-artifact-frame.md)"
+    },
+    {
+      "id": "c4",
+      "body": "Add a small diagram of the re-find decision (container found? words found? id to fall back on?). The table is hard to follow.",
+      "by": "user",
+      "at": "2026-12-05T22:59:06.212Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "design-refind-intro",
+        "selector": "#design-refind-intro",
+        "tag": "p",
+        "text": "The bridge first locates the container with the rules it has today, untouched. Then it looks for the words inside what it found:",
+        "html": "<p id=\"design-refind-intro\">The bridge first locates the container with the rules it has today, untouched. Then it looks for the words inside what it found:</p>",
+        "rect": {
+          "x": 276,
+          "y": 4503.88,
+          "width": 728,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.1
+        }
+      },
+      "replies": [
+        {
+          "id": "r4",
+          "body": "Added a decision diagram right under this paragraph: element found? id still on the page? words in there? leading to the three outcomes. I also rewrote the table underneath as 'what the agent did' against 'what you see', so it reads as examples of the diagram instead of a second explanation.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:38.610Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:04:00.917Z",
+      "resolvedBy": "Claude",
+      "resolution": "Added re-find decision diagram, simplified the table"
+    },
+    {
+      "id": "c5",
+      "body": "Nit: \"That is too coarse\" - say for whom and when. It's too coarse for prose plans, not for dashboards.",
+      "by": "user",
+      "at": "2026-12-05T22:59:07.058Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "summary",
+        "selector": "#summary",
+        "tag": "p",
+        "text": "Today a reviewer can only pin a comment to a whole element: press C, click, type. That is too coarse for the thing people review most here, which is prose in a plan. I propose letting the reviewer select any text in the artifact and comment on exactly those words, without entering comment mode first. The quote is saved as an optional quote on the existing element anchor, so every rule that already decides whether a comment survives a rewrite keeps working, and the agent gets the exact words in t",
+        "html": "<p class=\"summary\" id=\"summary\">Today a reviewer can only pin a comment to a whole element: press <code>C</code>, click, type. That is too coarse for the thing people review most here, which is prose in a plan. I propose letting the reviewer <strong>select any text in the artifact and comment on exactly those words</strong>, without entering comment mode first. The quote is saved as an optional <code>quote</code> on the existing element anchor, so every rule that already decides whether a comment survives a rewrite keeps working, and the agent gets the exact words in the handoff. Two product decisions need your call, in <a href=\"#decisions\">Decisions</a>.</p>",
+        "rect": {
+          "x": 276,
+          "y": 168.02,
+          "width": 728,
+          "height": 211.16
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.03
+        }
+      },
+      "replies": [
+        {
+          "id": "r5",
+          "body": "Reworded: element pins fit a dashboard or mockup, where the thing you mean is a button or a chart; they are too coarse for a prose plan, where the thing you mean is one sentence inside a paragraph.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:40.608Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:04:02.295Z",
+      "resolvedBy": "Claude",
+      "resolution": "Summary says who element pins are too coarse for"
+    },
+    {
+      "id": "c6",
+      "body": "Is there a way to not show the button for a plain copy? Maybe only after the pointer stops for a beat?",
+      "by": "user",
+      "at": "2026-12-05T22:59:07.883Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "risk-noise",
+        "selector": "#risk-noise",
+        "tag": "li",
+        "text": "A Comment button on every selection could annoy someone who selects text only to copy it. It is small, sits at the selection's end, takes no focus and goes away when the selection does. If it still grates, decision A's other option is where to look.",
+        "html": "<li id=\"risk-noise\">A Comment button on every selection could annoy someone who selects text only to copy it. It is small, sits at the selection's end, takes no focus and goes away when the selection does. If it still grates, decision A's other option is where to look.</li>",
+        "rect": {
+          "x": 316,
+          "y": 9426.67,
+          "width": 688,
+          "height": 76.78
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.07
+        }
+      },
+      "replies": [
+        {
+          "id": "r6",
+          "body": "Yes, two ways, and the plan now does both. The button fades in only after the selection has sat for a short pause, so select-then-copy never sees it; I will tune the length by feel in the hands-on pass rather than pick a number now. And the bridge can hear the page's copy event, which is the exact signal for a plain copy: once you copy a selection its button stays away until the selection changes. In comment mode there is no button at all.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:43.346Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:04:03.661Z",
+      "resolvedBy": "Claude",
+      "resolution": "Button waits a pause and hides after a copy"
+    },
+    {
+      "id": "c7",
+      "body": "I don't need old sidecars to keep working, this fork has one user. Drop that constraint if it costs anything.",
+      "by": "user",
+      "at": "2026-12-05T22:59:08.470Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "goal-compatible",
+        "selector": "#goal-compatible",
+        "tag": "li",
+        "text": "Existing sidecars and element comments behave exactly as they do now. The format stays version 1.",
+        "html": "<li id=\"goal-compatible\">Existing sidecars and element comments behave exactly as they do now. The format stays version 1.</li>",
+        "rect": {
+          "x": 316,
+          "y": 1102.64,
+          "width": 688,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.1
+        }
+      },
+      "replies": [
+        {
+          "id": "r7",
+          "body": "It costs nothing here, so there was nothing to buy back: quote is one optional field, and a thread without it is simply an element comment. I removed it as a goal, removed the mixed-build risk, and dropped the compatibility test cases. The format note under Design now says the field is additive because that is the least code, with no migration or compatibility work planned.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:45.933Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:04:05.053Z",
+      "resolvedBy": "Claude",
+      "resolution": "Dropped old-sidecar compatibility as a goal, risk and test"
+    },
+    {
+      "id": "c8",
+      "body": "Include a phone-width pass here, selection on touch is where this will break.",
+      "by": "user",
+      "at": "2026-12-05T22:59:09.124Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "test-realistic",
+        "selector": "#test-realistic > td:nth-of-type(2)",
+        "tag": "td",
+        "text": "Open a real plan through roughdraft-dev-<worktree> in Chrome: drag, double-click and keyboard selection; a dark artifact for highlight contrast; the 375px sheet layout; confirm the terminal prints the quote. slog on the thread save path to confirm what the server received and stored. Then pnpm check and pnpm test:smoke.",
+        "html": "<td>Open a real plan through <code>roughdraft-dev-&lt;worktree&gt;</code> in Chrome: drag, double-click and keyboard selection; a dark artifact for highlight contrast; the 375px sheet layout; confirm the terminal prints the quote. <code>slog</code> on the thread save path to confirm what the server received and stored. Then <code>pnpm check</code> and <code>pnpm test:smoke</code>.</td>",
+        "matchCount": 1,
+        "rect": {
+          "x": 471.58,
+          "y": 9115.61,
+          "width": 532.42,
+          "height": 135.98
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.04
+        }
+      },
+      "replies": [
+        {
+          "id": "r8",
+          "body": "Added a phone-width pass to the hands-on row: 375px with touch emulation for the margin pin, composer, sheet and tap-to-pick, then real touch selection in mobile Safari through the iOS Simulator against the local server (long-press, the system callout next to our button, scrolling in comment mode). If the Simulator is not on the machine I will report that as an open gap instead of calling emulation enough. The touch risk now points at this pass.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:48.503Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:04:06.499Z",
+      "resolvedBy": "Claude",
+      "resolution": "Added phone-width and iOS Simulator pass"
+    },
+    {
+      "id": "c9",
+      "body": "In the saved state the pin sits on top of the first word. Put the pin in the margin so the words stay readable.",
+      "by": "user",
+      "at": "2026-12-05T22:59:10.085Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "mock-saved",
+        "selector": "#mock-saved",
+        "tag": "div",
+        "text": "3. SAVED Build the file on the server and 1stream it as rows come back, so large reports never stall. “stream it as rows come back” Me What if the stream is cut off halfway?",
+        "html": "<div class=\"panel\" id=\"mock-saved\">\n          <h4>3. Saved</h4>\n          <div class=\"page\">Build the file on the server and <span class=\"pin\">1</span><span class=\"quote-hl\">stream it as rows come back</span>, so large reports never stall.</div>\n          <div class=\"card\">\n            <div class=\"chip\">“stream it as rows come back”</div>\n            <div><strong>Me</strong><br>What if the stream is cut off halfway?</div>\n          </div>\n        </div>",
+        "rect": {
+          "x": 769.33,
+          "y": 1469.97,
+          "width": 234.67,
+          "height": 264.14
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.03,
+          "y": 0.02
+        }
+      },
+      "replies": [
+        {
+          "id": "r9",
+          "body": "Moved it. A quote's pin now sits in the margin, just left of the text block and level with the quote's first line, so it never covers the words; the mock shows it. Where text runs to the frame edge with no margin (phone layouts) it clamps to the edge over the page's padding. Element comments keep their pin where you clicked. This also strengthens the case for decision B's always-on highlight, since the pin alone no longer says which words.",
+          "by": "Claude",
+          "at": "2026-12-05T23:03:51.142Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:04:07.820Z",
+      "resolvedBy": "Claude",
+      "resolution": "Quote pins sit in the margin"
+    },
+    {
+      "id": "c10",
+      "body": "Losing double-click-to-select-a-word in comment mode is a real cost; that's how I'd grab one word. Can a double-click with no movement select the word instead of picking the element?",
+      "by": "user",
+      "at": "2026-12-05T23:05:50.525Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "design-commentmode-limits",
+        "selector": "#design-commentmode-limits",
+        "tag": "li",
+        "text": "What this gives up compared with native selection: double-click does not select a word in comment mode (it still picks an element), and dragging past the frame's edge does not auto-scroll. Both work outside comment mode, where selection is native.",
+        "html": "<li id=\"design-commentmode-limits\">What this gives up compared with native selection: double-click does not select a word in comment mode (it still picks an element), and dragging past the frame's edge does not auto-scroll. Both work outside comment mode, where selection is native.</li>",
+        "rect": {
+          "x": 316,
+          "y": 4714.61,
+          "width": 688,
+          "height": 76.78
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.07
+        }
+      },
+      "replies": [
+        {
+          "id": "r11",
+          "body": "Yes, and it is in the plan now. The catch is that the first click of a double-click has already opened the composer on the element, and delaying every click to wait for a possible second one would make all element picks feel slow. So the double-click retargets that still-empty composer from the element to the word under the pointer: the chip switches to the quoted word and the word highlights. Once you have typed anything the target stays fixed, as today. Where there is no word (an image, a gap) the element comment stands. It uses the same caret lookup as the drag, so it is part of the spike. What comment mode still lacks is triple-click and edge auto-scroll.",
+          "by": "Claude",
+          "at": "2026-12-05T23:08:12.001Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:08:26.759Z",
+      "resolvedBy": "Claude",
+      "resolution": "Double-click in comment mode retargets the empty composer to the word"
+    },
+    {
+      "id": "c11",
+      "body": "Agreed on touch. Say in the plan that phone review is element pins only for v1.",
+      "by": "user",
+      "at": "2026-12-05T23:05:51.326Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "design-commentmode-touch",
+        "selector": "#design-commentmode-touch",
+        "tag": "li",
+        "text": "On touch, a drag scrolls the page, so comment mode stays tap-to-pick there. Words are selected with the system long-press outside comment mode. This is the part I am least sure of; see the phone pass under tests.",
+        "html": "<li id=\"design-commentmode-touch\">On touch, a drag scrolls the page, so comment mode stays tap-to-pick there. Words are selected with the system long-press outside comment mode. This is the part I am least sure of; see the phone pass under tests.</li>",
+        "rect": {
+          "x": 316,
+          "y": 4796.19,
+          "width": 688,
+          "height": 76.78
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.08
+        }
+      },
+      "replies": [
+        {
+          "id": "r12",
+          "body": "Said, as a non-goal and in this item: phone review is element pins only for v1. A selection made by touch offers no Comment button, and I removed the long-press path. I drew the line at touch input rather than window width, because the Mobile frame preset on a computer is a mouse and should get the full feature, and quotes made on a computer still need to show on a phone. The phone pass now checks that quoting is cleanly absent on touch and that existing quotes render there. Reopen this if you meant narrow windows too.",
+          "by": "Claude",
+          "at": "2026-12-05T23:08:14.908Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:08:28.238Z",
+      "resolvedBy": "Claude",
+      "resolution": "Phone review is element pins only for v1, stated as a non-goal"
+    },
+    {
+      "id": "c12",
+      "body": "Good diagram. Label the yes/no on every branch, two of them are ambiguous.",
+      "by": "user",
+      "at": "2026-12-05T23:05:52.294Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "design-refind-diagram",
+        "selector": "svg[aria-label=\"Decision flow for finding a quote again after a rewrite\"]",
+        "tag": "svg",
+        "text": "Is the element the words were in still found by today's rules? Does the comment hold an id that is still on the page? Detached, as today Card and handoff keep the quote Are the quoted words in there? Once, or one occurrence fits the text saved on either side Highlight on the words Pin in the margin Pin on the element searched \"Words were rewritten\" no no yes: search it yes: search the element with the id yes no",
+        "html": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Decision flow for finding a quote again after a rewrite\">\n        <defs><marker id=\"refind-arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0,0 L10,5 L0,10 z\" fill=\"#6b645b\"></path></marker></defs>\n        <g font-family=\"system-ui, sans-serif\" font-size=\"13\" fill=\"#1f1b16\">\n          <rect x=\"20\" y=\"15\" width=\"250\" height=\"56\" rx=\"8\" fill=\"#eaf3f0\" stroke=\"#2f6f5e\"></rect>\n          <text x=\"145\" y=\"38\" text-anchor=\"middle\">Is the element the words were in</text>\n          <text x=\"145\" y=\"56\" text-anchor=\"middle\">still found by today's rules?</text>\n\n          <rect x=\"20\" y=\"135\" width=\"250\" height=\"56\" rx=\"8\" fill=\"#eaf3f0\" stroke=\"#2f6f5e\"></rect>\n          <text x=\"145\" y=\"158\" text-anchor=\"middle\">Does the comment hold an id</text>\n          <text x=\"145\" y=\"176\" text-anchor=\"middle\">that is still on the page?</text>\n\n          <rect x=\"20\" y=\"255\" width=\"250\" height=\"60\" rx=\"8",
+        "markupFingerprint": "3439:385594992:163736673",
+        "rect": {
+          "x": 276,
+          "y": 5539.36,
+          "width": 727.97,
+          "height": 343.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.02
+        }
+      },
+      "replies": [
+        {
+          "id": "r13",
+          "body": "Redrawn. The questions are numbered 1 to 3 and every arrow carries its answer and its question, for example 'Yes to 1: search that element' and 'No to 3'. The arrows are now straight or right-angled with the label sitting on its own line, where before two diagonal arrows shared the space their labels floated in.",
+          "by": "Claude",
+          "at": "2026-12-05T23:08:17.776Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:08:29.712Z",
+      "resolvedBy": "Claude",
+      "resolution": "Diagram redrawn with numbered questions and a labeled answer on every arrow"
+    },
+    {
+      "id": "c13",
+      "body": "Go with your recommendation for B.",
+      "by": "user",
+      "at": "2026-12-05T23:05:53.266Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "option-highlight-always",
+        "selector": "#option-highlight-always > h4",
+        "tag": "h4",
+        "text": "Faint highlight always, strong on hover",
+        "html": "<h4>Faint highlight always, strong on hover</h4>",
+        "matchCount": 1,
+        "rect": {
+          "x": 293,
+          "y": 2993.73,
+          "width": 322,
+          "height": 25.59
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.02,
+          "y": 0.21
+        }
+      },
+      "replies": [
+        {
+          "id": "r14",
+          "body": "Marked B as decided: faint highlight always, stronger on hover or selection, with the numbered pin in the margin.",
+          "by": "Claude",
+          "at": "2026-12-05T23:08:19.471Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:08:31.077Z",
+      "resolvedBy": "Claude",
+      "resolution": "Decision B marked decided: faint highlight always"
+    },
+    {
+      "id": "c14",
+      "body": "Yes, spike first. Timebox it to an hour and say what result kills the comment-mode drag.",
+      "by": "user",
+      "at": "2026-12-05T23:05:53.986Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "order-spike",
+        "selector": "#order-spike",
+        "tag": "li",
+        "text": "Prove the comment-mode drag in real Chromium first: caret-from-point inside the sandboxed frame, at scaled Desktop and at Mobile width, with the press still swallowed. Small and throwaway if it fails.",
+        "html": "<li id=\"order-spike\">Prove the comment-mode drag in real Chromium first: caret-from-point inside the sandboxed frame, at scaled Desktop and at Mobile width, with the press still swallowed. Small and throwaway if it fails.</li>",
+        "rect": {
+          "x": 316,
+          "y": 11942.53,
+          "width": 688,
+          "height": 76.78
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.07
+        }
+      },
+      "replies": [
+        {
+          "id": "r15",
+          "body": "Timeboxed to one hour, with four results that each kill it: the words selected are not the words under the pointer (caret lookup fails in the sandboxed frame or is off at scaled Desktop); a visible selection only appears if the press is let through to the page; the existing comment-mode Chromium tests fail with the drag code in; or the hour ends without a drag that quotes the right words in both the pricing fixture and a prose page. Missing auto-scroll or cosmetic roughness do not kill it. If it dies, comment mode stays click-only in this change, the double-click goes with it, and I bring you options. The rest of the plan does not depend on the spike.",
+          "by": "Claude",
+          "at": "2026-12-05T23:08:22.473Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:08:32.341Z",
+      "resolvedBy": "Claude",
+      "resolution": "Spike timeboxed to an hour with four kill results"
+    },
+    {
+      "id": "c15",
+      "body": "Nit: drop the last two sentences about decisions A and B; the summary should only say what we're building.",
+      "by": "user",
+      "at": "2026-12-05T23:05:54.670Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "summary",
+        "selector": "#summary",
+        "tag": "p",
+        "text": "Today a reviewer can only pin a comment to a whole element: press C, click, type. That fits a dashboard or a mockup, where the thing you mean is a button or a chart. It is too coarse for a prose plan, where the thing you mean is one sentence inside a paragraph. I propose letting the reviewer comment on exactly the words they select: by dragging across them in comment mode, or by selecting normally outside it. The quote is saved as an optional quote on the existing element anchor, so the rules th",
+        "html": "<p class=\"summary\" id=\"summary\">Today a reviewer can only pin a comment to a whole element: press <code>C</code>, click, type. That fits a dashboard or a mockup, where the thing you mean is a button or a chart. It is too coarse for a prose plan, where the thing you mean is one sentence inside a paragraph. I propose letting the reviewer <strong>comment on exactly the words they select</strong>: by dragging across them in comment mode, or by selecting normally outside it. The quote is saved as an optional <code>quote</code> on the existing element anchor, so the rules that already decide whether a comment survives a rewrite keep working, and the agent gets the exact words in the handoff. Decision A is settled by your review. Decision B still has only my recommendation.</p>",
+        "rect": {
+          "x": 276,
+          "y": 168.02,
+          "width": 728,
+          "height": 236.75
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.03
+        }
+      },
+      "replies": [
+        {
+          "id": "r16",
+          "body": "Dropped both sentences. The summary now ends at what the agent receives; the state of the decisions lives in the Decisions heading.",
+          "by": "Claude",
+          "at": "2026-12-05T23:08:24.087Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:08:33.559Z",
+      "resolvedBy": "Claude",
+      "resolution": "Summary no longer mentions the decisions"
+    },
+    {
+      "id": "c16",
+      "body": "If the hour runs out, what ships instead? Say the fallback in one line.",
+      "by": "user",
+      "at": "2026-12-05T23:09:25.678Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "spike-kill-time",
+        "selector": "#spike-kill-time",
+        "tag": "li",
+        "text": "The hour runs out without a drag that quotes the right words in the pricing fixture and in a prose page.",
+        "html": "<li id=\"spike-kill-time\">The hour runs out without a drag that quotes the right words in the pricing fixture and in a prose page.</li>",
+        "rect": {
+          "x": 356,
+          "y": 12792.41,
+          "width": 648,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.11
+        }
+      },
+      "replies": [
+        {
+          "id": "r17",
+          "body": "Added, as its own line under the kill list: if the spike dies, this change ships quoting by selecting outside comment mode (Comment button, or C), comment mode stays click-only, and the comment-mode drag and double-click become a follow-up that starts from what the spike found. I also replaced 'I bring you options' with this, and will tell you which way the spike went before building further.",
+          "by": "Claude",
+          "at": "2026-12-05T23:10:45.351Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:10:56.743Z",
+      "resolvedBy": "Claude",
+      "resolution": "Fallback stated in one line under the kill list"
+    },
+    {
+      "id": "c17",
+      "body": "Describe what I actually see on a double-click. A composer flashing open on the element and then switching to the word sounds janky.",
+      "by": "user",
+      "at": "2026-12-05T23:09:26.705Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "design-commentmode-dblclick",
+        "selector": "#design-commentmode-dblclick",
+        "tag": "li",
+        "text": "A double-click quotes the word under the pointer. The first click of a double-click has already opened the composer on the element, and making every click wait to see whether a second one follows would make all element picks feel slow. So the double-click instead retargets that still-empty composer from the element to the word: the chip switches from <p> text to the quoted word and the word highlights. The bridge finds the word with the browser's own word boundaries, so it takes what a native do",
+        "html": "<li id=\"design-commentmode-dblclick\">A double-click quotes the word under the pointer. The first click of a double-click has already opened the composer on the element, and making every click wait to see whether a second one follows would make all element picks feel slow. So the double-click instead retargets that still-empty composer from the element to the word: the chip switches from <code>&lt;p&gt; text</code> to the quoted word and the word highlights. The bridge finds the word with the browser's own word boundaries, so it takes what a native double-click would. Once you have typed anything, the target stays fixed as it does today. A double-click where there is no word (an image, a gap) leaves the element comment from the first click.</li>",
+        "rect": {
+          "x": 316,
+          "y": 4821.78,
+          "width": 688,
+          "height": 204.75
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.03
+        }
+      },
+      "replies": [
+        {
+          "id": "r18",
+          "body": "Described step by step, with a two-frame mock under the list. First click: the composer opens beside the pointer as it does today, chip naming the paragraph. Second press: the same composer stays where it is and keeps focus; its chip text becomes the word, the paragraph's hover box gives way to a highlight on the word, and the draft pin moves to the margin. Nothing closes and reopens. To soften it further the swap fires on the second press, not its release, and the composer gets a short fade-in (it has none today) so a quick double-click swaps while it is still appearing. The no-swap alternative is to make clicks on text wait for a possible second click; I did not pick it because that delay would sit on every paragraph pick. I think the swap is fine but this is a feel question I cannot settle on paper, so I am leaving this open: tell me if you want the waiting version instead, or want to judge it in the spike build.",
+          "by": "Claude",
+          "at": "2026-12-05T23:10:49.885Z"
+        },
+        {
+          "id": "r21",
+          "body": "The swap is fine. Judge it in the spike build, no waiting version.",
+          "by": "user",
+          "at": "2026-12-05T23:11:34.271Z"
+        },
+        {
+          "id": "r22",
+          "body": "Recorded as decided: the swap is the design, judged by feel in the spike build, and there is no waiting version. If it reads badly there, the double-click is dropped and the drag stays. The spike step says the same.",
+          "by": "Claude",
+          "at": "2026-12-05T23:11:46.772Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:11:49.180Z",
+      "resolvedBy": "Claude",
+      "resolution": "Swap is the design, judged in the spike build; no waiting version"
+    },
+    {
+      "id": "c18",
+      "body": "Also cover a quote surviving a whole-file rewrite where the paragraph keeps its id but the words move.",
+      "by": "user",
+      "at": "2026-12-05T23:09:27.891Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "test-e2e",
+        "selector": "#test-e2e > td:nth-of-type(2)",
+        "tag": "td",
+        "text": "Comment mode: drag across words in the sandboxed frame, the composer opens with that quote; the page's click counter did not move and its <select> did not open; a plain click still picks the element; a double-click on a word turns the element composer into one quoting that word. Outside: double-click a word, Comment appears, submit. Both: the sidecar holds the quote; the highlight's box lines up with the words' own box inside the frame and the pin is left of it, at scaled Desktop and at Mobile w",
+        "html": "<td><strong>Comment mode:</strong> drag across words in the sandboxed frame, the composer opens with that quote; the page's click counter did not move and its <code>&lt;select&gt;</code> did not open; a plain click still picks the element; a double-click on a word turns the element composer into one quoting that word. <strong>Outside:</strong> double-click a word, Comment appears, submit. <strong>Both:</strong> the sidecar holds the quote; the highlight's box lines up with the words' own box inside the frame and the pin is left of it, at scaled Desktop and at Mobile width. Rewrite the file keeping the id but restructuring the paragraph and curling its quotes: highlight follows. Rewrite the words: card says so, pin on the container. I'm done: the watch event's <code>feedback[0].element.quote.exact</code> is the quote.</td>",
+        "matchCount": 1,
+        "rect": {
+          "x": 459.67,
+          "y": 11140.41,
+          "width": 544.33,
+          "height": 254.97
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.02
+        }
+      },
+      "replies": [
+        {
+          "id": "r19",
+          "body": "Added to the Chromium test: a whole-file rewrite where the paragraph keeps its id, its sentences are reordered and a new one is added in front, so the quoted words sit at a different place with different text on either side. The highlight and margin pin must move to where the words are now. The bridge tests get the same case as a fast one, plus its counterpart: words that moved out to a different paragraph are reported lost, because only the id's element is searched.",
+          "by": "Claude",
+          "at": "2026-12-05T23:10:52.796Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:10:58.203Z",
+      "resolvedBy": "Claude",
+      "resolution": "Added moved-words rewrite case to the Chromium and bridge tests"
+    },
+    {
+      "id": "c19",
+      "body": "Nit: put the quote line first in the handoff, it's what the agent needs most.",
+      "by": "user",
+      "at": "2026-12-05T23:09:29.155Z",
+      "status": "resolved",
+      "anchor": {
+        "id": "design-handoff-example",
+        "selector": "#design-handoff-example",
+        "tag": "pre",
+        "text": "c1 <p> \"Build the file on the server and stream it as rows come back, so…\" quote: \"stream it as rows come back\" id: option-server selector: #option-server > p:nth-of-type(1) seen at: 1280px wide user: What if the stream is cut off halfway?",
+        "html": "<pre id=\"design-handoff-example\"><code>c1  &lt;p&gt; \"Build the file on the server and stream it as rows come back, so…\"\n<span class=\"added\">    quote: \"stream it as rows come back\"</span>\n    id: option-server\n    selector: #option-server &gt; p:nth-of-type(1)\n    seen at: 1280px wide\n    user: What if the stream is cut off halfway?</code></pre>",
+        "rect": {
+          "x": 276,
+          "y": 8694.06,
+          "width": 728,
+          "height": 151.13
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.04
+        }
+      },
+      "replies": [
+        {
+          "id": "r20",
+          "body": "Done. A quoted thread now leads with the quote on its first line, and the element moves down to an 'in:' line. Element comments print as they do today.",
+          "by": "Claude",
+          "at": "2026-12-05T23:10:54.517Z"
+        }
+      ],
+      "resolvedAt": "2026-12-05T23:10:59.634Z",
+      "resolvedBy": "Claude",
+      "resolution": "Quoted threads lead with the quote in terminal output"
+    }
+  ],
+  "lastReview": {
+    "round": 5,
+    "at": "2026-12-05T23:12:16.287Z",
+    "parts": [
+      {
+        "id": "plan",
+        "tag": "main",
+        "label": "Plan: comment on a text selection in HTML artifact review",
+        "hash": "23:4150087583:2402178018"
+      },
+      {
+        "id": "intro",
+        "tag": "header",
+        "label": "Plan: comment on a text selection in HTML artifact review",
+        "hash": "179:1137839075:756657890"
+      },
+      {
+        "id": "summary",
+        "tag": "p",
+        "label": "Today a reviewer can only pin a comment to a whole element: press C, click, type. That fits a dashboard or a mockup, whe",
+        "hash": "697:296798977:202902230"
+      },
+      {
+        "id": "today",
+        "tag": "section",
+        "label": "What exists today",
+        "hash": "56:1741640765:3199761714"
+      },
+      {
+        "id": "today-flow",
+        "tag": "p",
+        "label": "The artifact runs in a sandboxed, opaque-origin iframe. A small bridge script injected by the server (packages/server/br",
+        "hash": "506:653506988:45369447"
+      },
+      {
+        "id": "today-gap",
+        "tag": "p",
+        "label": "The gap: an anchor names an element, never a span of words. A comment like \"this sentence overpromises\" lands on a whole",
+        "hash": "378:67978288:1149440323"
+      },
+      {
+        "id": "today-comment-mode",
+        "tag": "p",
+        "label": "One constraint from the current code shapes the design: comment mode calls preventDefault on pointerdown and mousedown, ",
+        "hash": "417:1537954970:3935317527"
+      },
+      {
+        "id": "goals",
+        "tag": "section",
+        "label": "Goals and non-goals",
+        "hash": "67:716698109:3709971790"
+      },
+      {
+        "id": "goal-select",
+        "tag": "li",
+        "label": "Comment on exact words from wherever you already are: drag across them in comment mode, or select them normally outside ",
+        "hash": "176:3135624896:1598234229"
+      },
+      {
+        "id": "goal-see",
+        "tag": "li",
+        "label": "The quoted words are visibly marked on the page (not just a pin), and the rail card shows the quote.",
+        "hash": "123:2757646999:975300056"
+      },
+      {
+        "id": "goal-follow",
+        "tag": "li",
+        "label": "A quote follows a rewrite when the words survive, and degrades honestly when they do not: the pin falls back to the elem",
+        "hash": "213:23157802:3985157977"
+      },
+      {
+        "id": "goal-agent",
+        "tag": "li",
+        "label": "The agent receives the exact words in roughdraft open output, --json, and the MCP tools.",
+        "hash": "138:2484831187:4266621610"
+      },
+      {
+        "id": "nongoal-suggest",
+        "tag": "li",
+        "label": "Not in scope: suggested edits, strikethroughs or any other change to the HTML. ADR 0005 says Roughdraft does not edit ar",
+        "hash": "221:2296795704:991817841"
+      },
+      {
+        "id": "nongoal-fuzzy",
+        "tag": "li",
+        "label": "Not in scope: fuzzy matching, or searching the whole page for a quote whose container is gone. A short quote like \"Pro\" ",
+        "hash": "243:41501950:165106073"
+      },
+      {
+        "id": "nongoal-touch",
+        "tag": "li",
+        "label": "Not in v1: quoting words by touch. Phone review is element pins only: tap-to-pick in comment mode, as today. A selection",
+        "hash": "354:1473241403:390040866"
+      },
+      {
+        "id": "nongoal-surfaces",
+        "tag": "li",
+        "label": "Not in scope: selections inside form fields, shadow roots or nested iframes. Picking is already limited to the outer doc",
+        "hash": "157:2293044866:2801491313"
+      },
+      {
+        "id": "experience",
+        "tag": "section",
+        "label": "What the reviewer sees",
+        "hash": "75:2018992498:2324111033"
+      },
+      {
+        "id": "experience-mock",
+        "tag": "figure",
+        "label": "1. Select",
+        "hash": "347:1851050697:2829596084"
+      },
+      {
+        "id": "mock-select",
+        "tag": "div",
+        "label": "1. Select",
+        "hash": "365:3284413339:3948543618"
+      },
+      {
+        "id": "mock-compose",
+        "tag": "div",
+        "label": "2. Write",
+        "hash": "349:3637168740:3456302887"
+      },
+      {
+        "id": "mock-saved",
+        "tag": "div",
+        "label": "3. Saved",
+        "hash": "392:2305612038:549747067"
+      },
+      {
+        "id": "step-select",
+        "tag": "li",
+        "label": "Two ways in, same result. In comment mode a click still picks an element, a drag across words selects them and opens the",
+        "hash": "497:2283032473:2003305972"
+      },
+      {
+        "id": "step-open",
+        "tag": "li",
+        "label": "The composer is the existing one. Its chip shows the quote instead of <p> text. The native selection is cleared and repl",
+        "hash": "256:2280149814:2330145915"
+      },
+      {
+        "id": "step-saved",
+        "tag": "li",
+        "label": "After submitting, the words keep a highlight and get a numbered pin in the margin, level with the first line of the quot",
+        "hash": "273:3724193524:2314608257"
+      },
+      {
+        "id": "step-rewritten",
+        "tag": "li",
+        "label": "After the agent rewrites the page: if the words are still there, the highlight is on them. If they were rewritten, the p",
+        "hash": "386:1101620080:1522198105"
+      },
+      {
+        "id": "step-empty-copy",
+        "tag": "li",
+        "label": "The empty rail copy changes from \"Choose Comment or press C, then select a part of the page.\" to something like \"Press C",
+        "hash": "217:3277796841:1774679100"
+      },
+      {
+        "id": "decisions",
+        "tag": "section",
+        "label": "Decisions (both settled in review)",
+        "hash": "77:2910021921:4213999580"
+      },
+      {
+        "id": "decision-mode-title",
+        "tag": "h3",
+        "label": "A. Where selecting works (decided in review)",
+        "hash": "78:425836703:2168234432"
+      },
+      {
+        "id": "decision-mode",
+        "tag": "div",
+        "label": "Outside comment mode only",
+        "hash": "46:2859522651:2879771270"
+      },
+      {
+        "id": "option-mode-outside",
+        "tag": "article",
+        "label": "Outside comment mode only",
+        "hash": "381:2892249552:3104964103"
+      },
+      {
+        "id": "option-mode-both",
+        "tag": "article",
+        "label": "Drag-to-select inside comment mode, and select outside it",
+        "hash": "675:1890840512:1426290567"
+      },
+      {
+        "id": "decision-highlight-title",
+        "tag": "h3",
+        "label": "B. How saved quotes are marked on the page (decided in review)",
+        "hash": "101:41385801:3347992408"
+      },
+      {
+        "id": "decision-highlight",
+        "tag": "div",
+        "label": "Faint highlight always, strong on hover",
+        "hash": "51:1280501424:1838348137"
+      },
+      {
+        "id": "option-highlight-always",
+        "tag": "article",
+        "label": "Faint highlight always, strong on hover",
+        "hash": "477:2188422707:1820216144"
+      },
+      {
+        "id": "option-highlight-hover",
+        "tag": "article",
+        "label": "Pin only, highlight on hover",
+        "hash": "369:3481425714:1867519305"
+      },
+      {
+        "id": "design",
+        "tag": "section",
+        "label": "Design",
+        "hash": "169:3476605606:2400530523"
+      },
+      {
+        "id": "design-anchor-title",
+        "tag": "h3",
+        "label": "The anchor gains an optional quote",
+        "hash": "68:4156547644:2408143559"
+      },
+      {
+        "id": "design-anchor",
+        "tag": "p",
+        "label": "A selection comment is an element comment plus a quote. The element is the smallest one that contains the whole selectio",
+        "hash": "520:1542189784:102913609"
+      },
+      {
+        "id": "design-anchor-example",
+        "tag": "pre",
+        "label": "\"anchor\": { \"id\": \"option-server\", \"selector\": \"#option-server > p:nth-of-type(1)\", \"tag\": \"p\", \"text\": \"Build the file ",
+        "hash": "749:2597097782:2327965703"
+      },
+      {
+        "id": "design-anchor-exact",
+        "tag": "li",
+        "label": "exact is the selected text with whitespace collapsed. prefix and suffix are a short run of the text on either side insid",
+        "hash": "341:2946015429:3699616476"
+      },
+      {
+        "id": "design-anchor-point",
+        "tag": "li",
+        "label": "point records where the selection started inside the container's box, so the pin has a sensible place when the words are",
+        "hash": "219:2394625315:3409384826"
+      },
+      {
+        "id": "design-anchor-cap",
+        "tag": "li",
+        "label": "The quote is capped like every other field that comes out of the frame. A selection longer than the cap keeps its openin",
+        "hash": "417:1133184648:2383554727"
+      },
+      {
+        "id": "design-anchor-version",
+        "tag": "li",
+        "label": "quote is one optional field on the anchor and the format stays version: 1, because that is the least code, not to protec",
+        "hash": "288:2564230063:905014528"
+      },
+      {
+        "id": "design-commentmode-title",
+        "tag": "h3",
+        "label": "Dragging across words in comment mode",
+        "hash": "76:811232482:1111143451"
+      },
+      {
+        "id": "design-commentmode-intro",
+        "tag": "p",
+        "label": "Comment mode's promise is that the artifact does not react to anything you do in it, and a lot of QA went into that (dis",
+        "hash": "416:1623072716:1960304171"
+      },
+      {
+        "id": "design-commentmode-caret",
+        "tag": "li",
+        "label": "On press, the bridge notes the text position under the pointer (document.caretPositionFromPoint, or caretRangeFromPoint ",
+        "hash": "396:2101868526:1267404147"
+      },
+      {
+        "id": "design-commentmode-release",
+        "tag": "li",
+        "label": "On release with visible text selected, the bridge reports it as a pick whose anchor carries a quote, and the composer op",
+        "hash": "290:1426275041:3114811276"
+      },
+      {
+        "id": "design-commentmode-click",
+        "tag": "li",
+        "label": "A press that does not move, or a drag that ends with no text selected (across an image, say), is today's click: it picks",
+        "hash": "172:77307612:3522310265"
+      },
+      {
+        "id": "design-commentmode-hover",
+        "tag": "li",
+        "label": "The element hover box hides while a drag is selecting, so it does not fight the selection for attention.",
+        "hash": "143:1625626396:3876745523"
+      },
+      {
+        "id": "design-commentmode-dblclick",
+        "tag": "li",
+        "label": "A double-click quotes the word under the pointer. What you see, in order: First click: the composer opens beside the poi",
+        "hash": "736:3152252432:2142122295"
+      },
+      {
+        "id": "dblclick-see-first",
+        "tag": "li",
+        "label": "First click: the composer opens beside the pointer, exactly as any click in comment mode does today. Its chip names the ",
+        "hash": "229:1360389291:1009374782"
+      },
+      {
+        "id": "dblclick-see-second",
+        "tag": "li",
+        "label": "Second press, a fraction of a second later: the composer does not move, close or lose focus. Two things change inside th",
+        "hash": "418:251170947:414617436"
+      },
+      {
+        "id": "design-commentmode-dblclick-alt",
+        "tag": "li",
+        "label": "Decided in review: the swap is the design, and it gets judged by feel in the spike build. There will be no version where",
+        "hash": "364:141928251:3643995982"
+      },
+      {
+        "id": "design-commentmode-limits",
+        "tag": "li",
+        "label": "What this still gives up compared with native selection in comment mode: triple-click does not take a paragraph, and dra",
+        "hash": "268:4285053200:575123847"
+      },
+      {
+        "id": "design-commentmode-touch",
+        "tag": "li",
+        "label": "On touch, a drag scrolls the page, so comment mode stays tap-to-pick there, and v1 does not offer quoting by touch at al",
+        "hash": "196:1189071704:2457457985"
+      },
+      {
+        "id": "design-commentmode-rejected",
+        "tag": "li",
+        "label": "The alternative I rejected: stop preventing the default on mousedown so the browser selects natively. That lets native <",
+        "hash": "343:838556261:4130788622"
+      },
+      {
+        "id": "design-dblclick-mock",
+        "tag": "figure",
+        "label": "First click",
+        "hash": "277:243050861:849927220"
+      },
+      {
+        "id": "mock-dblclick-first",
+        "tag": "div",
+        "label": "First click",
+        "hash": "435:2679986883:3233975804"
+      },
+      {
+        "id": "mock-dblclick-second",
+        "tag": "div",
+        "label": "Second press, same composer",
+        "hash": "331:4240375075:2618580774"
+      },
+      {
+        "id": "design-capture-title",
+        "tag": "h3",
+        "label": "Selecting outside comment mode",
+        "hash": "65:748125455:2993458704"
+      },
+      {
+        "id": "design-capture-settle",
+        "tag": "li",
+        "label": "The bridge listens for selectionchange and reports once the selection has settled (pointer released, or a key released f",
+        "hash": "216:406415711:1636329514"
+      },
+      {
+        "id": "design-capture-copy",
+        "tag": "li",
+        "label": "Selecting to copy should not be interrupted. The Comment button fades in only after the selection has sat for a short pa",
+        "hash": "384:3019605028:2146722811"
+      },
+      {
+        "id": "design-capture-text",
+        "tag": "li",
+        "label": "The quote text comes from walking the text nodes inside the range, skipping script and style, rather than from Selection",
+        "hash": "352:1085280084:1396958969"
+      },
+      {
+        "id": "design-capture-ignore",
+        "tag": "li",
+        "label": "Nothing is reported for a collapsed selection, one with no visible text, one inside an input, textarea or contenteditabl",
+        "hash": "241:4270974446:4263637039"
+      },
+      {
+        "id": "design-capture-shortcut",
+        "tag": "li",
+        "label": "Selecting text moves keyboard focus into the frame, where the app's C handler cannot hear it. So the bridge forwards a p",
+        "hash": "293:1774726572:1679283213"
+      },
+      {
+        "id": "design-refind-title",
+        "tag": "h3",
+        "label": "Finding the quote again",
+        "hash": "57:3225481772:401347955"
+      },
+      {
+        "id": "design-refind-intro",
+        "tag": "p",
+        "label": "The bridge first locates the element the words were in, using the rules it has today, untouched. That decides where to s",
+        "hash": "193:2409279234:3192979285"
+      },
+      {
+        "id": "design-refind-diagram",
+        "tag": "figure",
+        "label": "Three numbered questions, three outcomes. Every arrow says which question it answers and how. Words that are found but n",
+        "hash": "3325:2539989769:2242671794"
+      },
+      {
+        "id": "design-refind-table",
+        "tag": "table",
+        "label": "What the agent did What you see Left the sentence alone, or edited around it Highlight on the words. Rewrapped or restru",
+        "hash": "127:1325983862:2093989179"
+      },
+      {
+        "id": "refind-found",
+        "tag": "tr",
+        "label": "Left the sentence alone, or edited around it Highlight on the words.",
+        "hash": "112:17501170:42123469"
+      },
+      {
+        "id": "refind-id-rescue",
+        "tag": "tr",
+        "label": "Rewrapped or restructured the markup under an id, keeping the sentence Highlight on the words. Element comments cannot m",
+        "hash": "207:686556978:3704203709"
+      },
+      {
+        "id": "refind-lost-words",
+        "tag": "tr",
+        "label": "Rewrote the sentence Pin on the element around it, with the \"words were rewritten\" note.",
+        "hash": "137:1554755847:2061684750"
+      },
+      {
+        "id": "refind-hidden",
+        "tag": "tr",
+        "label": "Nothing, but the words are inside a closed disclosure or a layout not showing The existing hidden note. Highlight return",
+        "hash": "185:3173005711:1082085752"
+      },
+      {
+        "id": "refind-detached",
+        "tag": "tr",
+        "label": "Removed the element, and no id was near Detached, as today, with the quote still on the card.",
+        "hash": "140:2786317090:2563939711"
+      },
+      {
+        "id": "design-refind-whitespace",
+        "tag": "li",
+        "label": "Matching compares a folded form of the text, so the things agents change without meaning to do not break a quote: whites",
+        "hash": "468:2777833597:3816433816"
+      },
+      {
+        "id": "design-refind-live",
+        "tag": "li",
+        "label": "Within one loaded document the bridge holds the located range live, the same way it treats a found element as authoritat",
+        "hash": "309:764547881:554662070"
+      },
+      {
+        "id": "design-messages-title",
+        "tag": "h3",
+        "label": "What crosses the sandbox boundary",
+        "hash": "69:1532286952:2203194825"
+      },
+      {
+        "id": "design-messages-diagram",
+        "tag": "figure",
+        "label": "The path outside comment mode. A comment-mode drag skips the first two arrows: it arrives as a pick and the composer ope",
+        "hash": "2586:745977944:2996850627"
+      },
+      {
+        "id": "design-messages-table",
+        "tag": "table",
+        "label": "Message Direction Change pick frame to app Its anchor may carry quote, when a comment-mode drag or double-click selected",
+        "hash": "130:1082890174:2009145389"
+      },
+      {
+        "id": "msg-pick",
+        "tag": "tr",
+        "label": "pick frame to app Its anchor may carry quote, when a comment-mode drag or double-click selected words. A double-click's ",
+        "hash": "370:1706804809:505957698"
+      },
+      {
+        "id": "msg-selection",
+        "tag": "tr",
+        "label": "selection frame to app New. The anchor (with quote) and the selection's line boxes, or null when the selection clears or",
+        "hash": "274:746910979:2018891230"
+      },
+      {
+        "id": "msg-shortcut",
+        "tag": "tr",
+        "label": "comment-selection frame to app New. The reviewer pressed C with a live selection.",
+        "hash": "158:1987088832:2256598787"
+      },
+      {
+        "id": "msg-anchors",
+        "tag": "tr",
+        "label": "anchors frame to app Each position may add quoteRects (line boxes of the located words, merged per line and capped) and ",
+        "hash": "445:1763778759:4253892646"
+      },
+      {
+        "id": "msg-track",
+        "tag": "tr",
+        "label": "track app to frame Anchors carry quote.",
+        "hash": "114:3229064575:4085529352"
+      },
+      {
+        "id": "msg-clear",
+        "tag": "tr",
+        "label": "clear-selection app to frame New. Sent when the composer opens, so the native selection does not sit under Roughdraft's ",
+        "hash": "192:1256262328:2596502551"
+      },
+      {
+        "id": "design-trust",
+        "tag": "p",
+        "label": "The trust model does not change. Artifact scripts can forge a selection message just as they can forge a pick; the worst",
+        "hash": "467:2412230567:386535330"
+      },
+      {
+        "id": "design-app-title",
+        "tag": "h3",
+        "label": "App",
+        "hash": "34:3401046836:1247967409"
+      },
+      {
+        "id": "design-app-state",
+        "tag": "li",
+        "label": "HtmlArtifactWorkspace keeps a pending selection (anchor and rects) alongside the draft. It is dropped when the frame lea",
+        "hash": "353:2458768564:3361890063"
+      },
+      {
+        "id": "design-app-overlay",
+        "tag": "li",
+        "label": "ArtifactFrame draws the Comment button and the quote highlights in the existing overlay, multiplying by the frame scale ",
+        "hash": "338:2500026406:4124555335"
+      },
+      {
+        "id": "design-app-pin",
+        "tag": "li",
+        "label": "A quote's pin sits in the margin: just left of the text block the quote starts in, level with its first line, so it neve",
+        "hash": "603:678621886:182083151"
+      },
+      {
+        "id": "design-app-chip",
+        "tag": "li",
+        "label": "ElementChip gains a quote form, used by the composer and the rail card. The rail card adds the \"words were rewritten\" no",
+        "hash": "222:413562450:3234059873"
+      },
+      {
+        "id": "design-handoff-title",
+        "tag": "h3",
+        "label": "Server and handoff",
+        "hash": "53:3092740732:1098522997"
+      },
+      {
+        "id": "design-handoff-normalize",
+        "tag": "li",
+        "label": "normalizeAnchor in html-review.ts accepts and clamps quote, and drops it if exact is empty or it is not an object. The t",
+        "hash": "250:2192276870:20414765"
+      },
+      {
+        "id": "design-handoff-terminal",
+        "tag": "li",
+        "label": "In terminal output a quoted thread leads with the quote, since that is what the agent needs most. The element moves down",
+        "hash": "227:3648182564:878623987"
+      },
+      {
+        "id": "design-handoff-example",
+        "tag": "pre",
+        "label": "c1 \"stream it as rows come back\" in: <p> \"Build the file on the server and stream it as rows come back, so…\" id: option-",
+        "hash": "341:3708212578:2645161161"
+      },
+      {
+        "id": "design-handoff-json",
+        "tag": "li",
+        "label": "--json and the MCP tools already pass the whole anchor through as element, so element.quote arrives with no new plumbing",
+        "hash": "364:186620356:820295285"
+      },
+      {
+        "id": "adr",
+        "tag": "section",
+        "label": "ADR alignment",
+        "hash": "59:3919736229:3016129114"
+      },
+      {
+        "id": "adr-0005-extends",
+        "tag": "li",
+        "label": "This extends ADR 0005 and does not reverse anything in it. Section 1 (anchor fields) and section 2 (how pins follow a re",
+        "hash": "498:1641495764:1529629125"
+      },
+      {
+        "id": "adr-0005-boundary",
+        "tag": "li",
+        "label": "\"Roughdraft does not edit HTML, sanitize it, or offer text suggestions inside an artifact\" stays true. A comment on a qu",
+        "hash": "175:3594761563:536557464"
+      },
+      {
+        "id": "adr-others",
+        "tag": "li",
+        "label": "ADRs 0001 to 0004 are unaffected: one file at a time, Markdown keeps CriticMarkup, no new state outside the sidecar.",
+        "hash": "141:2870496235:1861536024"
+      },
+      {
+        "id": "files",
+        "tag": "section",
+        "label": "Proposed file changes",
+        "hash": "90:3435086360:1360065823"
+      },
+      {
+        "id": "files-table",
+        "tag": "table",
+        "label": "File Change packages/server/bridge/html-artifact-bridge.js Describe a selection as an anchor with a quote; locate a quot",
+        "hash": "99:1068464319:1202299016"
+      },
+      {
+        "id": "file-bridge",
+        "tag": "tr",
+        "label": "packages/server/bridge/html-artifact-bridge.js Describe a selection as an anchor with a quote; locate a quote inside a c",
+        "hash": "609:4267454555:3557636940"
+      },
+      {
+        "id": "file-protocol",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/artifact-protocol.ts quote on ElementAnchor; parse the new messages and position fields; ",
+        "hash": "242:3617361233:3340373966"
+      },
+      {
+        "id": "file-workspace",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/HtmlArtifactWorkspace.tsx Pending-selection state, opening a draft from it, passing quote",
+        "hash": "252:2601986992:3778124271"
+      },
+      {
+        "id": "file-frame",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/ArtifactFrame.tsx Selection Comment button with its pause, quote highlights, margin pin p",
+        "hash": "208:1279785245:2176102452"
+      },
+      {
+        "id": "file-rail",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/ArtifactCommentRail.tsx Quote on the card, \"words were rewritten\" note, empty-state copy.",
+        "hash": "174:4257919842:3622544135"
+      },
+      {
+        "id": "file-review",
+        "tag": "tr",
+        "label": "packages/server/src/html-review.ts quote on HtmlElementAnchor, validation, quote-first terminal output for quoted thread",
+        "hash": "204:3433089286:1747406323"
+      },
+      {
+        "id": "file-cli",
+        "tag": "tr",
+        "label": "packages/server/src/cli.ts, mcp.ts help html and tool descriptions explain quote. One line in the plan guide that review",
+        "hash": "243:2951584486:4076833085"
+      },
+      {
+        "id": "file-docs",
+        "tag": "tr",
+        "label": "docs/adr/0005-html-artifact-review.md, README.md, packages/app/public/prompt.md, setup.md, docs/spec/ui-state-screenshot",
+        "hash": "401:1085965939:259639574"
+      },
+      {
+        "id": "file-tests",
+        "tag": "tr",
+        "label": "Tests listed below, plus a prose fixture in packages/app/e2e/fixtures/ The pricing dashboard fixture has almost no runni",
+        "hash": "328:2072179182:804914903"
+      },
+      {
+        "id": "tests",
+        "tag": "section",
+        "label": "Test strategy",
+        "hash": "82:401178026:272059681"
+      },
+      {
+        "id": "tests-intro",
+        "tag": "p",
+        "label": "The rule from the Test Desiderata as it applies here: the matching logic is pure DOM and text, so it gets many fast case",
+        "hash": "341:613129583:2809048048"
+      },
+      {
+        "id": "tests-table",
+        "tag": "table",
+        "label": "Where What it proves test/html-artifact-bridge.test.ts (jsdom) A new group against a real DOM: a selection inside one pa",
+        "hash": "108:452438732:4236582041"
+      },
+      {
+        "id": "test-bridge",
+        "tag": "tr",
+        "label": "test/html-artifact-bridge.test.ts (jsdom) A new group against a real DOM: a selection inside one paragraph, across inlin",
+        "hash": "883:474483153:2552524564"
+      },
+      {
+        "id": "test-protocol",
+        "tag": "tr",
+        "label": "artifact-protocol.test.ts Well-formed selection and quoted pick accepted; malformed or oversized quote dropped or clampe",
+        "hash": "235:1581529254:3895397373"
+      },
+      {
+        "id": "test-server",
+        "tag": "tr",
+        "label": "html-review.test.ts, cli.test.ts, mcp.test.ts Quote round-trips through disk unchanged; a capped quote is not given an e",
+        "hash": "302:1148756064:1630489867"
+      },
+      {
+        "id": "test-workspace",
+        "tag": "tr",
+        "label": "test/html-artifact-workspace.test.tsx A selection message shows the button; clicking it opens the composer with the quot",
+        "hash": "512:724650265:4046110046"
+      },
+      {
+        "id": "test-e2e",
+        "tag": "tr",
+        "label": "e2e/html-artifact-review.spec.ts (Chromium, the comment-mode case tagged @smoke) Comment mode: drag across words in the ",
+        "hash": "1260:2963457012:258777503"
+      },
+      {
+        "id": "test-realistic",
+        "tag": "tr",
+        "label": "Hands-on, before handoff Open a real plan through roughdraft-dev-<worktree> in Chrome: comment-mode drag and double-clic",
+        "hash": "1208:3431139466:3433510329"
+      },
+      {
+        "id": "risks",
+        "tag": "section",
+        "label": "Risks",
+        "hash": "53:246569954:671832951"
+      },
+      {
+        "id": "risk-synthetic",
+        "tag": "li",
+        "label": "The comment-mode drag is a selection Roughdraft builds, not the browser's, so it is the newest and least proven code her",
+        "hash": "388:2696592521:2942990274"
+      },
+      {
+        "id": "risk-artifact-selection",
+        "tag": "li",
+        "label": "Artifacts that manage selection themselves (code editors, pages with user-select: none, apps that clear the selection on",
+        "hash": "291:897128083:4163235660"
+      },
+      {
+        "id": "risk-noise",
+        "tag": "li",
+        "label": "Outside comment mode, a Comment button on every selection could annoy someone selecting only to copy. The pause before i",
+        "hash": "308:4235438420:3842206831"
+      },
+      {
+        "id": "risk-touch",
+        "tag": "li",
+        "label": "Touch is where quoting would most likely break (the system's selection callout, drag meaning scroll), so v1 leaves it ou",
+        "hash": "394:44140567:648387800"
+      },
+      {
+        "id": "risk-multiblock",
+        "tag": "li",
+        "label": "A selection across several blocks takes their common ancestor as its container, often a whole section. Without an id, th",
+        "hash": "340:882841099:1391877468"
+      },
+      {
+        "id": "risk-performance",
+        "tag": "li",
+        "label": "Long documents with many quoted threads: holding ranges live keeps the per-frame cost to reading rectangles, the same or",
+        "hash": "179:2882912045:4033946778"
+      },
+      {
+        "id": "order",
+        "tag": "section",
+        "label": "Suggested implementation order",
+        "hash": "78:3267111005:3669351452"
+      },
+      {
+        "id": "order-spike",
+        "tag": "li",
+        "label": "Spike the comment-mode drag in real Chromium first, timeboxed to one hour: caret-from-point inside the sandboxed frame, ",
+        "hash": "650:1728133427:3469620286"
+      },
+      {
+        "id": "spike-kill-caret",
+        "tag": "li",
+        "label": "The words selected are not the words under the pointer. Caret-from-point returns nothing in the sandboxed frame, or is o",
+        "hash": "182:1875759807:4186087600"
+      },
+      {
+        "id": "spike-kill-default",
+        "tag": "li",
+        "label": "A visible selection only appears if the press is let through to the page. If the selection the bridge sets does not pain",
+        "hash": "245:3693166313:2820775062"
+      },
+      {
+        "id": "spike-kill-swallow",
+        "tag": "li",
+        "label": "The existing comment-mode Chromium tests (disclosure button, form, repeated controls, navigation) fail with the drag cod",
+        "hash": "164:3958711779:1367748172"
+      },
+      {
+        "id": "spike-kill-time",
+        "tag": "li",
+        "label": "The hour runs out without a drag that quotes the right words in the pricing fixture and in a prose page.",
+        "hash": "134:2712887307:2363754030"
+      },
+      {
+        "id": "spike-fallback",
+        "tag": "p",
+        "label": "Fallback if it dies: this change ships quoting by selecting outside comment mode (Comment button, or C), comment mode st",
+        "hash": "293:2342588705:1986620032"
+      },
+      {
+        "id": "order-1",
+        "tag": "li",
+        "label": "Bridge, pure part: describe a selection, locate a quote with folded comparison. Bridge tests written first. No UI yet.",
+        "hash": "140:1919025662:541069167"
+      },
+      {
+        "id": "order-2",
+        "tag": "li",
+        "label": "Sidecar and handoff: quote in html-review.ts, terminal output, server tests. At this point a hand-written sidecar with a",
+        "hash": "200:2866944946:1707954663"
+      },
+      {
+        "id": "order-3",
+        "tag": "li",
+        "label": "Protocol and bridge messaging: quoted pick, selection, quoteRects, gutterX, clear-selection, copy, the C forward. Protoc",
+        "hash": "228:4075719254:1269687675"
+      },
+      {
+        "id": "order-4",
+        "tag": "li",
+        "label": "App: pending selection, button, highlights, margin pin, quote chip, rail note and copy. Workspace tests.",
+        "hash": "126:404126231:747189592"
+      },
+      {
+        "id": "order-5",
+        "tag": "li",
+        "label": "The Chromium tests and their prose fixture, then the hands-on pass through the worktree CLI, including the phone-width p",
+        "hash": "146:2969685031:4109063884"
+      },
+      {
+        "id": "order-6",
+        "tag": "li",
+        "label": "Docs: ADR 0005 clarification, help html, MCP descriptions, prompt and setup, README, screenshot guide.",
+        "hash": "137:1852005576:1796682567"
+      },
+      {
+        "id": "order-7",
+        "tag": "li",
+        "label": "pnpm check, pnpm test:smoke, then the PR.",
+        "hash": "90:2802385839:2006411564"
+      }
+    ],
+    "threads": [
+      {
+        "id": "c1",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c2",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c3",
+        "status": "resolved",
+        "replies": 2
+      },
+      {
+        "id": "c4",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c5",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c6",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c7",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c8",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c9",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c10",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c11",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c12",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c13",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c14",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c15",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c16",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c17",
+        "status": "resolved",
+        "replies": 3
+      },
+      {
+        "id": "c18",
+        "status": "resolved",
+        "replies": 1
+      },
+      {
+        "id": "c19",
+        "status": "resolved",
+        "replies": 1
+      }
+    ]
+  }
+}

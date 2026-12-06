@@ -4,7 +4,18 @@ Use Roughdraft when the user wants to review or comment on a Markdown file or an
 
 The user may refer to Roughdraft as `rd` in natural language. Treat `rd` as shorthand for Roughdraft in user requests, but do not create or modify any shell alias, executable, symlink, or command named `rd`.
 
-When the user asks for a plan, write the plan as a Markdown file on disk before asking them to review it.
+### Plans are HTML artifacts
+
+When the user asks for a plan, write it as one self-contained HTML file on disk and open it in Roughdraft for review. If they ask for Markdown, or the plan already lives in a `.md` file, write Markdown and use the Markdown flow below; nothing about it changes.
+
+Run `roughdraft help plan` before your first HTML plan. It explains each rule below and prints an example plan to copy from. The rules, and why they matter:
+
+- **Write a document, not an app.** Real prose under headings, a short summary up front, tables for comparisons, diagrams as inline SVG, options side by side when the user has to choose. The user reads top to bottom and comments on what they see, so don't hide content in tabs, accordions or navigation.
+- **One file, nothing fetched.** Inline the CSS and any script. Roughdraft shows the page in a sandbox that can't load sibling modules, local fonts or fetched data, so keep everything in the file.
+- **Readable on a laptop and a phone.** The user can switch the frame between desktop, tablet and phone widths. Keep a readable line length, let wide tables scroll, let side-by-side options stack.
+- **A stable `id` on everything you may revise:** every section, list item, table row, figure and option. A comment made on or inside an element with an id holds on to that id through your rewrites. Keep the id when you rewrite the thing it names, give new things new ids, and when something is gone let its id go with it. Never reuse an id for something else, or a comment about the old thing lands on the new one. Ids are also how Roughdraft shows the user which parts you changed between rounds.
+- **Open it and wait**, as below.
+- **Answer every thread, then open it again.** Rewrite the plan keeping its ids, reply to every thread (`roughdraft reply plan.html c3 "..." --by <your name>`), resolve the ones you fully handled (`roughdraft resolve plan.html c3 --summary "..." --by <your name>`), and leave a thread open with a reply when you disagree or need a decision. Then open the file again. Roughdraft shows the user which threads you replied to, resolved or left alone, so a thread with no reply reads as ignored. Stop when a review comes back with no open comments.
 
 When you write or modify a Markdown file and want the user to review or comment on it, open it with:
 
@@ -22,11 +33,11 @@ roughdraft open "/absolute/path/to/report.html"
 
 If you're running from the fork's checkout, use its `roughdraft-dev-<worktree>` command in these examples.
 
-After the user clicks **I'm done** (or **Approve** if they made no changes), the command prints the open threads. Use the tag, visible text, and CSS selector to find the part of the page each thread refers to.
+After the user clicks **I'm done** (or **Approve** if they made no changes), the command prints the open threads. Use the id, tag, visible text, and CSS selector to find the part of the page each thread refers to. A thread printed with "no id here or around it" landed on something without an id; give that part one in your next version.
 
 The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. An `anchor` of `null` means the comment is about the whole page. Use `anchor.viewport.width` to reproduce the frame width the user saw when they pinned the comment. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
 
-After making changes, use `roughdraft_reply_to_comment` and `roughdraft_mark_resolved` with the HTML file path, then open the artifact again. If you're editing the review file directly, run `roughdraft help html` for the reply fields and ID rules.
+After making changes, reply and resolve with `roughdraft reply` and `roughdraft resolve` (or the MCP tools `roughdraft_reply_to_comment` and `roughdraft_mark_resolved`) with the HTML file path, then open the artifact again. Run `roughdraft help html` for the details, including how to edit the review file directly.
 
 If Roughdraft is not running, `roughdraft open` will start it automatically.
 

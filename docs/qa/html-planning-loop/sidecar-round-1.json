@@ -1,0 +1,1036 @@
+{
+  "format": "roughdraft-html-review",
+  "version": 1,
+  "artifact": "html-artifact-text-selection-comments-plan.html",
+  "lastIds": {
+    "thread": 9,
+    "reply": 0
+  },
+  "threads": [
+    {
+      "id": "c1",
+      "body": "I disagree with recommending outside-only. I'll be in comment mode most of the time while reviewing; making me leave it to select words is two modes to learn. Make drag-to-select work inside comment mode too.",
+      "by": "user",
+      "at": "2026-12-05T22:59:03.573Z",
+      "status": "open",
+      "anchor": {
+        "id": "option-mode-both",
+        "selector": "#option-mode-both > h4",
+        "tag": "h4",
+        "text": "Also drag-to-select inside comment mode",
+        "html": "<h4>Also drag-to-select inside comment mode</h4>",
+        "matchCount": 1,
+        "rect": {
+          "x": 665,
+          "y": 2424.94,
+          "width": 322,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.02,
+          "y": 0.1
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c2",
+      "body": "Does this also cover curly vs straight quotes and dashes? Agents rewrite those all the time.",
+      "by": "user",
+      "at": "2026-12-05T22:59:04.357Z",
+      "status": "open",
+      "anchor": {
+        "id": "design-refind-whitespace",
+        "selector": "#design-refind-whitespace",
+        "tag": "li",
+        "text": "Matching ignores whitespace differences, so a regenerated file that re-wraps lines or splits a sentence across inline tags still matches. It is otherwise exact.",
+        "html": "<li id=\"design-refind-whitespace\">Matching ignores whitespace differences, so a regenerated file that re-wraps lines or splits a sentence across inline tags still matches. It is otherwise exact.</li>",
+        "rect": {
+          "x": 316,
+          "y": 5046.02,
+          "width": 688,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.12
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c3",
+      "body": "Cut this section. File the C-key issue as its own task, it isn't part of this plan.",
+      "by": "user",
+      "at": "2026-12-05T22:59:05.191Z",
+      "status": "open",
+      "anchor": {
+        "id": "noticed",
+        "selector": "#noticed > h2",
+        "tag": "h2",
+        "text": "Noticed along the way",
+        "html": "<h2>Noticed along the way</h2>",
+        "matchCount": 1,
+        "rect": {
+          "x": 276,
+          "y": 10273.08,
+          "width": 728,
+          "height": 41
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.17
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c4",
+      "body": "Add a small diagram of the re-find decision (container found? words found? id to fall back on?). The table is hard to follow.",
+      "by": "user",
+      "at": "2026-12-05T22:59:06.212Z",
+      "status": "open",
+      "anchor": {
+        "id": "design-refind-intro",
+        "selector": "#design-refind-intro",
+        "tag": "p",
+        "text": "The bridge first locates the container with the rules it has today, untouched. Then it looks for the words inside what it found:",
+        "html": "<p id=\"design-refind-intro\">The bridge first locates the container with the rules it has today, untouched. Then it looks for the words inside what it found:</p>",
+        "rect": {
+          "x": 276,
+          "y": 4503.88,
+          "width": 728,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.1
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c5",
+      "body": "Nit: \"That is too coarse\" - say for whom and when. It's too coarse for prose plans, not for dashboards.",
+      "by": "user",
+      "at": "2026-12-05T22:59:07.058Z",
+      "status": "open",
+      "anchor": {
+        "id": "summary",
+        "selector": "#summary",
+        "tag": "p",
+        "text": "Today a reviewer can only pin a comment to a whole element: press C, click, type. That is too coarse for the thing people review most here, which is prose in a plan. I propose letting the reviewer select any text in the artifact and comment on exactly those words, without entering comment mode first. The quote is saved as an optional quote on the existing element anchor, so every rule that already decides whether a comment survives a rewrite keeps working, and the agent gets the exact words in t",
+        "html": "<p class=\"summary\" id=\"summary\">Today a reviewer can only pin a comment to a whole element: press <code>C</code>, click, type. That is too coarse for the thing people review most here, which is prose in a plan. I propose letting the reviewer <strong>select any text in the artifact and comment on exactly those words</strong>, without entering comment mode first. The quote is saved as an optional <code>quote</code> on the existing element anchor, so every rule that already decides whether a comment survives a rewrite keeps working, and the agent gets the exact words in the handoff. Two product decisions need your call, in <a href=\"#decisions\">Decisions</a>.</p>",
+        "rect": {
+          "x": 276,
+          "y": 168.02,
+          "width": 728,
+          "height": 211.16
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.03
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c6",
+      "body": "Is there a way to not show the button for a plain copy? Maybe only after the pointer stops for a beat?",
+      "by": "user",
+      "at": "2026-12-05T22:59:07.883Z",
+      "status": "open",
+      "anchor": {
+        "id": "risk-noise",
+        "selector": "#risk-noise",
+        "tag": "li",
+        "text": "A Comment button on every selection could annoy someone who selects text only to copy it. It is small, sits at the selection's end, takes no focus and goes away when the selection does. If it still grates, decision A's other option is where to look.",
+        "html": "<li id=\"risk-noise\">A Comment button on every selection could annoy someone who selects text only to copy it. It is small, sits at the selection's end, takes no focus and goes away when the selection does. If it still grates, decision A's other option is where to look.</li>",
+        "rect": {
+          "x": 316,
+          "y": 9426.67,
+          "width": 688,
+          "height": 76.78
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.07
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c7",
+      "body": "I don't need old sidecars to keep working, this fork has one user. Drop that constraint if it costs anything.",
+      "by": "user",
+      "at": "2026-12-05T22:59:08.470Z",
+      "status": "open",
+      "anchor": {
+        "id": "goal-compatible",
+        "selector": "#goal-compatible",
+        "tag": "li",
+        "text": "Existing sidecars and element comments behave exactly as they do now. The format stays version 1.",
+        "html": "<li id=\"goal-compatible\">Existing sidecars and element comments behave exactly as they do now. The format stays version 1.</li>",
+        "rect": {
+          "x": 316,
+          "y": 1102.64,
+          "width": 688,
+          "height": 51.19
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.1
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c8",
+      "body": "Include a phone-width pass here, selection on touch is where this will break.",
+      "by": "user",
+      "at": "2026-12-05T22:59:09.124Z",
+      "status": "open",
+      "anchor": {
+        "id": "test-realistic",
+        "selector": "#test-realistic > td:nth-of-type(2)",
+        "tag": "td",
+        "text": "Open a real plan through roughdraft-dev-<worktree> in Chrome: drag, double-click and keyboard selection; a dark artifact for highlight contrast; the 375px sheet layout; confirm the terminal prints the quote. slog on the thread save path to confirm what the server received and stored. Then pnpm check and pnpm test:smoke.",
+        "html": "<td>Open a real plan through <code>roughdraft-dev-&lt;worktree&gt;</code> in Chrome: drag, double-click and keyboard selection; a dark artifact for highlight contrast; the 375px sheet layout; confirm the terminal prints the quote. <code>slog</code> on the thread save path to confirm what the server received and stored. Then <code>pnpm check</code> and <code>pnpm test:smoke</code>.</td>",
+        "matchCount": 1,
+        "rect": {
+          "x": 471.58,
+          "y": 9115.61,
+          "width": 532.42,
+          "height": 135.98
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.01,
+          "y": 0.04
+        }
+      },
+      "replies": []
+    },
+    {
+      "id": "c9",
+      "body": "In the saved state the pin sits on top of the first word. Put the pin in the margin so the words stay readable.",
+      "by": "user",
+      "at": "2026-12-05T22:59:10.085Z",
+      "status": "open",
+      "anchor": {
+        "id": "mock-saved",
+        "selector": "#mock-saved",
+        "tag": "div",
+        "text": "3. SAVED Build the file on the server and 1stream it as rows come back, so large reports never stall. “stream it as rows come back” Me What if the stream is cut off halfway?",
+        "html": "<div class=\"panel\" id=\"mock-saved\">\n          <h4>3. Saved</h4>\n          <div class=\"page\">Build the file on the server and <span class=\"pin\">1</span><span class=\"quote-hl\">stream it as rows come back</span>, so large reports never stall.</div>\n          <div class=\"card\">\n            <div class=\"chip\">“stream it as rows come back”</div>\n            <div><strong>Me</strong><br>What if the stream is cut off halfway?</div>\n          </div>\n        </div>",
+        "rect": {
+          "x": 769.33,
+          "y": 1469.97,
+          "width": 234.67,
+          "height": 264.14
+        },
+        "viewport": {
+          "width": 1280,
+          "height": 972
+        },
+        "point": {
+          "x": 0.03,
+          "y": 0.02
+        }
+      },
+      "replies": []
+    }
+  ],
+  "lastReview": {
+    "round": 1,
+    "at": "2026-12-05T22:59:10.456Z",
+    "parts": [
+      {
+        "id": "plan",
+        "tag": "main",
+        "label": "Plan: comment on a text selection in HTML artifact review",
+        "hash": "23:4150087583:2402178018"
+      },
+      {
+        "id": "intro",
+        "tag": "header",
+        "label": "Plan: comment on a text selection in HTML artifact review",
+        "hash": "163:1158436653:9792860"
+      },
+      {
+        "id": "summary",
+        "tag": "p",
+        "label": "Today a reviewer can only pin a comment to a whole element: press C, click, type. That is too coarse for the thing peopl",
+        "hash": "666:3080932927:1449216900"
+      },
+      {
+        "id": "today",
+        "tag": "section",
+        "label": "What exists today",
+        "hash": "56:1741640765:3199761714"
+      },
+      {
+        "id": "today-flow",
+        "tag": "p",
+        "label": "The artifact runs in a sandboxed, opaque-origin iframe. A small bridge script injected by the server (packages/server/br",
+        "hash": "506:653506988:45369447"
+      },
+      {
+        "id": "today-gap",
+        "tag": "p",
+        "label": "The gap: an anchor names an element, never a span of words. A comment like \"this sentence overpromises\" lands on a whole",
+        "hash": "378:67978288:1149440323"
+      },
+      {
+        "id": "today-comment-mode",
+        "tag": "p",
+        "label": "One constraint from the current code shapes the design: comment mode calls preventDefault on pointerdown and mousedown, ",
+        "hash": "312:2589316183:806967062"
+      },
+      {
+        "id": "goals",
+        "tag": "section",
+        "label": "Goals and non-goals",
+        "hash": "67:716698109:3709971790"
+      },
+      {
+        "id": "goal-select",
+        "tag": "li",
+        "label": "Select text in the artifact, get a Comment button beside it, and write a comment about those words. No mode switch neede",
+        "hash": "148:1375741320:1942218319"
+      },
+      {
+        "id": "goal-see",
+        "tag": "li",
+        "label": "The quoted words are visibly marked on the page (not just a pin), and the rail card shows the quote.",
+        "hash": "123:2757646999:975300056"
+      },
+      {
+        "id": "goal-follow",
+        "tag": "li",
+        "label": "A quote follows a rewrite when the words survive, and degrades honestly when they do not: the pin falls back to the elem",
+        "hash": "213:23157802:3985157977"
+      },
+      {
+        "id": "goal-agent",
+        "tag": "li",
+        "label": "The agent receives the exact words in roughdraft open output, --json, and the MCP tools.",
+        "hash": "138:2484831187:4266621610"
+      },
+      {
+        "id": "goal-compatible",
+        "tag": "li",
+        "label": "Existing sidecars and element comments behave exactly as they do now. The format stays version 1.",
+        "hash": "127:2524676163:4006977288"
+      },
+      {
+        "id": "nongoal-suggest",
+        "tag": "li",
+        "label": "Not in scope: suggested edits, strikethroughs or any other change to the HTML. ADR 0005 says Roughdraft does not edit ar",
+        "hash": "221:2296795704:991817841"
+      },
+      {
+        "id": "nongoal-fuzzy",
+        "tag": "li",
+        "label": "Not in scope: fuzzy matching, or searching the whole page for a quote whose container is gone. A short quote like \"Pro\" ",
+        "hash": "243:41501950:165106073"
+      },
+      {
+        "id": "nongoal-surfaces",
+        "tag": "li",
+        "label": "Not in scope: selections inside form fields, shadow roots or nested iframes. Picking is already limited to the outer doc",
+        "hash": "157:2293044866:2801491313"
+      },
+      {
+        "id": "experience",
+        "tag": "section",
+        "label": "What the reviewer sees",
+        "hash": "75:2018992498:2324111033"
+      },
+      {
+        "id": "experience-mock",
+        "tag": "figure",
+        "label": "1. Select",
+        "hash": "277:365664098:1330230629"
+      },
+      {
+        "id": "mock-select",
+        "tag": "div",
+        "label": "1. Select",
+        "hash": "336:3368195151:107213902"
+      },
+      {
+        "id": "mock-compose",
+        "tag": "div",
+        "label": "2. Write",
+        "hash": "349:3637168740:3456302887"
+      },
+      {
+        "id": "mock-saved",
+        "tag": "div",
+        "label": "3. Saved",
+        "hash": "384:2671066875:3954824298"
+      },
+      {
+        "id": "step-select",
+        "tag": "li",
+        "label": "The reviewer selects text the way they would on any page: drag, double-click a word, shift-arrow. When the selection set",
+        "hash": "262:4001318017:4031509698"
+      },
+      {
+        "id": "step-open",
+        "tag": "li",
+        "label": "Clicking the button, or pressing C while the selection is live, opens the existing composer. Its chip shows the quote in",
+        "hash": "322:3248025273:570575584"
+      },
+      {
+        "id": "step-saved",
+        "tag": "li",
+        "label": "After submitting, the words keep a highlight and get a numbered pin at their start. The rail card leads with the quote. ",
+        "hash": "227:3697794082:4070369233"
+      },
+      {
+        "id": "step-rewritten",
+        "tag": "li",
+        "label": "After the agent rewrites the page: if the words are still there, the highlight is on them. If they were rewritten, the p",
+        "hash": "386:1101620080:1522198105"
+      },
+      {
+        "id": "step-empty-copy",
+        "tag": "li",
+        "label": "The empty rail copy changes from \"Choose Comment or press C, then select a part of the page.\" to something like \"Select ",
+        "hash": "216:693817882:1223361571"
+      },
+      {
+        "id": "decisions",
+        "tag": "section",
+        "label": "Decisions for you",
+        "hash": "60:1052808799:2526914914"
+      },
+      {
+        "id": "decision-mode-title",
+        "tag": "h3",
+        "label": "A. Where selecting works",
+        "hash": "58:889229775:3044114434"
+      },
+      {
+        "id": "decision-mode",
+        "tag": "div",
+        "label": "Outside comment mode only",
+        "hash": "46:2859522651:2879771270"
+      },
+      {
+        "id": "option-mode-outside",
+        "tag": "article",
+        "label": "Outside comment mode only",
+        "hash": "473:123722718:1762783881"
+      },
+      {
+        "id": "option-mode-both",
+        "tag": "article",
+        "label": "Also drag-to-select inside comment mode",
+        "hash": "556:2215512984:315974949"
+      },
+      {
+        "id": "decision-highlight-title",
+        "tag": "h3",
+        "label": "B. How saved quotes are marked on the page",
+        "hash": "81:2988875045:3074419098"
+      },
+      {
+        "id": "decision-highlight",
+        "tag": "div",
+        "label": "Faint highlight always, strong on hover",
+        "hash": "51:1280501424:1838348137"
+      },
+      {
+        "id": "option-highlight-always",
+        "tag": "article",
+        "label": "Faint highlight always, strong on hover",
+        "hash": "467:1523003070:825821879"
+      },
+      {
+        "id": "option-highlight-hover",
+        "tag": "article",
+        "label": "Pin only, highlight on hover",
+        "hash": "342:2965336998:3045310317"
+      },
+      {
+        "id": "design",
+        "tag": "section",
+        "label": "Design",
+        "hash": "160:49800557:2112192134"
+      },
+      {
+        "id": "design-anchor-title",
+        "tag": "h3",
+        "label": "The anchor gains an optional quote",
+        "hash": "68:4156547644:2408143559"
+      },
+      {
+        "id": "design-anchor",
+        "tag": "p",
+        "label": "A selection comment is an element comment plus a quote. The element is the smallest one that contains the whole selectio",
+        "hash": "520:1542189784:102913609"
+      },
+      {
+        "id": "design-anchor-example",
+        "tag": "pre",
+        "label": "\"anchor\": { \"id\": \"option-server\", \"selector\": \"#option-server > p:nth-of-type(1)\", \"tag\": \"p\", \"text\": \"Build the file ",
+        "hash": "749:2597097782:2327965703"
+      },
+      {
+        "id": "design-anchor-exact",
+        "tag": "li",
+        "label": "exact is the selected text with whitespace collapsed. prefix and suffix are a short run of the text on either side insid",
+        "hash": "341:2946015429:3699616476"
+      },
+      {
+        "id": "design-anchor-point",
+        "tag": "li",
+        "label": "point records where the selection started inside the container's box, so the pin has a sensible place when the words are",
+        "hash": "219:2394625315:3409384826"
+      },
+      {
+        "id": "design-anchor-cap",
+        "tag": "li",
+        "label": "The quote is capped like every other field that comes out of the frame. A selection longer than the cap keeps its openin",
+        "hash": "417:1133184648:2383554727"
+      },
+      {
+        "id": "design-anchor-version",
+        "tag": "li",
+        "label": "It is additive, and the format stays version: 1, the same way id, markupFingerprint and ancestorContext were added. A si",
+        "hash": "268:4010074194:1213120563"
+      },
+      {
+        "id": "design-capture-title",
+        "tag": "h3",
+        "label": "Capturing a selection in the bridge",
+        "hash": "70:129200475:2753254388"
+      },
+      {
+        "id": "design-capture-settle",
+        "tag": "li",
+        "label": "The bridge listens for selectionchange and reports once the selection has settled (pointer released, or a key released f",
+        "hash": "216:406415711:1636329514"
+      },
+      {
+        "id": "design-capture-text",
+        "tag": "li",
+        "label": "The quote text comes from walking the text nodes inside the range, skipping script and style, rather than from Selection",
+        "hash": "310:3521353680:774921421"
+      },
+      {
+        "id": "design-capture-ignore",
+        "tag": "li",
+        "label": "Nothing is reported for a collapsed selection, one with no visible text, or one inside an input, textarea or contentedit",
+        "hash": "254:4219211175:1262454524"
+      },
+      {
+        "id": "design-capture-shortcut",
+        "tag": "li",
+        "label": "Selecting text moves keyboard focus into the frame, where the app's C handler cannot hear it. So the bridge forwards a p",
+        "hash": "293:1774726572:1679283213"
+      },
+      {
+        "id": "design-refind-title",
+        "tag": "h3",
+        "label": "Finding the quote again",
+        "hash": "57:3225481772:401347955"
+      },
+      {
+        "id": "design-refind-intro",
+        "tag": "p",
+        "label": "The bridge first locates the container with the rules it has today, untouched. Then it looks for the words inside what i",
+        "hash": "160:1401930640:3260326549"
+      },
+      {
+        "id": "design-refind-table",
+        "tag": "table",
+        "label": "Container Words Result Found Found once, or one occurrence matches the saved prefix and suffix Highlight on the words, p",
+        "hash": "126:951837875:3001709412"
+      },
+      {
+        "id": "refind-found",
+        "tag": "tr",
+        "label": "Found Found once, or one occurrence matches the saved prefix and suffix Highlight on the words, pin at their start.",
+        "hash": "167:477059709:3990844584"
+      },
+      {
+        "id": "refind-id-rescue",
+        "tag": "tr",
+        "label": "Not recognizable, but the comment holds an id that is still on the page Found inside the element with that id Highlight ",
+        "hash": "314:3332274452:666829915"
+      },
+      {
+        "id": "refind-lost-words",
+        "tag": "tr",
+        "label": "Found, or widened to the id Gone, or ambiguous even with context Pin on the container at the saved point. Card: \"The wor",
+        "hash": "207:2770944042:2873388581"
+      },
+      {
+        "id": "refind-hidden",
+        "tag": "tr",
+        "label": "Found Found but not laid out (closed disclosure, other width) Hidden, with the existing hidden note.",
+        "hash": "153:817489818:4235177909"
+      },
+      {
+        "id": "refind-detached",
+        "tag": "tr",
+        "label": "Gone, no id to fall back on Not searched Detached, as today. The card and the handoff still carry the quote.",
+        "hash": "163:2787844173:84864046"
+      },
+      {
+        "id": "design-refind-whitespace",
+        "tag": "li",
+        "label": "Matching ignores whitespace differences, so a regenerated file that re-wraps lines or splits a sentence across inline ta",
+        "hash": "199:2744675012:4105467711"
+      },
+      {
+        "id": "design-refind-live",
+        "tag": "li",
+        "label": "Within one loaded document the bridge holds the located range live, the same way it treats a found element as authoritat",
+        "hash": "309:764547881:554662070"
+      },
+      {
+        "id": "design-messages-title",
+        "tag": "h3",
+        "label": "What crosses the sandbox boundary",
+        "hash": "69:1532286952:2203194825"
+      },
+      {
+        "id": "design-messages-diagram",
+        "tag": "figure",
+        "label": "The comment body never enters the frame. The quote goes back in only as text the artifact already contains.",
+        "hash": "2442:1621670429:3928130848"
+      },
+      {
+        "id": "design-messages-table",
+        "tag": "table",
+        "label": "Message Direction Change selection frame to app New. The anchor (with quote) and the selection's line boxes, or null whe",
+        "hash": "130:1082890174:2009145389"
+      },
+      {
+        "id": "msg-selection",
+        "tag": "tr",
+        "label": "selection frame to app New. The anchor (with quote) and the selection's line boxes, or null when the selection clears. R",
+        "hash": "261:1808685380:4139751769"
+      },
+      {
+        "id": "msg-shortcut",
+        "tag": "tr",
+        "label": "comment-selection frame to app New. The reviewer pressed C with a live selection.",
+        "hash": "158:1987088832:2256598787"
+      },
+      {
+        "id": "msg-anchors",
+        "tag": "tr",
+        "label": "anchors frame to app Each position may add quoteRects (line boxes of the located words, merged per line and capped) or q",
+        "hash": "346:2852173522:1812935171"
+      },
+      {
+        "id": "msg-track",
+        "tag": "tr",
+        "label": "track app to frame Anchors carry quote.",
+        "hash": "114:3229064575:4085529352"
+      },
+      {
+        "id": "msg-clear",
+        "tag": "tr",
+        "label": "clear-selection app to frame New. Sent when the composer opens, so the native selection does not sit under Roughdraft's ",
+        "hash": "192:1256262328:2596502551"
+      },
+      {
+        "id": "design-trust",
+        "tag": "p",
+        "label": "The trust model does not change. Artifact scripts can forge a selection message just as they can forge a pick; the worst",
+        "hash": "455:32356664:543374111"
+      },
+      {
+        "id": "design-app-title",
+        "tag": "h3",
+        "label": "App",
+        "hash": "34:3401046836:1247967409"
+      },
+      {
+        "id": "design-app-state",
+        "tag": "li",
+        "label": "HtmlArtifactWorkspace keeps a pending selection (anchor and rects) alongside the draft. It is dropped when the frame lea",
+        "hash": "353:2458768564:3361890063"
+      },
+      {
+        "id": "design-app-overlay",
+        "tag": "li",
+        "label": "ArtifactFrame draws the Comment button and the quote highlights in the existing overlay, multiplying by the frame scale ",
+        "hash": "338:2500026406:4124555335"
+      },
+      {
+        "id": "design-app-pin",
+        "tag": "li",
+        "label": "For a located quote the pin sits at the start of its first line. When the words are lost it falls back to pinPoint(rect,",
+        "hash": "221:2638751496:3885795711"
+      },
+      {
+        "id": "design-app-chip",
+        "tag": "li",
+        "label": "ElementChip gains a quote form, used by the composer and the rail card. The rail card adds the \"words were rewritten\" no",
+        "hash": "222:413562450:3234059873"
+      },
+      {
+        "id": "design-handoff-title",
+        "tag": "h3",
+        "label": "Server and handoff",
+        "hash": "53:3092740732:1098522997"
+      },
+      {
+        "id": "design-handoff-normalize",
+        "tag": "li",
+        "label": "normalizeAnchor in html-review.ts accepts and clamps quote, and drops it if exact is empty or it is not an object. The t",
+        "hash": "250:2192276870:20414765"
+      },
+      {
+        "id": "design-handoff-terminal",
+        "tag": "li",
+        "label": "Terminal output adds one line per quoted thread, so the agent sees the words before the selector:",
+        "hash": "135:2186541659:3639927108"
+      },
+      {
+        "id": "design-handoff-example",
+        "tag": "pre",
+        "label": "c1 <p> \"Build the file on the server and stream it as rows come back, so…\" quote: \"stream it as rows come back\" id: opti",
+        "hash": "317:471428221:2591249868"
+      },
+      {
+        "id": "design-handoff-json",
+        "tag": "li",
+        "label": "--json and the MCP tools already pass the whole anchor through as element, so element.quote arrives with no new plumbing",
+        "hash": "364:186620356:820295285"
+      },
+      {
+        "id": "adr",
+        "tag": "section",
+        "label": "ADR alignment",
+        "hash": "59:3919736229:3016129114"
+      },
+      {
+        "id": "adr-0005-extends",
+        "tag": "li",
+        "label": "This extends ADR 0005 and does not reverse anything in it. Section 1 (anchor fields) and section 2 (how pins follow a re",
+        "hash": "395:1293436507:1798007348"
+      },
+      {
+        "id": "adr-0005-boundary",
+        "tag": "li",
+        "label": "\"Roughdraft does not edit HTML, sanitize it, or offer text suggestions inside an artifact\" stays true. A comment on a qu",
+        "hash": "175:3594761563:536557464"
+      },
+      {
+        "id": "adr-others",
+        "tag": "li",
+        "label": "ADRs 0001 to 0004 are unaffected: one file at a time, Markdown keeps CriticMarkup, no new state outside the sidecar.",
+        "hash": "141:2870496235:1861536024"
+      },
+      {
+        "id": "files",
+        "tag": "section",
+        "label": "Proposed file changes",
+        "hash": "90:3435086360:1360065823"
+      },
+      {
+        "id": "files-table",
+        "tag": "table",
+        "label": "File Change packages/server/bridge/html-artifact-bridge.js Describe a selection as an anchor with a quote; locate a quot",
+        "hash": "99:1068464319:1202299016"
+      },
+      {
+        "id": "file-bridge",
+        "tag": "tr",
+        "label": "packages/server/bridge/html-artifact-bridge.js Describe a selection as an anchor with a quote; locate a quote inside a c",
+        "hash": "451:3324497192:3148067637"
+      },
+      {
+        "id": "file-protocol",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/artifact-protocol.ts quote on ElementAnchor; parse the new messages and position fields; ",
+        "hash": "242:3617361233:3340373966"
+      },
+      {
+        "id": "file-workspace",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/HtmlArtifactWorkspace.tsx Pending-selection state, opening a draft from it, passing quote",
+        "hash": "252:2601986992:3778124271"
+      },
+      {
+        "id": "file-frame",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/ArtifactFrame.tsx Selection Comment button, quote highlights, quote pin placement, quote ",
+        "hash": "192:2708754249:837847200"
+      },
+      {
+        "id": "file-rail",
+        "tag": "tr",
+        "label": "packages/app/src/html-artifact/ArtifactCommentRail.tsx Quote on the card, \"words were rewritten\" note, empty-state copy.",
+        "hash": "174:4257919842:3622544135"
+      },
+      {
+        "id": "file-review",
+        "tag": "tr",
+        "label": "packages/server/src/html-review.ts quote on HtmlElementAnchor, validation, terminal line.",
+        "hash": "171:3420922258:1017330545"
+      },
+      {
+        "id": "file-cli",
+        "tag": "tr",
+        "label": "packages/server/src/cli.ts, mcp.ts help html and tool descriptions explain quote. One line in the plan guide that review",
+        "hash": "243:2951584486:4076833085"
+      },
+      {
+        "id": "file-docs",
+        "tag": "tr",
+        "label": "docs/adr/0005-html-artifact-review.md, README.md, packages/app/public/prompt.md, setup.md, docs/spec/ui-state-screenshot",
+        "hash": "371:1304133001:132888892"
+      },
+      {
+        "id": "file-tests",
+        "tag": "tr",
+        "label": "Tests listed below, plus a prose fixture in packages/app/e2e/fixtures/ The pricing dashboard fixture has almost no runni",
+        "hash": "232:3780179523:1605425420"
+      },
+      {
+        "id": "tests",
+        "tag": "section",
+        "label": "Test strategy",
+        "hash": "82:401178026:272059681"
+      },
+      {
+        "id": "tests-intro",
+        "tag": "p",
+        "label": "The rule from the Test Desiderata as it applies here: the matching logic is pure DOM and text, so it gets many fast case",
+        "hash": "346:1459510295:3564186468"
+      },
+      {
+        "id": "tests-table",
+        "tag": "table",
+        "label": "Where What it proves test/html-artifact-bridge.test.ts (jsdom) A new group against a real DOM: a selection inside one pa",
+        "hash": "108:452438732:4236582041"
+      },
+      {
+        "id": "test-bridge",
+        "tag": "tr",
+        "label": "test/html-artifact-bridge.test.ts (jsdom) A new group against a real DOM: a selection inside one paragraph, across inlin",
+        "hash": "567:1261299055:3652594222"
+      },
+      {
+        "id": "test-protocol",
+        "tag": "tr",
+        "label": "artifact-protocol.test.ts Well-formed selection accepted; malformed or oversized quote dropped or clamped; quoteRects ca",
+        "hash": "237:2279872741:3223456764"
+      },
+      {
+        "id": "test-server",
+        "tag": "tr",
+        "label": "html-review.test.ts, cli.test.ts, mcp.test.ts Quote round-trips through disk unchanged; a capped quote is not given an e",
+        "hash": "344:3734675484:1402962155"
+      },
+      {
+        "id": "test-workspace",
+        "tag": "tr",
+        "label": "test/html-artifact-workspace.test.tsx A selection message shows the button; clicking it opens the composer with the quot",
+        "hash": "358:3432951635:394574102"
+      },
+      {
+        "id": "test-e2e",
+        "tag": "tr",
+        "label": "e2e/html-artifact-review.spec.ts (Chromium, one tagged @smoke) Double-click a word in the sandboxed frame, click Comment",
+        "hash": "558:1002960896:2308962317"
+      },
+      {
+        "id": "test-realistic",
+        "tag": "tr",
+        "label": "Hands-on, before handoff Open a real plan through roughdraft-dev-<worktree> in Chrome: drag, double-click and keyboard s",
+        "hash": "441:3533552914:3483128545"
+      },
+      {
+        "id": "risks",
+        "tag": "section",
+        "label": "Risks",
+        "hash": "53:246569954:671832951"
+      },
+      {
+        "id": "risk-artifact-selection",
+        "tag": "li",
+        "label": "Artifacts that manage selection themselves (code editors, pages with user-select: none, apps that clear the selection on",
+        "hash": "291:897128083:4163235660"
+      },
+      {
+        "id": "risk-noise",
+        "tag": "li",
+        "label": "A Comment button on every selection could annoy someone who selects text only to copy it. It is small, sits at the selec",
+        "hash": "274:3946845554:2385204811"
+      },
+      {
+        "id": "risk-touch",
+        "tag": "li",
+        "label": "On touch devices the system's own selection callout appears in the same place. The narrow-window layout is a supported s",
+        "hash": "261:250953877:3439296674"
+      },
+      {
+        "id": "risk-multiblock",
+        "tag": "li",
+        "label": "A selection across several blocks takes their common ancestor as its container, often a whole section. Without an id, th",
+        "hash": "340:882841099:1391877468"
+      },
+      {
+        "id": "risk-older-build",
+        "tag": "li",
+        "label": "An older build that writes the sidecar (a reply through an older MCP process) would drop quote, because anchors are re-n",
+        "hash": "372:1048051013:3379674092"
+      },
+      {
+        "id": "risk-performance",
+        "tag": "li",
+        "label": "Long documents with many quoted threads: holding ranges live keeps the per-frame cost to reading rectangles, the same or",
+        "hash": "179:2882912045:4033946778"
+      },
+      {
+        "id": "order",
+        "tag": "section",
+        "label": "Suggested implementation order",
+        "hash": "78:3267111005:3669351452"
+      },
+      {
+        "id": "order-1",
+        "tag": "li",
+        "label": "Bridge, pure part: describe a selection, locate a quote. Bridge tests written first. No UI yet.",
+        "hash": "117:4031191237:3372837294"
+      },
+      {
+        "id": "order-2",
+        "tag": "li",
+        "label": "Sidecar and handoff: quote in html-review.ts, terminal output, server tests. At this point a hand-written sidecar with a",
+        "hash": "200:2866944946:1707954663"
+      },
+      {
+        "id": "order-3",
+        "tag": "li",
+        "label": "Protocol and bridge messaging: selection, quoteRects, clear-selection, the C forward. Protocol tests.",
+        "hash": "174:4057199563:2536159214"
+      },
+      {
+        "id": "order-4",
+        "tag": "li",
+        "label": "App: pending selection, button, highlights, quote chip, rail note and copy. Workspace tests.",
+        "hash": "114:2796885744:2032930127"
+      },
+      {
+        "id": "order-5",
+        "tag": "li",
+        "label": "The Chromium test and its prose fixture, then the hands-on pass through the worktree CLI.",
+        "hash": "111:381335898:1475145221"
+      },
+      {
+        "id": "order-6",
+        "tag": "li",
+        "label": "Docs: ADR 0005 clarification, help html, MCP descriptions, prompt and setup, README, screenshot guide.",
+        "hash": "137:1852005576:1796682567"
+      },
+      {
+        "id": "order-7",
+        "tag": "li",
+        "label": "pnpm check, pnpm test:smoke, then the PR.",
+        "hash": "90:2802385839:2006411564"
+      },
+      {
+        "id": "noticed",
+        "tag": "section",
+        "label": "Noticed along the way",
+        "hash": "71:1558326659:1154970260"
+      },
+      {
+        "id": "noticed-c-key",
+        "tag": "li",
+        "label": "The C shortcut that toggles comment mode is listened for on the app window only. Once the reviewer has clicked inside th",
+        "hash": "500:3574482250:274732337"
+      }
+    ],
+    "threads": [
+      {
+        "id": "c1",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c2",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c3",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c4",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c5",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c6",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c7",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c8",
+        "status": "open",
+        "replies": 0
+      },
+      {
+        "id": "c9",
+        "status": "open",
+        "replies": 0
+      }
+    ]
+  }
+}
