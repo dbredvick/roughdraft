@@ -471,7 +471,12 @@ export function HtmlArtifactWorkspace({
       if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) {
         return;
       }
-      if (event.key === "c" || event.key === "C") {
+      // A bare C, as in the bridge; either case so Caps Lock still works.
+      if (
+        (event.key === "c" || event.key === "C") &&
+        !event.shiftKey &&
+        !event.altKey
+      ) {
         event.preventDefault();
         setCommenting((current) => !current);
       } else if (event.key === "Escape") {

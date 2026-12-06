@@ -602,9 +602,16 @@ test.describe("HTML artifact review", () => {
         <p><button type="button">Plain button</button></p>
         <p><label>Search <input aria-label="Search"></label></p>
         <p><button type="button" data-testid="own-c">Owns C</button></p>
+        <p><search-box></search-box></p>
         <script>
           document.querySelector("[data-testid=own-c]").addEventListener("keydown", (event) => {
             if (event.key === "c") event.preventDefault();
+          });
+          customElements.define("search-box", class extends HTMLElement {
+            connectedCallback() {
+              this.attachShadow({ mode: "open" }).innerHTML =
+                '<input aria-label="Component filter">';
+            }
           });
         </script>
       </main>`,
@@ -618,6 +625,11 @@ test.describe("HTML artifact review", () => {
     const plainButton = frame.getByRole("button", { name: "Plain button" });
     await plainButton.click();
     await page.keyboard.press("c");
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("c");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    // Caps Lock: an uppercase C without Shift is still a bare C.
+    await page.keyboard.press("C");
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("c");
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
@@ -638,6 +650,14 @@ test.describe("HTML artifact review", () => {
     await page.keyboard.type("cat");
     await expect(search).toHaveValue("cat");
     await expectModeUntouched();
+    // Including fields inside a component's shadow root.
+    const componentSearch = frame.getByRole("textbox", {
+      name: "Component filter",
+    });
+    await componentSearch.click();
+    await page.keyboard.type("cat");
+    await expect(componentSearch).toHaveValue("cat");
+    await expectModeUntouched();
 
     // So does a C the artifact handles itself, and a C with a modifier.
     await frame.getByTestId("own-c").focus();
@@ -646,6 +666,8 @@ test.describe("HTML artifact review", () => {
     await page.keyboard.press("ControlOrMeta+c");
     await expectModeUntouched();
     await page.keyboard.press("Alt+c");
+    await expectModeUntouched();
+    await page.keyboard.press("Shift+c");
     await expectModeUntouched();
   });
 
