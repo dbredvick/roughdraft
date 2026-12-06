@@ -744,6 +744,36 @@ function installArtifactBridge(sourceParts) {
     true,
   );
 
+  // Once the reviewer clicks into the artifact, keys go to this frame, not to
+  // Roughdraft's window, so C would stop toggling comment mode. Pass a bare C
+  // up unless the reviewer is typing or the artifact claimed the key itself.
+  // Caps Lock still counts as bare, so accept either case of the key.
+  function isTyping(event) {
+    // The composed path reaches into open shadow roots, where event.target
+    // would only name the component's host.
+    return event
+      .composedPath()
+      .some(
+        (node) =>
+          node instanceof Element &&
+          (node.isContentEditable ||
+            node.matches("input, textarea, select, [contenteditable]")),
+      );
+  }
+
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "c" && event.key !== "C") return;
+    if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    if (event.repeat || event.isComposing || isTyping(event)) return;
+    // Artifact listeners added after this one run later in the same dispatch,
+    // so check whether anything prevented the key once dispatch is over.
+    setTimeout(() => {
+      if (!event.defaultPrevented) post({ type: "toggle-comment-mode" });
+    }, 0);
+  });
+
   window.addEventListener("scroll", scheduleReport, {
     capture: true,
     passive: true,
