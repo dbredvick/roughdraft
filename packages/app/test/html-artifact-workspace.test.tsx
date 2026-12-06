@@ -227,6 +227,183 @@ describe("HtmlArtifactWorkspace", () => {
     expect(byTestId(container, "html-artifact-pin-c1")).not.toBeNull();
   });
 
+  describe("comments on selected words", () => {
+    const quote = {
+      exact: "Choose Pro",
+      prefix: "",
+      suffix: "",
+      start: 0,
+    };
+    const line = { x: 44, y: 66, width: 80, height: 20 };
+    const quoted = { ...anchor, quote };
+    const selection = {
+      anchor: quoted,
+      rect: line,
+      quoteRects: [line],
+      gutterX: 40,
+    };
+
+    async function type(text: string) {
+      const input = byTestId(
+        container,
+        "html-artifact-composer-input",
+      ) as HTMLTextAreaElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )?.set?.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+
+    it("offers a Comment button for a selection, and posts the quote", async () => {
+      vi.useFakeTimers();
+      try {
+        const frame = await render();
+        await fromFrame(frame, ARTIFACT_READY);
+        await fromFrame(frame, { type: "selection", selection });
+        const button = () =>
+          byTestId(container, "html-artifact-selection-comment");
+        expect(button()?.getAttribute("data-visible")).toBeNull();
+        // A pause first, so selecting to copy never sees it.
+        await act(async () => {
+          vi.advanceTimersByTime(500);
+        });
+        expect(button()?.getAttribute("data-visible")).toBe("true");
+
+        await act(async () => {
+          (button() as HTMLButtonElement).click();
+        });
+        expect(button()).toBeNull();
+        expect(
+          byTestId(container, "html-artifact-quote-chip")?.textContent,
+        ).toBe("“Choose Pro”");
+
+        await type("Call it Studio");
+        vi.useRealTimers();
+        await act(async () => {
+          (
+            byTestId(
+              container,
+              "html-artifact-composer-submit",
+            ) as HTMLButtonElement
+          ).click();
+        });
+        const post = fetchMock.mock.calls.find(
+          ([, init]) => init?.method === "POST",
+        );
+        expect(JSON.parse(String(post?.[1]?.body)).anchor.quote).toEqual(quote);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("hides the button when the selection clears or the frame leaves the artifact", async () => {
+      const frame = await render();
+      await fromFrame(frame, ARTIFACT_READY);
+      await fromFrame(frame, { type: "selection", selection });
+      expect(
+        byTestId(container, "html-artifact-selection-comment"),
+      ).not.toBeNull();
+      await fromFrame(frame, { type: "selection", selection: null });
+      expect(byTestId(container, "html-artifact-selection-comment")).toBeNull();
+
+      await fromFrame(frame, { type: "selection", selection });
+      await fromFrame(frame, { type: "leaving" });
+      expect(byTestId(container, "html-artifact-selection-comment")).toBeNull();
+      // Nothing from a page other than the artifact is offered.
+      await fromFrame(frame, { type: "selection", selection });
+      expect(byTestId(container, "html-artifact-selection-comment")).toBeNull();
+    });
+
+    it("opens the composer at once for a quoted pick or a C pressed in the frame", async () => {
+      const frame = await render();
+      await fromFrame(frame, ARTIFACT_READY);
+      await fromFrame(frame, { type: "comment-selection", selection });
+      expect(byTestId(container, "html-artifact-quote-chip")?.textContent).toBe(
+        "“Choose Pro”",
+      );
+    });
+
+    it("lets a double-click narrow an empty draft to the word, but only nudges once typed", async () => {
+      const frame = await render();
+      await fromFrame(frame, ARTIFACT_READY);
+      await fromFrame(frame, { type: "pick", anchor, rect: anchor.rect });
+      expect(byTestId(container, "html-artifact-quote-chip")).toBeNull();
+
+      const word = { ...anchor, quote: { ...quote, exact: "Pro", start: 7 } };
+      await fromFrame(frame, {
+        type: "pick",
+        anchor: word,
+        rect: line,
+        quoteRects: [line],
+        refine: true,
+      });
+      expect(byTestId(container, "html-artifact-quote-chip")?.textContent).toBe(
+        "“Pro”",
+      );
+
+      await type("Rename");
+      await fromFrame(frame, {
+        type: "pick",
+        anchor: quoted,
+        rect: line,
+        quoteRects: [line],
+        refine: true,
+      });
+      expect(byTestId(container, "html-artifact-quote-chip")?.textContent).toBe(
+        "“Pro”",
+      );
+      expect(
+        byTestId(container, "html-artifact-composer")?.getAttribute(
+          "data-nudged",
+        ),
+      ).toBe("true");
+    });
+
+    it("says when the quoted words were rewritten, and keeps the quote on the card", async () => {
+      currentReview = review([
+        {
+          id: "c1",
+          body: "Overpromises",
+          by: "user",
+          at: "2026-12-05T12:00:00.000Z",
+          status: "open",
+          anchor: quoted,
+          replies: [],
+        },
+      ]);
+      const frame = await render();
+      await fromFrame(frame, ARTIFACT_READY);
+      await fromFrame(frame, {
+        type: "anchors",
+        positions: [
+          { id: "c1", status: "anchored", rect: line, quoteRects: [line] },
+        ],
+      });
+      expect(byTestId(container, "html-artifact-quote-c1")).not.toBeNull();
+      expect(
+        byTestId(container, "html-artifact-thread-c1-quote-lost"),
+      ).toBeNull();
+
+      await fromFrame(frame, {
+        type: "anchors",
+        positions: [
+          { id: "c1", status: "anchored", rect: anchor.rect, quoteLost: true },
+        ],
+      });
+      expect(byTestId(container, "html-artifact-quote-c1")).toBeNull();
+      expect(
+        byTestId(container, "html-artifact-thread-c1-quote-lost"),
+      ).not.toBeNull();
+      expect(byTestId(container, "html-artifact-pin-c1")).not.toBeNull();
+      expect(
+        byTestId(container, "html-artifact-thread-c1")?.textContent,
+      ).toContain("“Choose Pro”");
+    });
+  });
+
   it("tells the reviewer when a comment's element is gone, and keeps the comment", async () => {
     currentReview = review([
       {
