@@ -47,7 +47,8 @@ export type FrameMessage =
   | { type: "hover"; rect: FrameRect | null; tag: string | null }
   | { type: "pick"; anchor: ElementAnchor; rect: FrameRect }
   | { type: "anchors"; positions: AnchorPosition[] }
-  | { type: "escape" };
+  | { type: "escape" }
+  | { type: "toggle-comment-mode" };
 
 export type AppMessage =
   | { type: "set-mode"; commenting: boolean }
@@ -195,6 +196,8 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
     }
     case "escape":
       return { type: "escape" };
+    case "toggle-comment-mode":
+      return { type: "toggle-comment-mode" };
     default:
       return null;
   }

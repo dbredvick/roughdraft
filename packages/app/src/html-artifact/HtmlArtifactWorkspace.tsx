@@ -281,6 +281,9 @@ export function HtmlArtifactWorkspace({
           if (draft) setDraft(null);
           else setCommenting(false);
           return;
+        case "toggle-comment-mode":
+          setCommenting((current) => !current);
+          return;
       }
     };
     window.addEventListener("message", handleMessage);
@@ -366,7 +369,8 @@ export function HtmlArtifactWorkspace({
   }, [draft, frameReady, threads]);
 
   // C toggles comment mode, Escape leaves it: the Vercel preview comments
-  // muscle memory. Keys typed inside the artifact stay with the artifact.
+  // muscle memory. Keys typed inside the artifact stay with the artifact; the
+  // bridge forwards C from there when the artifact isn't using it.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) {

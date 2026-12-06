@@ -602,6 +602,29 @@
     true,
   );
 
+  // Once the reviewer clicks into the artifact, keys go to this frame, not to
+  // Roughdraft's window, so C would stop toggling comment mode. Pass a bare C
+  // up unless the reviewer is typing or the artifact claimed the key itself.
+  function isTypingTarget(target) {
+    return (
+      target instanceof Element &&
+      (target.isContentEditable ||
+        !!target.closest("input, textarea, select, [contenteditable]"))
+    );
+  }
+
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "c" && event.key !== "C") return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.repeat || event.isComposing) return;
+    if (isTypingTarget(event.target)) return;
+    // Artifact listeners added after this one run later in the same dispatch,
+    // so check whether anything prevented the key once dispatch is over.
+    setTimeout(() => {
+      if (!event.defaultPrevented) post({ type: "toggle-comment-mode" });
+    }, 0);
+  });
+
   window.addEventListener("scroll", scheduleReport, {
     capture: true,
     passive: true,
