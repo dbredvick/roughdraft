@@ -36,7 +36,9 @@ function loadPage(html: string): Bridge {
     window as unknown as { __roughdraftArtifactBridge?: Bridge }
   ).__roughdraftArtifactBridge;
   if (existing) return existing;
-  new Function(`${bridgeSource}; installArtifactBridge([]);`)();
+  new Function(
+    `${bridgeSource}; installArtifactBridge({ parts: [], outsidePartsHash: "0".repeat(64) });`,
+  )();
   return (window as unknown as { __roughdraftArtifactBridge: Bridge })
     .__roughdraftArtifactBridge;
 }

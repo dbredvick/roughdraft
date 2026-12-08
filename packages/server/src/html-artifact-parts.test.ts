@@ -1,5 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { artifactSourceParts } from "./html-artifact-parts";
+import { artifactSourceSnapshot } from "./html-artifact-parts";
+
+const artifactSourceParts = (html: string) =>
+  artifactSourceSnapshot(html).parts;
 
 describe("HTML parts between review rounds", () => {
   const page = (item: string, extra = "") => `
@@ -306,5 +310,103 @@ describe("HTML parts between review rounds", () => {
       return parts[0].hash;
     };
     expect(hashOf(before) !== hashOf(after ?? before)).toBe(changed);
+  });
+});
+
+describe("page changes outside named parts", () => {
+  const plan = readFileSync(
+    new URL(
+      "../../app/e2e/fixtures/head-stylesheet-edit.html",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const options =
+    '<section id="a" class="option-a">A</section><section id="b" class="option-b">B</section>';
+  const badge = '<style>.option-b::before { content: "Recommended" }</style>';
+  const visibility = "<style>#a { display: block }</style>";
+  it.each([
+    [
+      "QA command stylesheet",
+      plan,
+      plan.replace(
+        ".command { white-space: pre-wrap",
+        ".command { white-space: normal",
+      ),
+      true,
+      [],
+    ],
+    [
+      "recommended option",
+      badge + options,
+      badge.replace(".option-b", ".option-a") + options,
+      true,
+      [],
+    ],
+    [
+      "section visibility",
+      visibility + options,
+      visibility.replace("block", "none") + options,
+      true,
+      [],
+    ],
+    ["identical reopen", plan, plan, false, []],
+    [
+      "only a part's own text",
+      plan,
+      plan.replace("Expected output", "Result"),
+      false,
+      ["expected"],
+    ],
+    [
+      "part and page together",
+      plan,
+      plan
+        .replace("<main>", "<main hidden>")
+        .replace("Expected output", "Result"),
+      true,
+      ["expected"],
+    ],
+    [
+      "body attributes",
+      `<body dir="ltr">${options}`,
+      `<body dir="rtl">${options}`,
+      true,
+      [],
+    ],
+    [
+      "document script",
+      `<script>show(1)</script>${options}`,
+      `<script>show(2)</script>${options}`,
+      true,
+      [],
+    ],
+    ["outside whitespace", `${options}  `, `${options} `, true, []],
+    ["unnamed file", "<p>One</p>", "<p>Two</p>", true, []],
+    [
+      "text moved across a part",
+      `First${options}`,
+      `${options}First`,
+      true,
+      [],
+    ],
+    [
+      "prose parsed outside its table",
+      '<table id="data">Yes<tr><td>1</td></tr></table>',
+      '<table id="data">No<tr><td>1</td></tr></table>',
+      true,
+      [],
+    ],
+  ] as const)("%s", (_name, before, after, pageChanged, changedParts) => {
+    const previous = artifactSourceSnapshot(before);
+    const current = artifactSourceSnapshot(after);
+    expect(current.outsidePartsHash !== previous.outsidePartsHash).toBe(
+      pageChanged,
+    );
+    expect(
+      current.parts
+        .filter((part, i) => part.hash !== previous.parts[i].hash)
+        .map((part) => part.id),
+    ).toEqual(changedParts);
   });
 });

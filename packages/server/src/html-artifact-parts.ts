@@ -147,11 +147,63 @@ function indexParts(elements: Element[]) {
   return parts;
 }
 
+type PartSourceRange = {
+  startOffset: number;
+  endOffset: number;
+  startsPart?: boolean;
+};
+
+// Remove the source tokens owned by parts. A whole element's start-to-end
+// range is too broad: HTML can move text written inside a table outside it.
+function collectPartSource(
+  element: Element,
+  ranges: PartSourceRange[],
+  topLevelPart: boolean,
+) {
+  const location = element.sourceCodeLocation;
+  // A template has its own document fragment, serialized with its owner.
+  if (element.tagName === "template" && location?.endTag) {
+    ranges.push(location);
+    return;
+  }
+  if (location?.startTag) {
+    ranges.push(
+      topLevelPart
+        ? { ...location.startTag, startsPart: true }
+        : location.startTag,
+    );
+  }
+  if (location?.endTag) ranges.push(location.endTag);
+  for (const child of element.childNodes) {
+    if (!isElement(child) && child.sourceCodeLocation) {
+      ranges.push(child.sourceCodeLocation);
+    }
+  }
+}
+
+function hashOutsideParts(html: string, ranges: PartSourceRange[]) {
+  // Keep each gap separate so moving unnamed text across a part still counts.
+  // Hash slices of the original file: reserializing would normalize whitespace,
+  // character references, line endings and the spelling of attributes.
+  const gaps: string[] = [];
+  let end = 0;
+  for (const range of ranges.sort((a, b) => a.startOffset - b.startOffset)) {
+    if (range.startOffset > end || range.startsPart) {
+      gaps.push(html.slice(end, range.startOffset));
+    }
+    end = Math.max(end, range.endOffset);
+  }
+  gaps.push(html.slice(end));
+  return createHash("sha256").update(JSON.stringify(gaps)).digest("hex");
+}
+
 /** Snapshot the bytes served into this frame, before any artifact script runs. */
-export function artifactSourceParts(html: string): SourcePart[] {
-  const elements = elementsInOrder(parse(html));
+export function artifactSourceSnapshot(html: string) {
+  const elements = elementsInOrder(
+    parse(html, { sourceCodeLocationInfo: true }),
+  );
   const parts = indexParts(elements);
-  if (!parts.size) return [];
+  const ownedSource: PartSourceRange[] = [];
   const exactEverywhere = !sourceVouchesForCollapsing(html, elements);
   const insidePreformatted = new Set<Element>();
   const owner = new Map<Element, string>();
@@ -160,6 +212,9 @@ export function artifactSourceParts(html: string): SourcePart[] {
     const parentElement = parent && "tagName" in parent ? parent : null;
     const enclosingId = (parentElement && owner.get(parentElement)) || "";
     const part = parts.get(element);
+    if (part || enclosingId) {
+      collectPartSource(element, ownedSource, !enclosingId);
+    }
     if (part) part.parent = enclosingId;
     owner.set(element, part?.id ?? enclosingId);
     if (
@@ -186,5 +241,8 @@ export function artifactSourceParts(html: string): SourcePart[] {
       .update(serializeOuter(element))
       .digest("hex");
   }
-  return [...parts.values()];
+  return {
+    parts: [...parts.values()],
+    outsidePartsHash: hashOutsideParts(html, ownedSource),
+  };
 }

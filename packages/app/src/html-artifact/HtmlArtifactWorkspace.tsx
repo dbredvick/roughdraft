@@ -18,7 +18,7 @@ import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactFrame, type CommentDraft } from "./ArtifactFrame";
 import {
   type AnchorPosition,
-  type ArtifactPart,
+  type ArtifactSnapshot,
   type FrameRect,
   parseFrameMessage,
   postToFrame,
@@ -141,9 +141,9 @@ export function HtmlArtifactWorkspace({
   const [changedSinceOpen, setChangedSinceOpen] = useState(false);
   // The page's id-carrying parts as the frame sees them now, compared with
   // the snapshot saved when the last round ended.
-  const [parts, setParts] = useState<ArtifactPart[] | null>(null);
+  const [snapshot, setSnapshot] = useState<ArtifactSnapshot | null>(null);
   const partsRequests = useRef(
-    new Map<string, (parts: ArtifactPart[]) => void>(),
+    new Map<string, (snapshot: ArtifactSnapshot) => void>(),
   );
   const [showChanges, setShowChanges] = useState(true);
   const [highlightedPartId, setHighlightedPartId] = useState<string | null>(
@@ -180,8 +180,15 @@ export function HtmlArtifactWorkspace({
   const lastReview = review?.lastReview;
   const partChanges = useMemo(
     () =>
-      lastReview?.parts && parts ? compareParts(lastReview.parts, parts) : null,
-    [lastReview?.parts, parts],
+      lastReview?.parts && snapshot
+        ? {
+            ...compareParts(lastReview.parts, snapshot.parts),
+            outsidePartsChanged:
+              !!lastReview.outsidePartsHash &&
+              lastReview.outsidePartsHash !== snapshot.outsidePartsHash,
+          }
+        : null,
+    [lastReview, snapshot],
   );
   const roundStatuses = useMemo(() => {
     const statuses = new Map<string, ThreadRoundStatus>();
@@ -250,6 +257,7 @@ export function HtmlArtifactWorkspace({
         setReview(next.review);
         setError(null);
         if (reloadFrame) {
+          setSnapshot(null);
           setFrameLocation("loading");
           setFrameKey((key) => key + 1);
           setFailedResources([]);
@@ -284,6 +292,7 @@ export function HtmlArtifactWorkspace({
     setHoverRect(null);
     setDraft(null);
     setPositions(new Map());
+    setSnapshot(null);
   }, []);
 
   // Everything the bridge says arrives here. Only messages from our own frame
@@ -343,11 +352,15 @@ export function HtmlArtifactWorkspace({
           );
           return;
         case "parts": {
-          setParts(message.parts);
+          const snapshot = {
+            parts: message.parts,
+            outsidePartsHash: message.outsidePartsHash,
+          };
+          setSnapshot(snapshot);
           const resolve = message.request
             ? partsRequests.current.get(message.request)
             : undefined;
-          resolve?.(message.parts);
+          resolve?.(snapshot);
           return;
         }
         case "resource-failed":
@@ -505,11 +518,11 @@ export function HtmlArtifactWorkspace({
   );
 
   // The page as the reviewer sees it right now, straight from the frame.
-  const describeParts = useCallback((): Promise<ArtifactPart[] | null> => {
+  const requestSnapshot = useCallback((): Promise<ArtifactSnapshot | null> => {
     if (frameLocationRef.current !== "artifact") return Promise.resolve(null);
     const request = crypto.randomUUID();
     return new Promise((resolve) => {
-      const finish = (value: ArtifactPart[] | null) => {
+      const finish = (value: ArtifactSnapshot | null) => {
         window.clearTimeout(timer);
         partsRequests.current.delete(request);
         resolve(value);
@@ -528,13 +541,13 @@ export function HtmlArtifactWorkspace({
       if (!backend.completeReview) return { delivered: false };
       // Ending the round saves what the page looked like, so the next round
       // can show what the agent changed.
-      const snapshot = await describeParts();
+      const snapshot = await requestSnapshot();
       return backend.completeReview(relativePath, {
         ...options,
-        ...(snapshot ? { parts: snapshot } : {}),
+        ...snapshot,
       });
     },
-    [backend, describeParts, relativePath],
+    [backend, requestSnapshot, relativePath],
   );
 
   const handleSelectPart = useCallback((partId: string) => {
@@ -565,7 +578,6 @@ export function HtmlArtifactWorkspace({
       lastReview={lastReview}
       roundStatuses={roundStatuses}
       partChanges={partChanges}
-      pageHasParts={(parts?.length ?? 0) > 0}
       showChanges={showChanges}
       onShowChangesChange={setShowChanges}
       onSelectPart={(partId) => {

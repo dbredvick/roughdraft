@@ -12,7 +12,7 @@
 // Artifact scripts share this realm and can forge any message this bridge
 // sends, so the parent treats every message as untrusted input.
 // biome-ignore lint/correctness/noUnusedVariables: the frame response calls this function with its source snapshot.
-function installArtifactBridge(sourceParts) {
+function installArtifactBridge(sourceSnapshot) {
   if (window.__roughdraftArtifactBridge) return;
 
   const SOURCE = "roughdraft-artifact";
@@ -237,9 +237,18 @@ function installArtifactBridge(sourceParts) {
   // A label can use the rendered heading or table cells. The identity, order
   // and fingerprint always describe the file served with this bridge.
   function describeParts() {
-    return sourceParts.map((part) => {
+    return sourceSnapshot.parts.map((part) => {
       const element = document.getElementById(part.id);
       return { ...part, label: element ? partLabel(element) : part.id };
+    });
+  }
+
+  function reportParts(request = null) {
+    post({
+      type: "parts",
+      request,
+      parts: describeParts(),
+      outsidePartsHash: sourceSnapshot.outsidePartsHash,
     });
   }
 
@@ -828,11 +837,7 @@ function installArtifactBridge(sourceParts) {
     }
 
     if (message.type === "describe-parts") {
-      post({
-        type: "parts",
-        request: typeof message.request === "string" ? message.request : null,
-        parts: describeParts(),
-      });
+      reportParts(typeof message.request === "string" ? message.request : null);
       return;
     }
 
@@ -849,7 +854,7 @@ function installArtifactBridge(sourceParts) {
   function announceReady() {
     post({ type: "ready", title: document.title, path: location.pathname });
     announced = true;
-    post({ type: "parts", request: null, parts: describeParts() });
+    reportParts();
     // Module scripts and early fetches can fail before the page announces
     // itself, when Roughdraft isn't listening to this document yet.
     for (const url of failedResources) post({ type: "resource-failed", url });
@@ -901,7 +906,7 @@ function installArtifactBridge(sourceParts) {
     announceReady();
   }
   window.addEventListener("load", () => {
-    post({ type: "parts", request: null, parts: describeParts() });
+    reportParts();
     scheduleReport();
   });
 }

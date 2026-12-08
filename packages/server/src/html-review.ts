@@ -99,6 +99,8 @@ export interface HtmlReviewRound {
   at: string;
   /** Null when the page wasn't showing in Roughdraft at the time. */
   parts: HtmlReviewPart[] | null;
+  /** Absent in older snapshots and when no frame was showing. */
+  outsidePartsHash?: string;
   /**
    * Every thread as the round ended. Comparing against this, rather than
    * timestamps, tells which threads the agent answered or resolved even when
@@ -291,6 +293,18 @@ function parseHtmlReview(
   };
 }
 
+function snapshotFields(parts: unknown, outsidePartsHash: unknown) {
+  if (!Array.isArray(parts)) return { parts: null };
+  return {
+    parts: normalizeParts(parts),
+    outsidePartsHash:
+      typeof outsidePartsHash === "string" &&
+      /^[a-f0-9]{64}$/.test(outsidePartsHash)
+        ? outsidePartsHash
+        : undefined,
+  };
+}
+
 function parseRound(value: unknown): HtmlReviewRound | null {
   if (!isRecord(value)) return null;
   const round = Math.floor(finiteNumber(value.round));
@@ -298,7 +312,7 @@ function parseRound(value: unknown): HtmlReviewRound | null {
   return {
     round,
     at: value.at,
-    parts: value.parts === null ? null : normalizeParts(value.parts),
+    ...snapshotFields(value.parts, value.outsidePartsHash),
     threads: (Array.isArray(value.threads) ? value.threads : []).flatMap(
       (item) =>
         isRecord(item) && typeof item.id === "string" && item.id
@@ -361,12 +375,12 @@ export function normalizeParts(value: unknown): HtmlReviewPart[] {
  */
 export function recordHtmlReviewRound(
   review: HtmlReviewFile,
-  input: { parts: unknown; at?: string },
+  input: { parts: unknown; outsidePartsHash?: unknown; at?: string },
 ): { review: HtmlReviewFile; result: HtmlReviewRound } {
   const round: HtmlReviewRound = {
     round: (review.lastReview?.round ?? 0) + 1,
     at: input.at ?? new Date().toISOString(),
-    parts: Array.isArray(input.parts) ? normalizeParts(input.parts) : null,
+    ...snapshotFields(input.parts, input.outsidePartsHash),
     threads: review.threads.map((thread) => ({
       id: thread.id,
       status: thread.status,

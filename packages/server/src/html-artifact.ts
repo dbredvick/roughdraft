@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Express, Request, Response } from "express";
-import { artifactSourceParts } from "./html-artifact-parts.js";
+import { artifactSourceSnapshot } from "./html-artifact-parts.js";
 import {
   addHtmlReviewReply,
   addHtmlReviewThread,
@@ -53,11 +53,11 @@ let cachedBridgeScript: string | null = null;
 function bridgeScript(html: string): string {
   cachedBridgeScript ??= fs.readFileSync(bridgePath, "utf8");
   // IDs come from the artifact. Escape the HTML script terminator even inside a JS string.
-  const parts = JSON.stringify(artifactSourceParts(html)).replace(
+  const snapshot = JSON.stringify(artifactSourceSnapshot(html)).replace(
     /</g,
     "\\u003c",
   );
-  return `(${cachedBridgeScript})(${parts});`;
+  return `(${cachedBridgeScript})(${snapshot});`;
 }
 
 function encodeRoot(projectDir: string): string {

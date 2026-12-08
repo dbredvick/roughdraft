@@ -45,9 +45,7 @@ interface ArtifactCommentRailProps {
   /** Where each thread open at the end of that round stands now. */
   roundStatuses: Map<string, ThreadRoundStatus>;
   /** Null until both the saved and the current page are known. */
-  partChanges: PartChanges | null;
-  /** Whether the page itself had any ids to compare. */
-  pageHasParts: boolean;
+  partChanges: (PartChanges & { outsidePartsChanged: boolean }) | null;
   showChanges: boolean;
   onShowChangesChange: (show: boolean) => void;
   onSelectPart: (partId: string) => void;
@@ -70,7 +68,6 @@ export function ArtifactCommentRail({
   lastReview,
   roundStatuses,
   partChanges,
-  pageHasParts,
   showChanges,
   onShowChangesChange,
   onSelectPart,
@@ -150,7 +147,6 @@ export function ArtifactCommentRail({
           lastReview={lastReview}
           roundStatuses={roundStatuses}
           partChanges={partChanges}
-          pageHasParts={pageHasParts}
           showChanges={showChanges}
           onShowChangesChange={onShowChangesChange}
           onSelectPart={onSelectPart}
@@ -554,7 +550,6 @@ function RoundSummary({
   lastReview,
   roundStatuses,
   partChanges,
-  pageHasParts,
   showChanges,
   onShowChangesChange,
   onSelectPart,
@@ -562,8 +557,7 @@ function RoundSummary({
 }: {
   lastReview: HtmlReviewRound;
   roundStatuses: Map<string, ThreadRoundStatus>;
-  partChanges: PartChanges | null;
-  pageHasParts: boolean;
+  partChanges: ArtifactCommentRailProps["partChanges"];
   showChanges: boolean;
   onShowChangesChange: (show: boolean) => void;
   onSelectPart: (partId: string) => void;
@@ -597,12 +591,12 @@ function RoundSummary({
   if (!lastReview.parts) {
     pageNote =
       "The page wasn't showing when you finished, so changes can't be compared.";
-  } else if (!partChanges) {
-    pageNote = null;
-  } else if (lastReview.parts.length === 0 && !pageHasParts) {
-    pageNote = "Nothing on this page has an id, so changes can't be traced.";
-  } else if (rows.length === 0) {
-    pageNote = "No changes to the page.";
+  } else if (partChanges?.outsidePartsChanged) {
+    pageNote = "Page styles, scripts, or unmarked content changed.";
+  } else if (partChanges && rows.length === 0) {
+    pageNote = lastReview.outsidePartsHash
+      ? "No changes to the page."
+      : "No changes to named parts.";
   }
 
   // Nothing happened since the last round (say, right after Approve): the
@@ -610,7 +604,8 @@ function RoundSummary({
   if (
     threadParts.length === 0 &&
     rows.length === 0 &&
-    (pageNote === null || pageNote === "No changes to the page.")
+    lastReview.parts &&
+    !partChanges?.outsidePartsChanged
   ) {
     return null;
   }

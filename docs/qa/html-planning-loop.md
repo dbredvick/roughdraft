@@ -126,3 +126,19 @@ New table rows, all marked changed: QA's custom-property repro, `inherit` under 
 
 Every before/after fixture from QA's `edd1595` and `cd078bb` retests gives the expected result; only the re-indent-only pair reads as unchanged. Replaying the five drafts gives the same changed ids as before (58, 20, 9 and 3), and re-indenting each draft still reads as unchanged, because their only mention is `white-space: nowrap`.
 
+## Stylesheet changes between reviews
+
+On `e281877`, changing the head stylesheet from `.command { white-space: pre-wrap }` to `normal` put the three-line command on one line in Chromium. A second rule still used `pre-wrap`. Both sections kept their original markup and hashes, and Round 2 reported “No changes to the page.”
+
+I repeated the review through the built worktree CLI, pinned the command, handed it off, replied, resolved the thread, and reopened the edited fixture. Round 2 showed one resolution and “Page styles, scripts, or unmarked content changed.” Both section hashes stayed the same and the rail had zero part rows. [Reopened view](html-planning-loop/head-stylesheet-round-2.png)
+
+The Chromium regression also reopens the byte-identical file after resolution and checks that it has neither the notice nor rows. The table tests cover moving a CSS-generated “Recommended” label between options, hiding a section from the head, changing unmarked body text, and editing a part and the surrounding page in the same round.
+
+| Reopened draft | Changed named parts | Page-level notice | Edit outside the parts |
+| --- | ---: | --- | --- |
+| 2 | 58 | Yes | Head stylesheet changed |
+| 3 | 20 | Yes | Head stylesheet changed |
+| 4 | 9 | No | None |
+| 5 | 3 | No | None |
+
+Comparing each draft with itself produced no differences. The five drafts contain no scripts.

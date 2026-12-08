@@ -60,13 +60,18 @@ export interface ArtifactPart {
   parent?: string;
 }
 
+export interface ArtifactSnapshot {
+  parts: ArtifactPart[];
+  outsidePartsHash: string;
+}
+
 export type FrameMessage =
   | { type: "ready"; title: string; path: string }
   | { type: "leaving" }
   | { type: "hover"; rect: FrameRect | null; tag: string | null }
   | { type: "pick"; anchor: ElementAnchor; rect: FrameRect }
   | { type: "anchors"; positions: AnchorPosition[] }
-  | { type: "parts"; request: string | null; parts: ArtifactPart[] }
+  | ({ type: "parts"; request: string | null } & ArtifactSnapshot)
   | { type: "resource-failed"; url: string }
   | { type: "escape" }
   | { type: "toggle-comment-mode" };
@@ -265,7 +270,9 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
     }
     case "parts": {
       const parts = parseParts(data.parts);
-      return parts
+      return parts &&
+        typeof data.outsidePartsHash === "string" &&
+        /^[a-f0-9]{64}$/.test(data.outsidePartsHash)
         ? {
             type: "parts",
             request:
@@ -273,6 +280,7 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
                 ? data.request.slice(0, 100)
                 : null,
             parts,
+            outsidePartsHash: data.outsidePartsHash,
           }
         : null;
     }

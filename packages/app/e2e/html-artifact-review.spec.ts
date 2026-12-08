@@ -1071,6 +1071,61 @@ test.describe("HTML artifact review", () => {
     }
   });
 
+  test("reports a head-only stylesheet edit without marking unchanged parts", async ({
+    page,
+  }) => {
+    const artifact = "command.html";
+    const before = fs.readFileSync(
+      path.join(import.meta.dirname, "fixtures", "head-stylesheet-edit.html"),
+      "utf8",
+    );
+    const after = before.replace(
+      ".command { white-space: pre-wrap",
+      ".command { white-space: normal",
+    );
+    const artifactPath = writeProjectFile(projectDir, artifact, before);
+    await openArtifact(page, artifactPath);
+    const command = artifactFrame(page).getByText(/if retry:/);
+    await expect(command).toHaveJSProperty(
+      "innerText",
+      "if retry:\n    reload()\n    save_snapshot()",
+    );
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await command.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Put the command on one line.");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toBeVisible();
+    await finishRound(page, artifact, 1);
+    updateHtmlReview(artifactPath, (review) =>
+      setHtmlReviewThreadStatus(review, {
+        targetId: "c1",
+        resolved: true,
+        by: "Agent",
+      }),
+    );
+
+    await openArtifact(page, artifactPath);
+    await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
+    const summary = page.getByTestId("html-artifact-round-summary");
+    const outsideChange = "Page styles, scripts, or unmarked content changed.";
+    await expect(summary).toContainText("No changes to the page.");
+    await expect(summary).not.toContainText(outsideChange);
+    const rows = page.getByTestId("html-artifact-round-parts");
+    await expect(rows).toHaveCount(0);
+
+    writeProjectFile(projectDir, artifact, after);
+    await openArtifact(page, artifactPath);
+    await expect(command).toHaveJSProperty(
+      "innerText",
+      "if retry: reload() save_snapshot()",
+    );
+    await expect(summary).toContainText(outsideChange);
+    await expect(summary).not.toContainText("No changes to the page.");
+    await expect(rows).toHaveCount(0);
+  });
+
   // Whitespace edits the reader can see, which the source alone might seem
   // to rule out. Each must reach the round summary as a change.
   const visibleWhitespaceEdits = [

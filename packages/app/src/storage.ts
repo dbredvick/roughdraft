@@ -38,6 +38,7 @@ export interface CompleteReviewOptions {
    * saw it, saved so the next round can show what the agent changed.
    */
   parts?: unknown[];
+  outsidePartsHash?: string;
 }
 
 export interface ReviewWatchStatus {
