@@ -1076,16 +1076,20 @@ test.describe("HTML artifact review", () => {
   }) => {
     const artifact = "hidden-gap.html";
     const plan = (gap: string) =>
-      `<!doctype html><main><section id="summary"><h1>Plan detail</h1><div><strong>Save</strong>${gap}<div hidden></div><em>now</em></div></section></main>`;
+      `<!doctype html><main><section id="summary"><h1>Plan detail</h1><div data-testid="artifact-instruction"><strong>Save</strong>${gap}<div hidden></div><em>now</em></div></section></main>`;
     const artifactPath = writeProjectFile(projectDir, artifact, plan(" "));
     await openArtifact(page, artifactPath);
     const frame = artifactFrame(page);
-    await expect(frame.locator("#summary > div")).toHaveText("Save now");
+    await expect(frame.getByTestId("artifact-instruction")).toHaveText(
+      "Save now",
+    );
     await finishRound(page, artifact, 1);
 
     writeProjectFile(projectDir, artifact, plan(""));
     // The hidden div makes no box, so the browser joins the two words.
-    await expect(frame.locator("#summary > div")).toHaveText("Savenow");
+    await expect(frame.getByTestId("artifact-instruction")).toHaveText(
+      "Savenow",
+    );
     await expect(
       page
         .getByTestId("html-artifact-round-parts")
