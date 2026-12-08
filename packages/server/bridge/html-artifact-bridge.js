@@ -694,15 +694,16 @@
   // is "end of one. Start of next", not "end of one.Start of next". Each
   // character keeps the DOM position it came from, so a match turns back
   // into a Range.
-  // Whether an element's own box is drawn. Text inside one that isn't
-  // (display: none, [hidden], a closed disclosure) is text the reviewer
-  // never saw, so a quote leaves it out.
+  // Whether the element can contribute visible text. A display: contents
+  // wrapper has no box of its own, but can still render its children.
   function isRendered(element) {
     if (element.hidden) return false;
+    const style = getComputedStyle(element);
+    if (style.contentVisibility === "hidden") return false;
+    if (style.display === "contents") return style.visibility === "visible";
     if (typeof element.checkVisibility === "function") {
       return element.checkVisibility({ visibilityProperty: true });
     }
-    const style = getComputedStyle(element);
     return style.display !== "none" && style.visibility !== "hidden";
   }
 
@@ -736,7 +737,12 @@
       if (visibleOnly && node !== root && !isRendered(node)) return;
       const block = !INLINE_TAGS.has(node.tagName);
       if (block || node.tagName === "BR") pendingSpace = true;
-      for (const child of node.childNodes) visit(child);
+      if (visibleOnly && node.tagName === "DETAILS" && !node.open) {
+        const summary = node.querySelector(":scope > summary");
+        if (summary) visit(summary);
+      } else {
+        for (const child of node.childNodes) visit(child);
+      }
       if (block) pendingSpace = true;
     };
     visit(root);
@@ -1038,9 +1044,9 @@
     domChanged = false;
   }
 
-  // A found quote is held as a live Range, like a found element, and only
-  // looked for again once it collapses or leaves its element (the words were
-  // edited), so an animated page doesn't re-read a section's text each frame.
+  // A live Range follows its nodes through layout changes, but can still
+  // point to changed text after an edit. Remember its raw text so mutations
+  // that leave the words intact can keep the same occurrence.
   function resolveQuote(item) {
     const element = connectedElement(item.element);
     if (!element) {
@@ -1052,12 +1058,14 @@
       range &&
       !range.collapsed &&
       range.startContainer.isConnected &&
-      element.contains(range.commonAncestorContainer)
+      element.contains(range.commonAncestorContainer) &&
+      (!domChanged || range.toString() === item.rangeText)
     ) {
       return;
     }
     if (range === null && !domChanged) return;
     item.range = locateQuote(element, item.anchor.quote);
+    item.rangeText = item.range?.toString();
   }
 
   function connectedElement(element) {
@@ -1664,6 +1672,7 @@
           element: previous?.key === key ? previous.element : undefined,
           widened: previous?.key === key ? previous.widened : false,
           range: previous?.key === key ? previous.range : undefined,
+          rangeText: previous?.key === key ? previous.rangeText : undefined,
         });
       }
       tracked = next;

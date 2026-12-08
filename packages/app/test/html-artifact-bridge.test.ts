@@ -996,6 +996,21 @@ describe("artifact bridge, quotes", () => {
     expect(quoted(anchor)).toBe("Stream obsolete the rows. goneThen");
   });
 
+  it("omits boxless text inside a closed disclosure or skipped content", () => {
+    bridge = loadPage(
+      `<main><p>Before</p>
+        <details><summary>Summary</summary><span style="display: contents">closed</span></details>
+        <div style="content-visibility: hidden"><span style="display: contents">skipped</span></div>
+        <p>After</p></main>`,
+    );
+    const range = select("Before", query("main"));
+    const after = select("After", query("main"));
+    range.setEnd(after.endContainer, after.endOffset);
+    expect(bridge.describeSelection(range)?.quote?.exact).toBe(
+      "Before Summary After",
+    );
+  });
+
   it("still finds words inside a closed disclosure, so they can read as hidden", () => {
     bridge = loadPage(
       '<h1>Plan</h1><details id="d" open><summary>More</summary><p>Retry on a cut stream.</p></details>',

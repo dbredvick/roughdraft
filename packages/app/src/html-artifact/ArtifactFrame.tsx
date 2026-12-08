@@ -460,17 +460,24 @@ export function ArtifactFrame({
           }
           // Pins that would sit on top of each other (two quotes on one
           // line) share one control: a pill with a number per comment,
-          // growing left into the margin so it never covers the words.
-          // Each number opens its comment and lights up its words.
+          // growing left into the margin. In a narrow gutter, the numbers
+          // wrap down instead of running off the side of the frame.
           const numbers = group.map(({ thread }) => threadNumber(thread));
+          const right = first.point.x + PIN_SIZE;
+          const centerY = first.point.y - PIN_SIZE / 2;
           return (
             <div
               key={group.map(({ thread }) => thread.id).join(" ")}
               role="group"
               data-testid="html-artifact-pin-group"
               aria-label={`Comments ${numbers.join(", ")}`}
-              className="pointer-events-auto absolute flex h-6 -translate-x-full -translate-y-full items-center gap-px rounded-full border-2 border-white bg-[#ffd000] px-0.5 shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)]"
-              style={{ left: first.point.x + PIN_SIZE, top: first.point.y }}
+              className="pointer-events-auto absolute flex w-max flex-wrap items-center justify-center gap-px rounded-full border-2 border-white bg-[#ffd000] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)]"
+              style={{
+                left: right,
+                top: centerY,
+                maxWidth: right - 2,
+                transform: `translate(-100%, max(-50%, ${2 - centerY}px))`,
+              }}
               onMouseLeave={() => onHoverThread(null)}
             >
               {group.map(({ thread }) => {

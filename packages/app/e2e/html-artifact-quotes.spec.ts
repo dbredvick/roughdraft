@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import {
   createMarkdownProject,
+  logE2eEvent,
   removeMarkdownProject,
   writeProjectFile,
 } from "./helpers";
@@ -84,14 +85,34 @@ async function wordsOnScreen(page: Page, words: string): Promise<Box> {
 }
 
 /** Press just inside the first letter and release just inside the last. */
-async function dragAcross(page: Page, words: string) {
-  const box = await wordsOnScreen(page, words);
-  const y = box.y + box.height / 2;
-  await page.mouse.move(box.x + 1, y);
+async function dragAcross(
+  page: Page,
+  firstWords: string,
+  lastWords = firstWords,
+) {
+  const first = await wordsOnScreen(page, firstWords);
+  const last =
+    lastWords === firstWords ? first : await wordsOnScreen(page, lastWords);
+  await page.mouse.move(first.x + 1, first.y + first.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2, y, { steps: 4 });
-  await page.mouse.move(box.x + box.width - 1, y, { steps: 4 });
+  await page.mouse.move(last.x + last.width - 1, last.y + last.height / 2, {
+    steps: 8,
+  });
   await page.mouse.up();
+}
+
+async function saveSelectedQuote(
+  page: Page,
+  firstWords: string,
+  lastWords: string,
+  comment: string,
+) {
+  await dragAcross(page, firstWords, lastWords);
+  const commentButton = page.getByTestId("html-artifact-selection-comment");
+  await expect(commentButton).toHaveAttribute("data-visible", "true");
+  await commentButton.click();
+  await page.getByTestId("html-artifact-composer-input").fill(comment);
+  await page.getByTestId("html-artifact-composer-submit").click();
 }
 
 async function screenBox(page: Page, testId: string): Promise<Box> {
@@ -442,6 +463,129 @@ test.describe("HTML artifact review, comments on selected words", () => {
     await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
       "“stream it as rows come back”",
     );
+  });
+
+  test("saves words inside a display: contents span in the quote @smoke", async ({
+    page,
+  }) => {
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      proseFixture.replace(
+        /(<p id="option-server"[^>]*>)[^<]*/,
+        '$1This is <span style="display: contents">not </span>recommended.',
+      ),
+    );
+    await openArtifact(page, artifactPath);
+    await expect(
+      artifactFrame(page).getByTestId("option-server"),
+    ).toBeVisible();
+
+    await saveSelectedQuote(page, "This", "recommended.", "Why rule it out?");
+
+    await expect(
+      page.getByTestId("html-artifact-quote-c1").first(),
+    ).toBeVisible();
+    const savedQuote = readReview(projectDir, artifact).threads[0].anchor.quote;
+    logE2eEvent("html-quote.saved", { exact: savedQuote.exact });
+    expect(savedQuote.exact).toBe("This is not recommended.");
+  });
+
+  test("replaces a saved highlight when the artifact edits its live text @smoke", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "plan.html",
+      proseFixture.replace(
+        /(<p id="option-server"[^>]*>)[^<]*/,
+        "$1This is recommended.",
+      ),
+    );
+    await openArtifact(page, artifactPath);
+    const paragraph = artifactFrame(page).getByTestId("option-server");
+    await expect(paragraph).toBeVisible();
+    await saveSelectedQuote(page, "is recommended", "is recommended", "Why?");
+
+    const highlight = page.getByTestId("html-artifact-quote-c1");
+    const note = page.getByTestId("html-artifact-thread-c1-quote-lost");
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "“is recommended”",
+    );
+    await expect(highlight).toBeVisible();
+    await expect(note).toHaveCount(0);
+    await paragraph.evaluate((element) => {
+      const text = element.firstChild as Text;
+      text.insertData(text.data.indexOf("recommended"), "not ");
+    });
+
+    await expect(paragraph).toHaveText("This is not recommended.");
+    await expect(note).toContainText("The words you quoted were rewritten.");
+    await expect(note).toBeVisible();
+    await expect(highlight).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    logE2eEvent("html-quote.live-text-edited", {
+      highlightCount: await highlight.count(),
+      note: await note.textContent(),
+    });
+  });
+
+  test("keeps both numbers of a grouped pin clickable in a 24 px gutter @smoke", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "plan.html",
+      proseFixture.replace(
+        "max-width: 680px; margin: 0 auto; padding: 48px 40px;",
+        "padding: 48px 24px;",
+      ),
+    );
+    await openArtifact(page, artifactPath);
+    const paragraph = artifactFrame(page).getByTestId("option-server");
+    await expect(paragraph).toBeVisible();
+    expect(
+      await paragraph.evaluate(
+        (element) => element.getBoundingClientRect().left,
+      ),
+    ).toBe(24);
+
+    await saveSelectedQuote(
+      page,
+      "Build the file",
+      "Build the file",
+      "Which file?",
+    );
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    await saveSelectedQuote(
+      page,
+      "on the server",
+      "on the server",
+      "Why there?",
+    );
+
+    const group = page.getByTestId("html-artifact-pin-group");
+    await expect(group).toBeVisible();
+    await expect(group).toHaveAttribute("aria-label", "Comments 1, 2");
+    const overlay = await screenBox(page, "html-artifact-overlay");
+    for (const number of [1, 2]) {
+      const button = group.getByTestId(`html-artifact-pin-c${number}`);
+      await expect(button).toHaveText(String(number));
+      const box = await screenBox(page, `html-artifact-pin-c${number}`);
+      logE2eEvent("html-quote.grouped-pin-position", {
+        number,
+        leftInOverlay: box.x - overlay.x,
+      });
+      expect(
+        box.x,
+        `Comment ${number} is clipped on the left`,
+      ).toBeGreaterThanOrEqual(overlay.x);
+      await button.click();
+      await expect(
+        page.getByTestId(`html-artifact-thread-c${number}`),
+      ).toHaveAttribute("data-selected", "true");
+    }
   });
 
   test("lines the highlight up with the words at Mobile width", async ({
