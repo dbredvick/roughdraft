@@ -1071,31 +1071,49 @@ test.describe("HTML artifact review", () => {
     }
   });
 
-  test("reports a deleted space beside a hidden block as a change", async ({
-    page,
-  }) => {
-    const artifact = "hidden-gap.html";
-    const plan = (gap: string) =>
-      `<!doctype html><main><section id="summary"><h1>Plan detail</h1><div data-testid="artifact-instruction"><strong>Save</strong>${gap}<div hidden></div><em>now</em></div></section></main>`;
-    const artifactPath = writeProjectFile(projectDir, artifact, plan(" "));
-    await openArtifact(page, artifactPath);
-    const frame = artifactFrame(page);
-    await expect(frame.getByTestId("artifact-instruction")).toHaveText(
-      "Save now",
-    );
-    await finishRound(page, artifact, 1);
+  // Whitespace edits the reader can see, which the source alone might seem
+  // to rule out. Each must reach the round summary as a change.
+  const visibleWhitespaceEdits = [
+    {
+      name: "a deleted space beside a hidden block",
+      artifact: "hidden-gap.html",
+      plan: (gap: boolean) =>
+        `<!doctype html><main><section id="summary"><h1>Plan detail</h1><div data-testid="artifact-instruction"><strong>Save</strong>${gap ? " " : ""}<div hidden></div><em>now</em></div></section></main>`,
+      // The hidden div makes no box, so the browser joins the two words.
+      rendered: ["Save now", "Savenow"],
+    },
+    {
+      name: "un-indented code under white-space: var()",
+      artifact: "custom-property.html",
+      plan: (indent: boolean) =>
+        `<!doctype html><style>:root { --mode: pre-wrap } .command { white-space: var(--mode) }</style><main><section id="summary"><h1>Plan detail</h1><p class="command" data-testid="artifact-instruction">if retry:\n    reload()\n${indent ? "    " : ""}save_snapshot()</p></section></main>`,
+      rendered: [
+        "if retry:\n    reload()\n    save_snapshot()",
+        "if retry:\n    reload()\nsave_snapshot()",
+      ],
+    },
+  ];
+  for (const edit of visibleWhitespaceEdits) {
+    test(`reports ${edit.name} as a change`, async ({ page }) => {
+      const artifactPath = writeProjectFile(
+        projectDir,
+        edit.artifact,
+        edit.plan(true),
+      );
+      await openArtifact(page, artifactPath);
+      const shown = artifactFrame(page).getByTestId("artifact-instruction");
+      await expect(shown).toHaveJSProperty("innerText", edit.rendered[0]);
+      await finishRound(page, edit.artifact, 1);
 
-    writeProjectFile(projectDir, artifact, plan(""));
-    // The hidden div makes no box, so the browser joins the two words.
-    await expect(frame.getByTestId("artifact-instruction")).toHaveText(
-      "Savenow",
-    );
-    await expect(
-      page
-        .getByTestId("html-artifact-round-parts")
-        .getByTestId("html-artifact-round-part-summary"),
-    ).toHaveAttribute("data-change", "changed");
-  });
+      writeProjectFile(projectDir, edit.artifact, edit.plan(false));
+      await expect(shown).toHaveJSProperty("innerText", edit.rendered[1]);
+      await expect(
+        page
+          .getByTestId("html-artifact-round-parts")
+          .getByTestId("html-artifact-round-part-summary"),
+      ).toHaveAttribute("data-change", "changed");
+    });
+  }
 
   test("follows the agent's ids through a rewrite and shows what changed since the last round @smoke", async ({
     page,

@@ -222,6 +222,81 @@ describe("HTML parts between review rounds", () => {
       after: `<p class="responsive-command">${unindented}</p>`,
       changed: true,
     },
+    {
+      // QA on edd1595: the value arrives through a custom property.
+      id: "indentation under white-space: var()",
+      head: style(
+        ":root { --mode: pre-wrap } .command { white-space: var(--mode); font-family: monospace }",
+      ),
+      before: `<div class="probe"><p class="command">${indented}</p></div>`,
+      after: `<div class="probe"><p class="command">${unindented}</p></div>`,
+      changed: true,
+    },
+    {
+      id: "indentation under white-space: inherit",
+      head: style(".command { white-space: inherit }"),
+      before: `<div style="white-space: pre-wrap"><p class="command">${indented}</p></div>`,
+      after: `<div style="white-space: pre-wrap"><p class="command">${unindented}</p></div>`,
+      changed: true,
+    },
+    {
+      id: "indentation under a value Roughdraft doesn't know",
+      head: style(".command { white-space: keep-all-of-it }"),
+      before: `<p class="command">${indented}</p>`,
+      after: `<p class="command">${unindented}</p>`,
+      changed: true,
+    },
+    {
+      id: "indentation under white-space-collapse: preserve",
+      head: style(".command { white-space-collapse: preserve }"),
+      before: `<p class="command">${indented}</p>`,
+      after: `<p class="command">${unindented}</p>`,
+      changed: true,
+    },
+    {
+      id: "indentation a script preserves",
+      before: `<p class="command">${indented}</p><script>document.body.style.whiteSpace = "pre-wrap";</script>`,
+      after: `<p class="command">${unindented}</p><script>document.body.style.whiteSpace = "pre-wrap";</script>`,
+      changed: true,
+    },
+    {
+      id: "indentation an event handler preserves",
+      before: `<p class="command" onclick="this.style.whiteSpace='pre'">${indented}</p>`,
+      after: `<p class="command" onclick="this.style.whiteSpace='pre'">${unindented}</p>`,
+      changed: true,
+    },
+    {
+      id: "indentation under a stylesheet kept in a template",
+      head: '<template id="theme"><style>.command { white-space: pre }</style></template><script>document.head.append(theme.content.cloneNode(true))</script>',
+      before: `<p class="command">${indented}</p>`,
+      after: `<p class="command">${unindented}</p>`,
+      changed: true,
+    },
+    {
+      id: "indentation under an upper-case declaration",
+      head: style(".command { WHITE-SPACE: PRE }"),
+      before: `<p class="command">${indented}</p>`,
+      after: `<p class="command">${unindented}</p>`,
+      changed: true,
+    },
+    {
+      id: "spacing in SVG text under xml:space",
+      before: '<svg><text xml:space="preserve">a  b</text></svg>',
+      after: '<svg><text xml:space="preserve">a b</text></svg>',
+      changed: true,
+    },
+    {
+      id: "reformat only, white-space: normal !important inline",
+      before: '<p style="white-space: normal !important">Keep it short.</p>',
+      after: '<p style="white-space: normal !important">Keep  it\n  short.</p>',
+      changed: false,
+    },
+    {
+      id: "reformat only, prose about whitespace",
+      before: "<p>Collapse whitespace between tags.</p>",
+      after: "<p>Collapse whitespace\n  between tags.</p>",
+      changed: false,
+    },
   ])("$id: changed=$changed", ({ before, after, changed, head }) => {
     const hashOf = (body: string) => {
       const parts = artifactSourceParts(

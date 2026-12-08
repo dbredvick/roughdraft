@@ -18,10 +18,40 @@ const nonReviewableTags = new Set(
 const preformattedTags = new Set(
   "pre textarea listing xmp plaintext script style".split(" "),
 );
-// Any declaration that can make whitespace show: white-space: pre, pre-wrap,
-// pre-line, break-spaces, or white-space-collapse other than collapse.
-const preservingWhitespace =
-  /white-space(?:-collapse)?\s*:[^;}]*\b(?:pre|pre-wrap|pre-line|break-spaces|preserve|preserve-breaks|preserve-spaces)\b/i;
+// Every way a file can name the white-space property: CSS and inline styles
+// (white-space, white-space-collapse, any case), scripts (whiteSpace), and the
+// XML attribute that does the same job. The prose word "whitespace" is not one.
+const whitespaceMentions = [/white-space|xml:space/gi, /whiteSpace/g];
+// The only mentions Roughdraft can vouch for: a plain declaration of a value
+// that collapses whitespace, ending where a declaration ends.
+const collapsingDeclaration =
+  /(?:white-space\s*:\s*(?:normal|nowrap)|white-space-collapse\s*:\s*collapse)\s*(?:!important\s*)?(?=[;}"']|$)|xml:space\s*=\s*["']?default["'\s>/]/iy;
+
+/**
+ * Whitespace runs may be collapsed only when the file proves that is safe:
+ * every mention of white-space anywhere in its text is a plain declaration
+ * of normal or nowrap (or a collapsing white-space-collapse, or
+ * xml:space="default"). Anything else, a var(), inherit, a value Roughdraft
+ * doesn't know, a script that touches the property, a linked or imported
+ * stylesheet, means whitespace may show somewhere, so all of it counts.
+ * This reads the raw text, so a mention in a template, an event handler or
+ * a comment counts too.
+ */
+function sourceVouchesForCollapsing(html: string, elements: Element[]) {
+  if (/@import/i.test(html)) return false;
+  const linksStylesheet = elements.some(
+    (el) =>
+      el.tagName === "link" &&
+      attribute(el, "rel").toLowerCase().split(/\s+/).includes("stylesheet"),
+  );
+  if (linksStylesheet) return false;
+  return whitespaceMentions.every((mention) =>
+    [...html.matchAll(mention)].every(({ index }) => {
+      collapsingDeclaration.lastIndex = index;
+      return collapsingDeclaration.test(html);
+    }),
+  );
+}
 
 function isElement(node: Child | undefined): node is Element {
   return !!node && "tagName" in node;
@@ -122,23 +152,8 @@ export function artifactSourceParts(html: string): SourcePart[] {
   const elements = elementsInOrder(parse(html));
   const parts = indexParts(elements);
   if (!parts.size) return [];
-  // A stylesheet that can preserve whitespace might apply anywhere, at any
-  // breakpoint. Rather than run a second CSS cascade, keep every part's
-  // spacing exactly as written in that case. A linked stylesheet can't be
-  // read here, so it counts too.
-  const stylesheetMayPreserve = elements.some(
-    (el) =>
-      (el.tagName === "style" &&
-        el.childNodes.some(
-          (node) =>
-            "value" in node &&
-            (preservingWhitespace.test(node.value) ||
-              /@import/i.test(node.value)),
-        )) ||
-      (el.tagName === "link" &&
-        attribute(el, "rel").toLowerCase().split(/\s+/).includes("stylesheet")),
-  );
-  const preserveWhitespace = new Set<Element>();
+  const exactEverywhere = !sourceVouchesForCollapsing(html, elements);
+  const insidePreformatted = new Set<Element>();
   const owner = new Map<Element, string>();
   for (const element of elements) {
     const parent = element.parentNode;
@@ -149,11 +164,9 @@ export function artifactSourceParts(html: string): SourcePart[] {
     owner.set(element, part?.id ?? enclosingId);
     if (
       preformattedTags.has(element.tagName) ||
-      preservingWhitespace.test(attribute(element, "style")) ||
-      element.attrs.some((a) => a.prefix === "xml" && a.name === "space") ||
-      (parentElement && preserveWhitespace.has(parentElement))
+      (parentElement && insidePreformatted.has(parentElement))
     ) {
-      preserveWhitespace.add(element);
+      insidePreformatted.add(element);
     }
     // Canonicalize the private parse tree only. serializeOuter takes care of
     // namespace prefixes, escaped text, attribute quotes and template content.
@@ -165,7 +178,7 @@ export function artifactSourceParts(html: string): SourcePart[] {
     element.childNodes = ownChildren(
       element,
       parts,
-      stylesheetMayPreserve || preserveWhitespace.has(element),
+      exactEverywhere || insidePreformatted.has(element),
     );
   }
   for (const [element, part] of parts) {
