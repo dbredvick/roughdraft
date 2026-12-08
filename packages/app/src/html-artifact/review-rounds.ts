@@ -15,6 +15,35 @@ export interface PartChanges {
   moved: ArtifactPart[];
 }
 
+/** Start near the edited words when the part begins with unchanged text. */
+export function changeExcerpts(before?: string, after?: string) {
+  if (!before || !after || before === after) return null;
+  let shared = 0;
+  while (
+    shared < Math.min(before.length, after.length) &&
+    before[shared] === after[shared]
+  ) {
+    shared += 1;
+  }
+  let endContext = 0;
+  while (
+    endContext < Math.min(before.length, after.length) - shared &&
+    before[before.length - 1 - endContext] ===
+      after[after.length - 1 - endContext]
+  ) {
+    endContext += 1;
+  }
+  const start = shared > 48 ? before.lastIndexOf(" ", shared - 32) + 1 : 0;
+  const excerpt = (value: string) => {
+    const end = Math.min(
+      value.length - Math.max(0, endContext - 42),
+      start + 180,
+    );
+    return `${start ? "…" : ""}${value.slice(start, end).trim()}${end < value.length ? "…" : ""}`;
+  };
+  return { before: excerpt(before), after: excerpt(after) };
+}
+
 /**
  * Compare the page now with the page as it was when the last round ended.
  * Changed, new and moved parts come in page order; removed parts in their

@@ -239,7 +239,11 @@ function installArtifactBridge(sourceSnapshot) {
   function describeParts() {
     return sourceSnapshot.parts.map((part) => {
       const element = document.getElementById(part.id);
-      return { ...part, label: element ? partLabel(element) : part.id };
+      return {
+        ...part,
+        label: element ? partLabel(element) : part.id,
+        ...(element ? { excerpt: revisionText(element) } : {}),
+      };
     });
   }
 
@@ -249,6 +253,7 @@ function installArtifactBridge(sourceSnapshot) {
       request,
       parts: describeParts(),
       outsidePartsHash: sourceSnapshot.outsidePartsHash,
+      version: sourceSnapshot.version,
     });
   }
 
@@ -628,7 +633,7 @@ function installArtifactBridge(sourceSnapshot) {
 
   // Collapse whitespace and leave a space at block boundaries. Each
   // character keeps its DOM position so a match can turn back into a Range.
-  function textOf(root, visibleOnly = false) {
+  function textOf(root, visibleOnly = false, limit = Infinity) {
     let text = "";
     const nodes = [];
     const offsets = [];
@@ -637,7 +642,11 @@ function installArtifactBridge(sourceSnapshot) {
       if (node.nodeType === 3) {
         if (!textVisible) return;
         const data = node.data;
-        for (let index = 0; index < data.length; index += 1) {
+        for (
+          let index = 0;
+          index < data.length && text.length < limit;
+          index += 1
+        ) {
           const character = data[index];
           if (/\s/.test(character)) {
             pendingSpace = true;
@@ -661,18 +670,29 @@ function installArtifactBridge(sourceSnapshot) {
       // A descendant can override inherited visibility and show its own text.
       const showText =
         style?.visibility !== "hidden" && style?.visibility !== "collapse";
-      const block = !INLINE_TAGS.has(node.tagName);
+      const block =
+        !INLINE_TAGS.has(node.tagName) && node.localName !== "tspan";
       if (block || node.tagName === "BR") pendingSpace = true;
       if (visibleOnly && node.tagName === "DETAILS" && !node.open) {
         const summary = node.querySelector(":scope > summary");
         if (summary) visit(summary);
       } else {
-        for (const child of node.childNodes) visit(child, showText);
+        for (const child of node.childNodes) {
+          if (text.length >= limit) break;
+          visit(child, showText);
+        }
       }
       if (block) pendingSpace = true;
     };
     visit(root);
     return { text, nodes, offsets };
+  }
+
+  function revisionText(element) {
+    // innerText on the surrounding HTML can omit SVG labels entirely.
+    return element.closest("svg") || element.querySelector("svg")
+      ? textOf(element, true, MAX_TEXT_LENGTH).text
+      : elementText(element);
   }
 
   // Things agents change without meaning to: typographic quotes, dashes and
@@ -929,7 +949,7 @@ function installArtifactBridge(sourceSnapshot) {
   // marked lost. Null when the element is gone too, as for any comment.
   function locateQuoteAnchor(anchor) {
     const located = locateAnchor(anchor);
-    if (!located || !anchor.quote) return located;
+    if (!located || !anchor.quote || anchor.quote.figurePin) return located;
     const match = matchQuote(located.element, anchor.quote);
     return match
       ? { ...located, widened: false, range: match.range }
@@ -981,7 +1001,7 @@ function installArtifactBridge(sourceSnapshot) {
         item.widened = located?.widened === true;
         item.quoteMatch = undefined;
       }
-      if (item.active && item.anchor.quote) {
+      if (item.active && item.anchor.quote && !item.anchor.quote.figurePin) {
         resolveQuote(item, domChanged || refreshQuotes);
       }
     }
@@ -1101,6 +1121,14 @@ function installArtifactBridge(sourceSnapshot) {
         continue;
       }
       const widened = item.widened ? { widened: true } : {};
+      if (
+        item.excerpt === undefined &&
+        (item.anchor.text || item.anchor.quote)
+      ) {
+        item.excerpt = revisionText(element);
+      }
+      const excerpt =
+        item.excerpt === undefined ? {} : { excerpt: item.excerpt };
       if (item.quoteMatch) {
         // CSS visibility can hide words while their range still has line boxes.
         const quote = item.quoteMatch.hidden
@@ -1108,7 +1136,7 @@ function installArtifactBridge(sourceSnapshot) {
           : quotePosition(item.quoteMatch.range);
         positions.push(
           quote
-            ? { id, status: "anchored", ...quote }
+            ? { id, status: "anchored", ...quote, ...excerpt }
             : { id, status: "hidden" },
         );
         continue;
@@ -1116,11 +1144,14 @@ function installArtifactBridge(sourceSnapshot) {
       // Width presets, tabs and native disclosures can hide a target.
       const rect = viewportRect(element);
       const hidden = rect.width === 0 && rect.height === 0;
-      const lost = item.anchor.quote ? { quoteLost: true } : widened;
+      const lost =
+        item.anchor.quote && !item.anchor.quote.figurePin
+          ? { ...widened, quoteLost: true }
+          : widened;
       positions.push(
         hidden
           ? { id, status: "hidden", ...lost }
-          : { id, status: "anchored", rect, ...lost },
+          : { id, status: "anchored", rect, ...lost, ...excerpt },
       );
     }
     post({ type: "anchors", positions });
@@ -1278,15 +1309,45 @@ function installArtifactBridge(sourceSnapshot) {
     return `${anchor.selector}\n${anchor.quote.start}\n${anchor.quote.exact}`;
   }
 
+  function selectionForRange(range, clientX, clientY) {
+    if (!range) return null;
+    const anchor = describeSelection(range, clientX, clientY);
+    const position = anchor && quotePosition(range);
+    if (position) return { anchor, ...position };
+
+    // Some SVG selections have selected text but no usable line boxes.
+    // Keep the actual words and pin the figure instead of drawing a guess.
+    const svg = closestElement(range.startContainer)?.closest("svg");
+    if (!svg?.contains(range.endContainer)) return null;
+    const words = normalizeText(range.toString());
+    if (!words) return null;
+    const figure = svg.closest("figure") || svg;
+    const figureAnchor = describeElement(figure, clientX, clientY);
+    if (!figureAnchor.rect.width || !figureAnchor.rect.height) return null;
+    return {
+      anchor: {
+        ...figureAnchor,
+        quote: {
+          exact: words.slice(0, MAX_QUOTE_LENGTH).trimEnd(),
+          prefix: "",
+          suffix: "",
+          start: 0,
+          truncated: words.length > MAX_QUOTE_LENGTH,
+          figurePin: true,
+        },
+      },
+      rect: figureAnchor.rect,
+    };
+  }
+
   // What Roughdraft needs to offer a Comment button beside a selection.
   function reportSelection() {
-    const range = currentRange();
-    const anchor =
-      !commenting && lastPointerType !== "touch" && range
-        ? describeSelection(range)
+    const selection =
+      !commenting && lastPointerType !== "touch"
+        ? selectionForRange(currentRange())
         : null;
-    const position = anchor ? quotePosition(range) : null;
-    if (!anchor || !position || selectionKey(anchor) === copiedSelectionKey) {
+    const anchor = selection?.anchor;
+    if (!anchor || selectionKey(anchor) === copiedSelectionKey) {
       if (reportedSelection) {
         reportedSelection = null;
         post({ type: "selection", selection: null });
@@ -1299,7 +1360,7 @@ function installArtifactBridge(sourceSnapshot) {
     reportedSelection = anchor;
     post({
       type: "selection",
-      selection: { anchor, ...position },
+      selection,
     });
   }
 
@@ -1374,14 +1435,11 @@ function installArtifactBridge(sourceSnapshot) {
   );
 
   function quotePick(range, clientX, clientY, refine) {
-    const anchor = describeSelection(range, clientX, clientY);
-    if (!anchor) return false;
-    const position = quotePosition(range);
-    if (!position) return false;
+    const selection = selectionForRange(range, clientX, clientY);
+    if (!selection) return false;
     post({
       type: "pick",
-      anchor,
-      ...position,
+      ...selection,
       ...(refine ? { refine: true } : {}),
     });
     return true;
@@ -1529,17 +1587,15 @@ function installArtifactBridge(sourceSnapshot) {
       ) {
         return;
       }
-      const range = currentRange();
-      const anchor = range && describeSelection(range);
-      const position = anchor && quotePosition(range);
-      if (!position) return;
+      const selection = selectionForRange(currentRange());
+      if (!selection) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       window.clearTimeout(settleTimer);
-      reportedSelection = anchor;
+      reportedSelection = selection.anchor;
       post({
         type: "comment-selection",
-        selection: { anchor, ...position },
+        selection,
       });
     },
     true,
@@ -1625,6 +1681,7 @@ function installArtifactBridge(sourceSnapshot) {
           element: previous?.key === key ? previous.element : undefined,
           widened: previous?.key === key ? previous.widened : false,
           quoteMatch: previous?.key === key ? previous.quoteMatch : undefined,
+          excerpt: previous?.key === key ? previous.excerpt : undefined,
         });
       }
       tracked = next;

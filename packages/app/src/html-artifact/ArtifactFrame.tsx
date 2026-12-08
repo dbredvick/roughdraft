@@ -595,15 +595,15 @@ function SelectionCommentButton({
     );
     return () => window.clearTimeout(timer);
   }, [key]);
-  const lastLine = selection.quoteRects[selection.quoteRects.length - 1];
-  if (!lastLine) return null;
+  const figurePin = selection.anchor.quote.figurePin;
+  const lastLine = selection.quoteRects?.at(-1) ?? selection.rect;
   const end = toScreen(lastLine);
-  const width = 104;
+  const width = figurePin ? 168 : 104;
   const left = Math.min(
     Math.max(4, end.x + end.width - 8),
     Math.max(4, frame.width - width - 4),
   );
-  const below = end.y + end.height + 6;
+  const below = figurePin ? Math.max(4, end.y + 6) : end.y + end.height + 6;
   const top = below + 32 <= frame.height ? below : end.y - 38;
   if (top < 0 || top > frame.height) return null;
   return (
@@ -624,7 +624,7 @@ function SelectionCommentButton({
       style={{ left, top }}
     >
       <MessageSquarePlus className="size-3.5" />
-      Comment
+      {figurePin ? "Pin quote to figure" : "Comment"}
       <kbd className="rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70">
         C
       </kbd>
@@ -775,6 +775,11 @@ export function ElementChip({
           “{anchor.quote.exact}
           {anchor.quote.truncated ? "…" : ""}”
         </span>
+        {anchor.quote.figurePin ? (
+          <span className="block text-[11px] text-muted-foreground">
+            Pinned to figure
+          </span>
+        ) : null}
       </div>
     );
   }

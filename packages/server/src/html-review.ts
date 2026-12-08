@@ -83,6 +83,8 @@ export interface HtmlTextQuote {
    * text on either side is what tells which occurrence was meant.
    */
   repeated?: boolean;
+  /** The selected SVG words are kept on an element pin when they lack line boxes. */
+  figurePin?: boolean;
 }
 
 export interface HtmlReviewReply {
@@ -116,9 +118,16 @@ export interface HtmlReviewPart {
   id: string;
   tag: string;
   label: string;
+  excerpt?: string;
   hash: string;
   /** Id of the closest enclosing part, "" at the top level. */
   parent?: string;
+}
+
+interface HtmlReviewSubmission {
+  html: string;
+  threads: HtmlReviewThread[];
+  status: "sent" | "saved" | "approved";
 }
 
 /** Written each time the reviewer finishes a round (I'm done / Approve). */
@@ -150,6 +159,8 @@ export interface HtmlReviewFile {
   threads: HtmlReviewThread[];
   /** The last finished round, so the next one can show what changed. */
   lastReview?: HtmlReviewRound;
+  /** The copy the reviewer submitted, held until the agent opens the file. */
+  submission?: HtmlReviewSubmission;
 }
 
 export interface HtmlReviewSummary {
@@ -303,6 +314,7 @@ function parseHtmlReview(
   const lastIds = isRecord(value.lastIds) ? value.lastIds : {};
 
   const lastReview = parseRound(value.lastReview);
+  const submission = value.submission;
   return {
     format: HTML_REVIEW_FORMAT,
     version: HTML_REVIEW_VERSION,
@@ -318,6 +330,23 @@ function parseHtmlReview(
       parseThread(thread, `${reviewPath} threads[${index}]`),
     ),
     ...(lastReview ? { lastReview } : {}),
+    ...(lastReview &&
+    isRecord(submission) &&
+    typeof submission.html === "string" &&
+    Array.isArray(submission.threads) &&
+    (submission.status === "sent" ||
+      submission.status === "saved" ||
+      submission.status === "approved")
+      ? {
+          submission: {
+            html: submission.html,
+            status: submission.status,
+            threads: submission.threads.map((thread, index) =>
+              parseThread(thread, `${reviewPath} submission.threads[${index}]`),
+            ),
+          },
+        }
+      : {}),
   };
 }
 
@@ -369,7 +398,7 @@ export function normalizeParts(value: unknown): HtmlReviewPart[] {
   const seen = new Set<string>();
   for (const item of value.slice(0, MAX_PARTS)) {
     if (!isRecord(item)) continue;
-    const { id, tag, label, hash, parent } = item;
+    const { id, tag, label, excerpt, hash, parent } = item;
     if (
       typeof id !== "string" ||
       !id ||
@@ -388,6 +417,9 @@ export function normalizeParts(value: unknown): HtmlReviewPart[] {
       id,
       tag: tag.toLowerCase(),
       label: truncate(typeof label === "string" ? label : "", MAX_LABEL_LENGTH),
+      ...(typeof excerpt === "string"
+        ? { excerpt: excerpt.slice(0, 500) }
+        : {}),
       hash,
       ...(typeof parent === "string" && parent.length <= MAX_ID_LENGTH
         ? { parent }
@@ -403,7 +435,12 @@ export function normalizeParts(value: unknown): HtmlReviewPart[] {
  */
 export function recordHtmlReviewRound(
   review: HtmlReviewFile,
-  input: { parts: unknown; outsidePartsHash?: unknown; at?: string },
+  input: {
+    parts: unknown;
+    outsidePartsHash?: unknown;
+    at?: string;
+    submission?: Pick<HtmlReviewSubmission, "html" | "status">;
+  },
 ): { review: HtmlReviewFile; result: HtmlReviewRound } {
   const round: HtmlReviewRound = {
     round: (review.lastReview?.round ?? 0) + 1,
@@ -415,7 +452,35 @@ export function recordHtmlReviewRound(
       replies: thread.replies.length,
     })),
   };
-  return { review: { ...review, lastReview: round }, result: round };
+  return {
+    review: {
+      ...review,
+      lastReview: round,
+      ...(input.submission
+        ? { submission: { ...input.submission, threads: review.threads } }
+        : {}),
+    },
+    result: round,
+  };
+}
+
+/** An explicit agent open publishes the next round, even without edits or replies. */
+export function reopenHtmlReview(artifactPath: string): void {
+  if (!readHtmlReview(artifactPath).submission) return;
+  updateHtmlReview(artifactPath, ({ submission, ...review }) => ({
+    review,
+    result: submission?.status,
+  }));
+}
+
+export function htmlReviewForReader({ submission, ...review }: HtmlReviewFile) {
+  return submission
+    ? {
+        ...review,
+        threads: submission.threads,
+        submissionStatus: submission.status,
+      }
+    : review;
 }
 
 function parseThread(value: unknown, where: string): HtmlReviewThread {
@@ -556,6 +621,7 @@ function normalizeQuote(value: unknown): HtmlTextQuote | null {
       ? { truncated: true }
       : {}),
     ...(value.repeated === true ? { repeated: true } : {}),
+    ...(value.figurePin === true ? { figurePin: true } : {}),
   };
 }
 

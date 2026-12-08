@@ -55,6 +55,8 @@ export interface TextQuote {
   truncated?: boolean;
   /** The words occurred more than once in the element when quoted. */
   repeated?: boolean;
+  /** The selected SVG words are carried by a figure pin. */
+  figurePin?: boolean;
 }
 
 /** Where a quote sits now: its line boxes and its text block's left edge. */
@@ -75,6 +77,7 @@ export type AnchorPosition =
       widened?: boolean;
       /** The quoted words were rewritten; `rect` is the element around them. */
       quoteLost?: boolean;
+      excerpt?: string;
     } & QuoteGeometry)
   | { id: string; status: "hidden"; widened?: boolean; quoteLost?: boolean }
   | { id: string; status: "detached" };
@@ -83,7 +86,7 @@ export type AnchorPosition =
 export interface FrameSelection {
   anchor: ElementAnchor & { quote: TextQuote };
   rect: FrameRect;
-  quoteRects: FrameRect[];
+  quoteRects?: FrameRect[];
   gutterX?: number;
 }
 
@@ -92,6 +95,7 @@ export interface ArtifactPart {
   id: string;
   tag: string;
   label: string;
+  excerpt?: string;
   hash: string;
   /** Id of the closest enclosing part, "" at the top level. */
   parent?: string;
@@ -100,6 +104,7 @@ export interface ArtifactPart {
 export interface ArtifactSnapshot {
   parts: ArtifactPart[];
   outsidePartsHash: string;
+  version?: string;
 }
 
 export type FrameMessage =
@@ -208,6 +213,7 @@ function parseQuote(value: unknown): TextQuote | null {
       ? { truncated: true }
       : {}),
     ...(value.repeated === true ? { repeated: true } : {}),
+    ...(value.figurePin === true ? { figurePin: true } : {}),
   };
 }
 
@@ -236,7 +242,12 @@ function parseSelection(value: unknown): FrameSelection | null {
   const anchor = parseAnchor(value.anchor);
   const rect = parseRect(value.rect);
   const geometry = parseQuoteGeometry(value);
-  if (!anchor?.quote || !rect || !geometry.quoteRects) return null;
+  if (
+    !anchor?.quote ||
+    !rect ||
+    (!geometry.quoteRects && !anchor.quote.figurePin)
+  )
+    return null;
   return {
     anchor: { ...anchor, quote: anchor.quote },
     rect,
@@ -310,6 +321,9 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
           status: "anchored",
           rect,
           ...flags,
+          ...(typeof item.excerpt === "string"
+            ? { excerpt: text(item.excerpt, 500) }
+            : {}),
           ...parseQuoteGeometry(item),
         });
       }
@@ -328,7 +342,7 @@ function parseParts(value: unknown): ArtifactPart[] | null {
   const seen = new Set<string>();
   for (const item of value.slice(0, MAX_PARTS)) {
     if (!isRecord(item)) continue;
-    const { id, tag, label, hash, parent } = item;
+    const { id, tag, label, excerpt, hash, parent } = item;
     if (
       typeof id !== "string" ||
       !id ||
@@ -347,6 +361,7 @@ function parseParts(value: unknown): ArtifactPart[] | null {
       id,
       tag: tag.toLowerCase(),
       label: text(label, MAX_LABEL_LENGTH),
+      ...(typeof excerpt === "string" ? { excerpt: text(excerpt, 500) } : {}),
       hash,
       ...(typeof parent === "string" && parent.length <= MAX_ID_LENGTH
         ? { parent }
@@ -415,6 +430,10 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
                 : null,
             parts,
             outsidePartsHash: data.outsidePartsHash,
+            ...(typeof data.version === "string" &&
+            /^[a-f0-9]{64}$/.test(data.version)
+              ? { version: data.version }
+              : {}),
           }
         : null;
     }

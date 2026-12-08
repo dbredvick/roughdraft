@@ -1631,13 +1631,18 @@ async function sendOpenRequestToExistingWindow(
   baseUrl: string,
   targetUrl: string,
   openPath: string,
+  activateOnly = false,
 ): Promise<boolean> {
   try {
     const requestUrl = new URL("/api/open-request", baseUrl);
     const response = await deps.fetchImpl(requestUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: openPath, url: targetUrl }),
+      body: JSON.stringify({
+        path: openPath,
+        url: targetUrl,
+        ...(activateOnly ? { activateOnly: true } : {}),
+      }),
       signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
     });
 
@@ -3139,6 +3144,14 @@ export async function runCli(
         ))
           ? "existing-window"
           : deps.openUrl(targetUrl);
+      } else if (!options.printUrl && isHtmlArtifactPath(openPath)) {
+        await sendOpenRequestToExistingWindow(
+          deps,
+          baseUrl,
+          targetUrl,
+          openPath,
+          true,
+        );
       }
 
       if (result?.portChanged) {

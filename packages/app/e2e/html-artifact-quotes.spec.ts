@@ -375,6 +375,89 @@ test.describe("HTML artifact review, comments on selected words", () => {
     await expect(button).toHaveCount(0);
   });
 
+  for (const width of [1440, 390]) {
+    test(`quotes a selectable SVG label at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      const artifact = "diagram.html";
+      const artifactPath = writeProjectFile(
+        projectDir,
+        artifact,
+        proseFixture.replace(
+          '<section id="options">',
+          `<figure id="storage">
+            <svg viewBox="0 0 240 60" style="display:block;width:100%;max-width:240px;user-select:text">
+              <text x="10" y="30"><tspan data-testid="svg-label">the only copy</tspan></text>
+            </svg>
+            <figcaption>How the room saves its rules</figcaption>
+          </figure><section id="options">`,
+        ),
+      );
+      await openArtifact(page, artifactPath);
+      await expect(artifactFrame(page).getByTestId("svg-label")).toBeVisible();
+      await saveSelectedQuote(
+        page,
+        "the only copy",
+        "the only copy",
+        "Describe when this is saved.",
+      );
+      await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+      await expect(page.getByTestId("html-artifact-quote-c1")).toBeVisible();
+      expect(readReview(projectDir, artifact).threads[0].anchor).toMatchObject({
+        id: "storage",
+        quote: { exact: "the only copy" },
+      });
+    });
+  }
+
+  test("offers a figure pin when selected SVG words have no line boxes", async ({
+    page,
+  }) => {
+    // Keep the native selection and remove only the SVG range geometry.
+    await page.addInitScript(() => {
+      const original = Range.prototype.getClientRects;
+      Range.prototype.getClientRects = function () {
+        if (this.startContainer.parentElement?.closest("svg")) {
+          return [] as unknown as DOMRectList;
+        }
+        return original.call(this);
+      };
+    });
+    const artifact = "figure.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      proseFixture.replace(
+        '<section id="options">',
+        `<figure id="storage">
+          <svg viewBox="0 0 180 45" width="180" style="user-select:text">
+            <text x="10" y="30" data-testid="svg-label">the only copy</text>
+          </svg>
+          <figcaption>Storage diagram</figcaption>
+        </figure><section id="options">`,
+      ),
+    );
+    await openArtifact(page, artifactPath);
+    await expect(artifactFrame(page).getByTestId("svg-label")).toBeVisible();
+    await dragAcross(page, "the only copy");
+    const action = page.getByTestId("html-artifact-selection-comment");
+    await expect(action).toContainText("Pin quote to figure");
+    await action.click();
+    const composer = page.getByTestId("html-artifact-composer");
+    await expect(
+      composer.getByTestId("html-artifact-quote-chip"),
+    ).toContainText("“the only copy”");
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Clarify this label.");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    expect(readReview(projectDir, artifact).threads[0].anchor).toMatchObject({
+      id: "storage",
+      tag: "figure",
+      quote: { exact: "the only copy", figurePin: true },
+    });
+  });
+
   test("follows the words through a rewrite, and says so when they are gone", async ({
     page,
   }) => {

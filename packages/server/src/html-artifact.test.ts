@@ -274,7 +274,15 @@ describe("HTML artifact routes", () => {
       threads: [{ id: "c1", status: "open", replies: 0 }],
     });
 
-    // Approve with nothing to say still ends the round.
+    await request(server)
+      .post("/api/open-request")
+      .send({
+        path: artifactPath,
+        url: `/?path=${encodeURIComponent(artifactPath)}`,
+      })
+      .expect(200);
+
+    // A submission without a page snapshot still ends the round.
     await request(server).post("/api/review-events").send(query).expect(201);
     expect(readHtmlReview(artifactPath).lastReview).toMatchObject({
       round: 2,

@@ -132,6 +132,9 @@ interface ReviewHandoffControlProps {
   documentDiskChangeState: DiskChangeState;
   /** Whether the reviewer changed anything; picks "I'm done" over "Approve". */
   documentChangedSinceOpen: boolean;
+  reviewLabel?: string;
+  submissionPending?: boolean;
+  showSuccessPopover?: boolean;
   onCompleteReview: (
     options?: CompleteReviewOptions,
   ) => Promise<CompleteReviewResult>;
@@ -144,6 +147,9 @@ export function ReviewHandoffControl({
   saveState,
   documentDiskChangeState,
   documentChangedSinceOpen,
+  reviewLabel,
+  submissionPending = false,
+  showSuccessPopover = true,
   onCompleteReview,
 }: ReviewHandoffControlProps) {
   const [reviewHandoffState, setReviewHandoffState] =
@@ -155,6 +161,7 @@ export function ReviewHandoffControl({
     getRandomReviewCompleteTitle(),
   );
   const [overallComment, setOverallComment] = useState("");
+  const [handoffError, setHandoffError] = useState<string | null>(null);
   const sawNoWatcherAfterNotifiedRef = useRef(false);
 
   // A new document starts a new handoff.
@@ -193,6 +200,7 @@ export function ReviewHandoffControl({
   }, [documentPath, backend]);
 
   useEffect(() => {
+    if (submissionPending) return;
     if (reviewHandoffState === "undelivered" && reviewWatcherCount > 0) {
       setReviewHandoffState("idle");
       return;
@@ -212,7 +220,7 @@ export function ReviewHandoffControl({
       sawNoWatcherAfterNotifiedRef.current = false;
       setReviewHandoffState("idle");
     }
-  }, [reviewHandoffState, reviewWatcherCount]);
+  }, [reviewHandoffState, reviewWatcherCount, submissionPending]);
 
   useEffect(() => {
     if (reviewHandoffState === "notified") {
@@ -233,7 +241,7 @@ export function ReviewHandoffControl({
           setReviewWatcherCount(0);
           setReviewHandoffState("notified");
           setOverallComment("");
-          setReviewHandoffPopoverOpen(true);
+          setReviewHandoffPopoverOpen(showSuccessPopover);
         } else {
           setReviewWatcherCount(0);
           setReviewHandoffState("undelivered");
@@ -241,19 +249,23 @@ export function ReviewHandoffControl({
         }
       } catch (error) {
         console.error("Failed to complete review:", error);
+        setHandoffError(error instanceof Error ? error.message : null);
         setReviewHandoffState("error");
         setReviewHandoffPopoverOpen(true);
       }
     },
-    [documentPath, onCompleteReview, reviewHandoffState],
+    [documentPath, onCompleteReview, reviewHandoffState, showSuccessPopover],
   );
 
   const showReviewHandoffButton =
     !!documentPath && (reviewWatcherCount > 0 || reviewHandoffState !== "idle");
-  const reviewHandoffButtonLabel = getReviewHandoffButtonLabel({
-    reviewHandoffState,
-    documentChangedSinceOpen,
-  });
+  const reviewHandoffButtonLabel =
+    reviewHandoffState === "idle" && documentChangedSinceOpen && reviewLabel
+      ? reviewLabel
+      : getReviewHandoffButtonLabel({
+          reviewHandoffState,
+          documentChangedSinceOpen,
+        });
   const ReviewHandoffButtonIcon =
     reviewHandoffState === "notifying"
       ? Loader2
@@ -270,7 +282,8 @@ export function ReviewHandoffControl({
     reviewHandoffState === "undelivered"
       ? "The handoff was not delivered because the watcher is no longer connected."
       : reviewHandoffState === "error"
-        ? "Roughdraft could not send the handoff. Check that the local server is still running."
+        ? (reviewLabel && handoffError) ||
+          "Roughdraft could not send the handoff. Check that the local server is still running."
         : null;
   const reviewHandoffCopyMessage = buildReviewHandoffCopyMessage(
     documentPath ?? "",
@@ -283,8 +296,17 @@ export function ReviewHandoffControl({
   const reviewHandoffButtonDisabled =
     reviewHandoffDisabled && reviewHandoffState !== "notified";
   const trimmedOverallComment = overallComment.trim();
+  const quietApproval =
+    !!reviewLabel && reviewHandoffState === "idle" && !documentChangedSinceOpen;
+  const buttonColors = quietApproval
+    ? "bg-[#E8E3DB] text-stone-800 hover:bg-[#DED8CE]"
+    : "bg-[#2B2420] text-white hover:bg-[#3a322b]";
 
-  if (!showReviewHandoffButton) return null;
+  if (
+    !showReviewHandoffButton ||
+    (submissionPending && reviewHandoffState === "idle")
+  )
+    return null;
 
   return (
     <Popover
@@ -294,7 +316,10 @@ export function ReviewHandoffControl({
       <div
         data-testid="review-handoff-split-button"
         className={cn(
-          "relative flex items-center overflow-hidden rounded-[7px] shadow-[0_10px_28px_rgba(0,0,0,0.18)] transition-opacity after:pointer-events-none after:absolute after:top-px after:right-8 after:bottom-px after:z-10 after:w-px after:bg-[#4a4038] after:content-[''] dark:after:bg-slate-600",
+          "relative flex items-center overflow-hidden rounded-[7px] transition-opacity after:pointer-events-none after:absolute after:top-px after:right-8 after:bottom-px after:z-10 after:w-px after:content-[''] dark:after:bg-slate-600",
+          quietApproval
+            ? "after:bg-stone-300"
+            : "shadow-[0_10px_28px_rgba(0,0,0,0.18)] after:bg-[#4a4038]",
           reviewHandoffDisabled && "opacity-50",
         )}
       >
@@ -302,7 +327,10 @@ export function ReviewHandoffControl({
           type="button"
           data-testid="review-handoff-button"
           size="lg"
-          className="h-9 rounded-r-none rounded-l-[7px] border-0 bg-[#2B2420] px-3 text-sm font-bold text-white hover:bg-[#3a322b] focus-visible:ring-slate-300 disabled:opacity-100 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600"
+          className={cn(
+            "h-9 rounded-r-none rounded-l-[7px] border-0 px-3 text-sm font-bold focus-visible:ring-slate-300 disabled:opacity-100 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600",
+            buttonColors,
+          )}
           disabled={reviewHandoffButtonDisabled}
           aria-disabled={reviewHandoffButtonDisabled || undefined}
           onClick={() => {
@@ -334,7 +362,10 @@ export function ReviewHandoffControl({
               type="button"
               data-testid="review-handoff-comment-trigger"
               size="icon-lg"
-              className="h-9 w-8 rounded-l-none rounded-r-[7px] border-0 bg-[#2B2420] text-white hover:bg-[#3a322b] focus-visible:ring-slate-300 disabled:opacity-100 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600"
+              className={cn(
+                "h-9 w-8 rounded-l-none rounded-r-[7px] border-0 focus-visible:ring-slate-300 disabled:opacity-100 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600",
+                buttonColors,
+              )}
               disabled={reviewHandoffDisabled}
               aria-label="Add overall handoff comment"
             >
@@ -420,9 +451,26 @@ export function ReviewHandoffControl({
                   {reviewHandoffStatusTitle}
                 </div>
                 {reviewHandoffStatusBody ? (
-                  <p className="mt-1 text-sm leading-6 text-stone-600 dark:text-slate-300">
-                    {reviewHandoffStatusBody}
-                  </p>
+                  <>
+                    <p className="mt-1 text-sm leading-6 text-stone-600 dark:text-slate-300">
+                      {reviewHandoffStatusBody}
+                    </p>
+                    {reviewLabel &&
+                    reviewHandoffState === "error" &&
+                    !submissionPending ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="mt-3"
+                        onClick={() => {
+                          setReviewHandoffPopoverOpen(false);
+                          setReviewHandoffState("idle");
+                        }}
+                      >
+                        Back to review
+                      </Button>
+                    ) : null}
+                  </>
                 ) : (
                   <div className="mt-1">
                     <p className="text-sm leading-[1.32rem] text-stone-500 dark:text-slate-400">

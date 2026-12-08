@@ -9,7 +9,7 @@ import {
   addHtmlReviewThread,
   deleteHtmlReviewThread,
   HtmlReviewFileError,
-  type HtmlReviewFile,
+  htmlReviewForReader,
   htmlReviewPathFor,
   isHtmlArtifactPath,
   readHtmlReview,
@@ -45,18 +45,29 @@ export interface HtmlArtifactPayload {
   version: string;
   frameUrl: string;
   reviewPath: string;
-  review: HtmlReviewFile;
+  review: ReturnType<typeof htmlReviewForReader>;
 }
 
 let cachedBridgeScript: string | null = null;
 
+export function htmlContentVersion(html: string): string {
+  return crypto.createHash("sha256").update(html).digest("hex");
+}
+
+function reviewedHtml(
+  absolutePath: string,
+  review = readHtmlReview(absolutePath),
+) {
+  return review.submission?.html ?? fs.readFileSync(absolutePath, "utf8");
+}
+
 function bridgeScript(html: string): string {
   cachedBridgeScript ??= fs.readFileSync(bridgePath, "utf8");
   // IDs come from the artifact. Escape the HTML script terminator even inside a JS string.
-  const snapshot = JSON.stringify(artifactSourceSnapshot(html)).replace(
-    /</g,
-    "\\u003c",
-  );
+  const snapshot = JSON.stringify({
+    ...artifactSourceSnapshot(html),
+    version: htmlContentVersion(html),
+  }).replace(/</g, "\\u003c");
   return `(${cachedBridgeScript})(${snapshot});`;
 }
 
@@ -125,14 +136,15 @@ function versionOf(filePath: string): string {
 }
 
 function htmlArtifactPayload(target: ArtifactTarget): HtmlArtifactPayload {
-  const html = fs.readFileSync(target.absolutePath, "utf8");
+  const review = readHtmlReview(target.absolutePath);
+  const html = reviewedHtml(target.absolutePath, review);
   return {
     path: target.relativePath,
     title: titleFromHtml(html, path.basename(target.relativePath)),
-    version: versionOf(target.absolutePath),
+    version: htmlContentVersion(html),
     frameUrl: artifactFrameUrl(target.projectDir, target.relativePath),
     reviewPath: htmlReviewPathFor(target.absolutePath),
-    review: readHtmlReview(target.absolutePath),
+    review: htmlReviewForReader(review),
   };
 }
 
@@ -185,6 +197,7 @@ export function registerHtmlArtifactRoutes(
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
     res.write("retry: 1000\n\n");
+    res.write("event: connected\ndata: {}\n\n");
 
     const reviewPath = htmlReviewPathFor(target.absolutePath);
     const watched: Array<[string, "artifact" | "review"]> = [
@@ -234,7 +247,7 @@ export function registerHtmlArtifactRoutes(
       );
       res.status(201).json({
         thread,
-        review: readHtmlReview(target.absolutePath),
+        review: htmlReviewForReader(readHtmlReview(target.absolutePath)),
       });
     } catch (error) {
       sendReviewError(res, error);
@@ -252,9 +265,10 @@ export function registerHtmlArtifactRoutes(
           by: "user",
         }),
       );
-      res
-        .status(201)
-        .json({ reply, review: readHtmlReview(target.absolutePath) });
+      res.status(201).json({
+        reply,
+        review: htmlReviewForReader(readHtmlReview(target.absolutePath)),
+      });
     } catch (error) {
       sendReviewError(res, error);
     }
@@ -271,7 +285,10 @@ export function registerHtmlArtifactRoutes(
           by: "user",
         }),
       );
-      res.json({ thread, review: readHtmlReview(target.absolutePath) });
+      res.json({
+        thread,
+        review: htmlReviewForReader(readHtmlReview(target.absolutePath)),
+      });
     } catch (error) {
       sendReviewError(res, error);
     }
@@ -284,7 +301,9 @@ export function registerHtmlArtifactRoutes(
       updateHtmlReview(target.absolutePath, (review) =>
         deleteHtmlReviewThread(review, req.params.id),
       );
-      res.json({ review: readHtmlReview(target.absolutePath) });
+      res.json({
+        review: htmlReviewForReader(readHtmlReview(target.absolutePath)),
+      });
     } catch (error) {
       sendReviewError(res, error);
     }
@@ -306,8 +325,11 @@ export function registerHtmlArtifactRoutes(
     }
 
     if (isHtmlArtifactPath(absolutePath)) {
-      const html = fs.readFileSync(absolutePath, "utf8");
-      res.type("html").send(injectBridge(html));
+      try {
+        res.type("html").send(injectBridge(reviewedHtml(absolutePath)));
+      } catch (error) {
+        sendReviewError(res, error);
+      }
       return;
     }
 
