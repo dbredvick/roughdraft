@@ -124,6 +124,9 @@ export class ApiBackend implements StorageBackend {
         body: JSON.stringify({
           projectPath: this.info.projectPath,
           path: relativePath,
+          ...(options.artifactVersion
+            ? { artifactVersion: options.artifactVersion }
+            : {}),
           ...(overallComment ? { overallComment } : {}),
           ...(options.parts
             ? {
@@ -136,8 +139,11 @@ export class ApiBackend implements StorageBackend {
     );
 
     if (!res.ok) {
+      const payload = await res.json().catch(() => null);
       throw new Error(
-        `Failed to complete review ${relativePath}: ${res.status}`,
+        typeof payload?.error === "string"
+          ? payload.error
+          : `Failed to complete review ${relativePath}: ${res.status}`,
       );
     }
 

@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
   Bot,
   Check,
   ChevronRight,
@@ -10,19 +11,24 @@ import {
   Trash2,
   User,
 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
 import { ElementChip } from "./ArtifactFrame";
-import type { AnchorPosition } from "./artifact-protocol";
+import type { AnchorPosition, ArtifactPart } from "./artifact-protocol";
+import { RevisionExcerpt } from "./ArtifactRoundChanges";
 import {
   type HtmlReviewReply,
   type HtmlReviewRound,
   type HtmlReviewThread,
   threadNumber,
 } from "./html-artifact-api";
-import type { PartChanges, ThreadRoundStatus } from "./review-rounds";
+import {
+  changeExcerpts,
+  type PartChanges,
+  type ThreadRoundStatus,
+} from "./review-rounds";
 
 interface ArtifactCommentRailProps {
   threads: HtmlReviewThread[];
@@ -48,8 +54,10 @@ interface ArtifactCommentRailProps {
   partChanges: (PartChanges & { outsidePartsChanged: boolean }) | null;
   showChanges: boolean;
   onShowChangesChange: (show: boolean) => void;
-  onSelectPart: (partId: string) => void;
-  onHoverPart: (partId: string | null) => void;
+  onOpenChanges: () => void;
+  onJumpToThread: (threadId: string) => void;
+  currentParts?: ArtifactPart[];
+  readOnly: boolean;
 }
 
 export function ArtifactCommentRail({
@@ -70,35 +78,62 @@ export function ArtifactCommentRail({
   partChanges,
   showChanges,
   onShowChangesChange,
-  onSelectPart,
-  onHoverPart,
+  onOpenChanges,
+  onJumpToThread,
+  currentParts,
+  readOnly,
 }: ArtifactCommentRailProps) {
   const [showResolved, setShowResolved] = useState(false);
-  const openThreads = threads.filter((thread) => thread.status === "open");
-  // Threads the agent resolved since the last round come first, ahead of
-  // ones settled in earlier rounds.
-  const resolvedThreads = threads
-    .filter((thread) => thread.status === "resolved")
-    .sort(
-      (left, right) =>
-        Number(roundStatuses.get(right.id) === "resolved") -
-        Number(roundStatuses.get(left.id) === "resolved"),
-    );
-  // What the agent resolved since the reviewer's last round is half of what
-  // they came back to see, so it is never tucked away behind the toggle.
-  const resolvedThisRound = resolvedThreads.filter(
-    (thread) => roundStatuses.get(thread.id) === "resolved",
-  ).length;
+  const roundThreads = threads.filter((thread) => roundStatuses.has(thread.id));
+  const otherOpen = threads.filter(
+    (thread) => thread.status === "open" && !roundStatuses.has(thread.id),
+  );
+  const otherResolved = threads.filter(
+    (thread) => thread.status === "resolved" && !roundStatuses.has(thread.id),
+  );
+  const previous = new Map(lastReview?.parts?.map((part) => [part.id, part]));
+  const current = new Map(currentParts?.map((part) => [part.id, part]));
+  const moved = new Set(partChanges?.moved.map((part) => part.id));
+  const railRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
-    if (resolvedThisRound > 0) setShowResolved(true);
-  }, [resolvedThisRound]);
+    if (!selectedThreadId) return;
+    railRef.current
+      ?.querySelector('[data-selected="true"]')
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedThreadId]);
 
   const renderThread = (thread: HtmlReviewThread) => {
-    // Only claim an element is gone once the frame has had a chance to look.
-    const located =
-      frameReady && !!thread.anchor && thread.status === "open"
-        ? positions.get(thread.id)?.status
-        : undefined;
+    // A missing bridge response is still loading. Detached is a confirmed miss.
+    const position = frameReady ? positions.get(thread.id) : undefined;
+    const located = position?.status;
+    const roundStatus = roundStatuses.get(thread.id) ?? null;
+    const id = thread.anchor?.id;
+    const before = id ? previous.get(id) : undefined;
+    const after = id ? current.get(id) : undefined;
+    const anchored = position?.status === "anchored" ? position : undefined;
+    const textMayHaveChanged = id
+      ? before?.hash !== after?.hash
+      : partChanges?.outsidePartsChanged;
+    let excerpts = null;
+    if (roundStatus && anchored?.revision) {
+      excerpts = changeExcerpts(
+        thread.anchor?.quote?.exact,
+        anchored.revision.text,
+      );
+    } else if (
+      roundStatus &&
+      anchored &&
+      !anchored.quoteLost &&
+      textMayHaveChanged
+    ) {
+      excerpts =
+        changeExcerpts(
+          anchored.widened ? before?.excerpt : thread.anchor?.text,
+          anchored.widened ? after?.excerpt : anchored.excerpt,
+        ) ?? changeExcerpts(before?.excerpt, after?.excerpt);
+    }
+    const relocated = !!id && moved.has(id);
     // Any width difference can cross one of the artifact's own breakpoints,
     // so compare pixels, not layout classes. 0 means unknown (older sidecars).
     const madeAt = Math.round(thread.anchor?.viewport.width ?? 0);
@@ -106,23 +141,18 @@ export function ArtifactCommentRail({
       <ThreadCard
         key={thread.id}
         thread={thread}
-        roundStatus={roundStatuses.get(thread.id) ?? null}
-        widened={
-          frameReady && thread.status === "open"
-            ? (() => {
-                const position = positions.get(thread.id);
-                return position?.status !== "detached" && !!position?.widened;
-              })()
-            : false
+        roundStatus={roundStatus}
+        excerpts={excerpts}
+        relocated={relocated}
+        readOnly={readOnly}
+        onJump={
+          roundStatus && anchored ? () => onJumpToThread(thread.id) : undefined
         }
-        quoteLost={
-          frameReady && thread.status === "open"
-            ? (() => {
-                const position = positions.get(thread.id);
-                return position?.status !== "detached" && !!position?.quoteLost;
-              })()
-            : false
+        sectionJump={
+          !!anchored?.widened && !anchored.revision && !anchored.quoteRects
         }
+        widened={!!anchored?.widened}
+        quoteLost={!!anchored?.quoteLost}
         detached={located === "detached"}
         hidden={located === "hidden"}
         madeAtWidth={
@@ -147,6 +177,7 @@ export function ArtifactCommentRail({
 
   return (
     <aside
+      ref={railRef}
       data-testid="html-artifact-rail"
       className="-mx-3 flex min-h-0 flex-col gap-2 overflow-y-auto px-3 pt-0.5 pb-10"
     >
@@ -157,23 +188,22 @@ export function ArtifactCommentRail({
           partChanges={partChanges}
           showChanges={showChanges}
           onShowChangesChange={onShowChangesChange}
-          onSelectPart={onSelectPart}
-          onHoverPart={onHoverPart}
+          onOpenChanges={onOpenChanges}
         />
       ) : null}
-      {openThreads.length === 0 ? (
+      {roundThreads.map(renderThread)}
+      {otherOpen.map(renderThread)}
+      {threads.length === 0 && !readOnly ? (
         <p
           data-testid="html-artifact-rail-empty"
-          className="rounded-xl border border-dashed border-[#DFDFDC] px-3 py-4 text-[13px] leading-5 text-stone-500 dark:border-slate-700 dark:text-slate-400"
+          className="rounded-xl border border-dashed border-[#DFDFDC] px-3 py-4 text-[13px] leading-5 text-stone-600 dark:border-slate-700 dark:text-slate-300"
         >
-          {resolvedThreads.length > 0
-            ? "Everything here is resolved."
-            : "Press C, then click a part of the page or drag across the words you mean."}
+          Select words on the page and choose <strong>Comment</strong>. To
+          comment on a whole section or element, choose{" "}
+          <strong>Pin a comment</strong> or press <kbd>C</kbd>, then click it.
         </p>
-      ) : (
-        openThreads.map(renderThread)
-      )}
-      {resolvedThreads.length > 0 ? (
+      ) : null}
+      {otherResolved.length > 0 ? (
         <div className="mt-2">
           <button
             type="button"
@@ -188,11 +218,11 @@ export function ArtifactCommentRail({
                 showResolved && "rotate-90",
               )}
             />
-            Resolved ({resolvedThreads.length})
+            Resolved ({otherResolved.length})
           </button>
           {showResolved ? (
             <div className="mt-2 flex flex-col gap-2 opacity-75">
-              {resolvedThreads.map(renderThread)}
+              {otherResolved.map(renderThread)}
             </div>
           ) : null}
         </div>
@@ -204,6 +234,11 @@ export function ArtifactCommentRail({
 function ThreadCard({
   thread,
   roundStatus,
+  excerpts,
+  relocated,
+  readOnly,
+  onJump,
+  sectionJump,
   widened,
   quoteLost,
   detached,
@@ -220,6 +255,11 @@ function ThreadCard({
 }: {
   thread: HtmlReviewThread;
   roundStatus: ThreadRoundStatus | null;
+  excerpts: ReturnType<typeof changeExcerpts>;
+  relocated: boolean;
+  readOnly: boolean;
+  onJump?: () => void;
+  sectionJump: boolean;
   /** The clicked part was rewritten; the pin marks the part around it. */
   widened: boolean;
   /** The quoted words were rewritten; the pin marks the element around them. */
@@ -374,7 +414,37 @@ function ThreadCard({
           </p>
         ) : null}
       </div>
-      {selected ? (
+      {excerpts || onJump ? (
+        <div
+          data-testid={`html-artifact-thread-${thread.id}-revision`}
+          className="mt-2.5"
+        >
+          {excerpts ? <RevisionExcerpt {...excerpts} /> : null}
+          {onJump ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              data-testid={`html-artifact-thread-${thread.id}-jump`}
+              onClick={(event) => {
+                event.stopPropagation();
+                onJump();
+              }}
+            >
+              {sectionJump
+                ? "Jump to section"
+                : excerpts
+                  ? "Jump to revision"
+                  : relocated
+                    ? "Jump to moved text"
+                    : "View in draft"}
+              <ArrowUpRight className="size-3" />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {selected && !readOnly ? (
         <div className="mt-2.5" onClick={(event) => event.stopPropagation()}>
           {resolved ? null : (
             <Textarea
@@ -563,85 +633,52 @@ function RoundTag({
   );
 }
 
-// A long list of changed parts would push the threads out of sight, and the
-// threads are what the reviewer came back to answer. The bars on the page
-// still mark every change.
-const COLLAPSED_PART_ROWS = 6;
-
-const PART_CHANGE_STYLES = {
-  changed: { label: "Changed", bar: "bg-sky-500" },
-  added: { label: "New", bar: "bg-emerald-500" },
-  removed: { label: "Removed", bar: "bg-rose-400" },
-  moved: { label: "Moved", bar: "bg-stone-400" },
-} as const;
-
-/**
- * The first thing the reviewer sees when they come back to a page the agent
- * revised: what it did with their threads, and which parts of the page it
- * changed, added or removed since they pressed I'm done.
- */
+/** The reviewer can return to the round without scrolling through the change list. */
 function RoundSummary({
   lastReview,
   roundStatuses,
   partChanges,
   showChanges,
   onShowChangesChange,
-  onSelectPart,
-  onHoverPart,
-}: {
-  lastReview: HtmlReviewRound;
-  roundStatuses: Map<string, ThreadRoundStatus>;
-  partChanges: ArtifactCommentRailProps["partChanges"];
-  showChanges: boolean;
-  onShowChangesChange: (show: boolean) => void;
-  onSelectPart: (partId: string) => void;
-  onHoverPart: (partId: string | null) => void;
-}) {
-  const [listExpanded, setListExpanded] = useState(false);
+  onOpenChanges,
+}: Pick<
+  ArtifactCommentRailProps,
+  | "roundStatuses"
+  | "partChanges"
+  | "showChanges"
+  | "onShowChangesChange"
+  | "onOpenChanges"
+> & { lastReview: HtmlReviewRound }) {
   const counts = { answered: 0, resolved: 0, unanswered: 0 };
   for (const status of roundStatuses.values()) counts[status] += 1;
   const threadParts = [
-    counts.resolved ? `${counts.resolved} resolved` : null,
-    counts.answered ? `${counts.answered} replied to` : null,
     counts.unanswered ? `${counts.unanswered} without a reply` : null,
+    counts.answered ? `${counts.answered} replied to` : null,
+    counts.resolved ? `${counts.resolved} resolved` : null,
   ].filter(Boolean);
-  // New, removed and moved parts first: they change the shape of the plan.
-  const rows = partChanges
+  const pageParts = partChanges
     ? [
-        ...partChanges.added.map((part) => ({ part, kind: "added" as const })),
-        ...partChanges.removed.map((part) => ({
-          part,
-          kind: "removed" as const,
-        })),
-        ...partChanges.moved.map((part) => ({ part, kind: "moved" as const })),
-        ...partChanges.changed.map((part) => ({
-          part,
-          kind: "changed" as const,
-        })),
-      ]
+        partChanges.changed.length
+          ? `${partChanges.changed.length} changed`
+          : null,
+        partChanges.added.length ? `${partChanges.added.length} new` : null,
+        partChanges.removed.length
+          ? `${partChanges.removed.length} removed`
+          : null,
+        partChanges.moved.length ? `${partChanges.moved.length} moved` : null,
+      ].filter(Boolean)
     : [];
+  const hasChanges = pageParts.length > 0;
 
   let pageNote: string | null = null;
   if (!lastReview.parts) {
-    pageNote =
-      "The page wasn't showing when you finished, so changes can't be compared.";
+    pageNote = "Roughdraft couldn't compare the submitted draft.";
   } else if (partChanges?.outsidePartsChanged) {
     pageNote = "Styles, scripts or anything without an id changed.";
-  } else if (partChanges && rows.length === 0) {
+  } else if (partChanges && !hasChanges) {
     pageNote = lastReview.outsidePartsHash
       ? "No changes to the page."
       : "No changes to parts with an id.";
-  }
-
-  // Nothing happened since the last round (say, right after Approve): the
-  // card would only repeat that, so leave the rail to the threads.
-  if (
-    threadParts.length === 0 &&
-    rows.length === 0 &&
-    lastReview.parts &&
-    !partChanges?.outsidePartsChanged
-  ) {
-    return null;
   }
 
   return (
@@ -649,131 +686,52 @@ function RoundSummary({
       data-testid="html-artifact-round-summary"
       className="rounded-xl border border-[#E8E3DB] bg-white/70 px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800/60"
     >
-      <div className="flex items-baseline gap-2">
-        <h2 className="flex-1 text-xs font-semibold text-slate-900 dark:text-slate-100">
-          Since your last review
-        </h2>
-        <span className="text-[11px] font-medium text-stone-400 tabular-nums dark:text-slate-500">
-          Round {lastReview.round + 1}
-        </span>
-      </div>
+      <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+        Since your last review
+      </h2>
       <p
         data-testid="html-artifact-round-threads"
         className="mt-1 text-[12px] leading-5 text-stone-600 dark:text-slate-300"
       >
-        {threadParts.length > 0
-          ? `Comments: ${threadParts.join(", ")}.`
-          : "No earlier comments to answer."}
+        {threadParts.length ? threadParts.join(" · ") : "No replies to review."}
       </p>
       {pageNote ? (
         <p
           data-testid="html-artifact-round-page-note"
-          className="mt-1 text-[12px] leading-5 text-stone-500 dark:text-slate-400"
+          className="text-[12px] leading-5 text-stone-500 dark:text-slate-400"
         >
           {pageNote}
         </p>
       ) : null}
-      {rows.length > 0 ? (
-        <div className="mt-2">
-          <div className="flex items-center gap-2">
-            <span
-              data-testid="html-artifact-round-page-counts"
-              className="flex-1 text-[12px] leading-5 text-stone-600 dark:text-slate-300"
-            >
-              Page:{" "}
-              {[
-                partChanges?.changed.length
-                  ? `${partChanges.changed.length} changed`
-                  : null,
-                partChanges?.added.length
-                  ? `${partChanges.added.length} new`
-                  : null,
-                partChanges?.removed.length
-                  ? `${partChanges.removed.length} removed`
-                  : null,
-                partChanges?.moved.length
-                  ? `${partChanges.moved.length} moved`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(", ")}
-              .
-            </span>
-            <button
+      {hasChanges ? (
+        <div className="mt-1">
+          <p
+            data-testid="html-artifact-round-page-counts"
+            className="text-[12px] leading-5 text-stone-600 dark:text-slate-300"
+          >
+            {pageParts.join(" · ")}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            <Button
               type="button"
+              size="xs"
+              variant="outline"
+              data-testid="html-artifact-round-changes-open"
+              onClick={onOpenChanges}
+            >
+              View all changes
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
               data-testid="html-artifact-round-marks-toggle"
               aria-pressed={showChanges}
-              className="rounded-[5px] px-1 text-[11px] font-medium text-stone-500 hover:bg-[#EEE9E1] hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
               onClick={() => onShowChangesChange(!showChanges)}
             >
               {showChanges ? "Hide marks" : "Show marks"}
-            </button>
+            </Button>
           </div>
-          <ul data-testid="html-artifact-round-parts" className="mt-1 -mx-1">
-            {(listExpanded ? rows : rows.slice(0, COLLAPSED_PART_ROWS)).map(
-              ({ part, kind }) => {
-                const style = PART_CHANGE_STYLES[kind];
-                const content = (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "h-3.5 w-[3px] shrink-0 rounded-full",
-                        style.bar,
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        "min-w-0 flex-1 truncate",
-                        kind === "removed" &&
-                          "line-through decoration-stone-400",
-                      )}
-                      title={part.label || `#${part.id}`}
-                    >
-                      {part.label || `#${part.id}`}
-                    </span>
-                    <span className="shrink-0 text-[10.5px] text-stone-400 dark:text-slate-500">
-                      {style.label}
-                    </span>
-                  </>
-                );
-                return (
-                  <li
-                    key={`${kind}-${part.id}`}
-                    data-testid={`html-artifact-round-part-${part.id}`}
-                    data-change={kind}
-                  >
-                    {kind === "removed" ? (
-                      <div className="flex items-center gap-2 px-1 py-0.5 text-[12px] leading-5 text-stone-500 dark:text-slate-400">
-                        {content}
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="flex w-full items-center gap-2 rounded-[5px] px-1 py-0.5 text-left text-[12px] leading-5 text-stone-700 hover:bg-[#EEE9E1] dark:text-slate-200 dark:hover:bg-slate-700"
-                        onClick={() => onSelectPart(part.id)}
-                        onMouseEnter={() => onHoverPart(part.id)}
-                        onMouseLeave={() => onHoverPart(null)}
-                      >
-                        {content}
-                      </button>
-                    )}
-                  </li>
-                );
-              },
-            )}
-          </ul>
-          {rows.length > COLLAPSED_PART_ROWS ? (
-            <button
-              type="button"
-              data-testid="html-artifact-round-parts-toggle"
-              aria-expanded={listExpanded}
-              className="mt-1 rounded-[5px] px-1 text-[11px] font-medium text-stone-500 hover:bg-[#EEE9E1] hover:text-stone-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
-              onClick={() => setListExpanded((current) => !current)}
-            >
-              {listExpanded ? "Show fewer" : `Show all ${rows.length}`}
-            </button>
-          ) : null}
         </div>
       ) : null}
     </section>

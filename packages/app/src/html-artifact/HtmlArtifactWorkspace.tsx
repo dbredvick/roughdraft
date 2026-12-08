@@ -16,6 +16,7 @@ import { ReviewHandoffControl } from "../ReviewHandoffControl";
 import type { CompleteReviewOptions, StorageBackend } from "../storage";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactFrame, type CommentDraft } from "./ArtifactFrame";
+import { ArtifactRoundChanges } from "./ArtifactRoundChanges";
 import {
   type AnchorPosition,
   type ArtifactSnapshot,
@@ -27,6 +28,7 @@ import {
 import {
   createHtmlArtifactClient,
   type HtmlArtifact,
+  HtmlArtifactRequestError,
   type HtmlReview,
 } from "./html-artifact-api";
 import {
@@ -117,6 +119,8 @@ export function HtmlArtifactWorkspace({
   );
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [artifact, setArtifact] = useState<HtmlArtifact | null>(null);
+  const artifactRef = useRef<HtmlArtifact | null>(null);
+  const refreshArtifact = useRef<(() => Promise<void>) | null>(null);
   const [review, setReview] = useState<HtmlReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
@@ -125,9 +129,12 @@ export function HtmlArtifactWorkspace({
   frameLocationRef.current = frameLocation;
   const frameReady = frameLocation === "artifact";
   const [commentingRequested, setCommenting] = useState(false);
-  const commenting = commentingRequested && frameLocation !== "elsewhere";
+  const submission = review?.submissionStatus;
+  const commenting =
+    commentingRequested && !submission && frameLocation !== "elsewhere";
   const isWide = useMediaQuery(WIDE_LAYOUT_QUERY);
   const [railSheetOpen, setRailSheetOpen] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(false);
   const [draftNudge, setDraftNudge] = useState(0);
   const [hoverRect, setHoverRect] = useState<FrameRect | null>(null);
   const [positions, setPositions] = useState<Map<string, AnchorPosition>>(
@@ -144,7 +151,6 @@ export function HtmlArtifactWorkspace({
   const [draftBody, setDraftBody] = useState("");
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
-  const [changedSinceOpen, setChangedSinceOpen] = useState(false);
   // The page's id-carrying parts as the frame sees them now, compared with
   // the snapshot saved when the last round ended.
   const [snapshot, setSnapshot] = useState<ArtifactSnapshot | null>(null);
@@ -183,7 +189,8 @@ export function HtmlArtifactWorkspace({
   );
 
   const threads = useMemo(() => review?.threads ?? [], [review?.threads]);
-  const lastReview = review?.lastReview;
+  const lastReview = submission ? undefined : review?.lastReview;
+  const roundNumber = lastReview ? lastReview.round + 1 : null;
   const partChanges = useMemo(
     () =>
       lastReview?.parts && snapshot
@@ -237,9 +244,14 @@ export function HtmlArtifactWorkspace({
       try {
         const result = await action();
         setReview(result.review);
-        setChangedSinceOpen(true);
         setError(null);
       } catch (actionError) {
+        if (
+          actionError instanceof HtmlArtifactRequestError &&
+          actionError.status === 409
+        ) {
+          await refreshArtifact.current?.();
+        }
         setError(
           actionError instanceof Error
             ? actionError.message
@@ -255,21 +267,44 @@ export function HtmlArtifactWorkspace({
   // artifact (reload the frame, re-anchor pins) or reply in the sidecar.
   useEffect(() => {
     let cancelled = false;
-    const load = async (reloadFrame: boolean) => {
+    let requestId = 0;
+    const load = async () => {
+      const id = ++requestId;
       try {
         const next = await client.load();
-        if (cancelled) return;
+        if (cancelled || id !== requestId) return;
+        const previous = artifactRef.current;
+        const reopened =
+          previous &&
+          !next.review.submissionStatus &&
+          (previous.review.submissionStatus ||
+            next.review.lastReview?.round !==
+              previous.review.lastReview?.round);
+        artifactRef.current = next;
         setArtifact(next);
         setReview(next.review);
         setError(null);
-        if (reloadFrame) {
+        if (reopened || (previous && previous.version !== next.version)) {
           setSnapshot(null);
+          frameLocationRef.current = "loading";
           setFrameLocation("loading");
           setFrameKey((key) => key + 1);
           setFailedResources([]);
         }
+        if (next.review.submissionStatus) {
+          setCommenting(false);
+          setDraft(null);
+          setPendingSelection(null);
+          setHoverRect(null);
+        } else if (reopened) {
+          setSelectedThreadId(null);
+          setHoveredThreadId(null);
+          setHighlightedPartId(null);
+          setShowChanges(true);
+          setRailSheetOpen(false);
+        }
       } catch (loadError) {
-        if (cancelled) return;
+        if (cancelled || id !== requestId) return;
         setError(
           loadError instanceof Error
             ? loadError.message
@@ -277,13 +312,19 @@ export function HtmlArtifactWorkspace({
         );
       }
     };
-    void load(false);
+    refreshArtifact.current = load;
+    void load();
     const stopWatching = client.watch((change) => {
-      if (change.kind === "artifact" && !change.exists) return;
-      void load(change.kind === "artifact");
+      if (
+        change?.kind === "artifact" &&
+        (!change.exists || artifactRef.current?.review.submissionStatus)
+      )
+        return;
+      void load();
     });
     return () => {
       cancelled = true;
+      refreshArtifact.current = null;
       stopWatching();
     };
   }, [client]);
@@ -334,9 +375,9 @@ export function HtmlArtifactWorkspace({
   );
 
   const commentOnSelection = useCallback(() => {
-    if (!pendingSelection || draft) return;
+    if (submission || !pendingSelection || draft) return;
     openDraft(pendingSelection.anchor, pendingSelection);
-  }, [draft, openDraft, pendingSelection]);
+  }, [draft, openDraft, pendingSelection, submission]);
 
   // Everything the bridge says arrives here. Only messages from our own frame
   // are considered, and parseFrameMessage drops anything malformed.
@@ -374,6 +415,7 @@ export function HtmlArtifactWorkspace({
           setHoverRect(message.rect);
           return;
         case "pick":
+          if (submission) return;
           if (draft) {
             // The second press of a double-click narrows a composer that
             // was just opened to the word under it. Once the reviewer has
@@ -389,10 +431,12 @@ export function HtmlArtifactWorkspace({
           return;
         case "selection":
           // While a comment is being written, selecting is for copying.
-          setPendingSelection(draft || commenting ? null : message.selection);
+          setPendingSelection(
+            draft || commenting || submission ? null : message.selection,
+          );
           return;
         case "comment-selection":
-          if (!draft && !commenting) {
+          if (!draft && !commenting && !submission) {
             openDraft(message.selection.anchor, message.selection);
           }
           return;
@@ -405,6 +449,7 @@ export function HtmlArtifactWorkspace({
           const snapshot = {
             parts: message.parts,
             outsidePartsHash: message.outsidePartsHash,
+            version: message.version,
           };
           setSnapshot(snapshot);
           const resolve = message.request
@@ -423,7 +468,7 @@ export function HtmlArtifactWorkspace({
           else setCommenting(false);
           return;
         case "toggle-comment-mode":
-          setCommenting((current) => !current);
+          if (!submission) setCommenting((current) => !current);
           return;
       }
     };
@@ -436,6 +481,7 @@ export function HtmlArtifactWorkspace({
     expectedFramePath,
     leaveArtifact,
     openDraft,
+    submission,
   ]);
 
   // A document without the bridge (another site, a file) never announces
@@ -487,7 +533,7 @@ export function HtmlArtifactWorkspace({
             {
               id: thread.id,
               anchor: thread.anchor,
-              active: thread.status === "open",
+              active: thread.status === "open" || roundStatuses.has(thread.id),
             },
           ]
         : [],
@@ -533,14 +579,19 @@ export function HtmlArtifactWorkspace({
         })),
       ],
     });
-  }, [changedParts, draft, frameReady, threads]);
+  }, [changedParts, draft, frameReady, roundStatuses, threads]);
 
   // C toggles comment mode, Escape leaves it: the Vercel preview comments
   // muscle memory. Keys typed inside the artifact stay with the artifact; the
   // bridge forwards C from there when the artifact isn't using it.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) {
+      if (
+        submission ||
+        isTypingTarget(event.target) ||
+        event.metaKey ||
+        event.ctrlKey
+      ) {
         return;
       }
       // A bare C, as in the bridge; either case so Caps Lock still works.
@@ -560,7 +611,7 @@ export function HtmlArtifactWorkspace({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [commentOnSelection, draft, pendingSelection]);
+  }, [commentOnSelection, draft, pendingSelection, submission]);
 
   const handleSelectThread = useCallback((threadId: string) => {
     setSelectedThreadId(threadId);
@@ -603,12 +654,19 @@ export function HtmlArtifactWorkspace({
       // Ending the round saves what the page looked like, so the next round
       // can show what the agent changed.
       const snapshot = await requestSnapshot();
-      return backend.completeReview(relativePath, {
-        ...options,
-        ...snapshot,
-      });
+      try {
+        return await backend.completeReview(relativePath, {
+          ...options,
+          parts: snapshot?.parts,
+          outsidePartsHash: snapshot?.outsidePartsHash,
+          artifactVersion: snapshot?.version ?? artifact?.version,
+        });
+      } catch (error) {
+        if (error instanceof Error) setError(error.message);
+        throw error;
+      }
     },
-    [backend, requestSnapshot, relativePath],
+    [artifact?.version, backend, requestSnapshot, relativePath],
   );
 
   const handleSelectPart = useCallback((partId: string) => {
@@ -636,18 +694,18 @@ export function HtmlArtifactWorkspace({
         runAction(() => client.setResolved(threadId, resolved))
       }
       onDelete={(threadId) => runAction(() => client.deleteThread(threadId))}
+      readOnly={!!submission}
       lastReview={lastReview}
       roundStatuses={roundStatuses}
       partChanges={partChanges}
       showChanges={showChanges}
       onShowChangesChange={setShowChanges}
-      onSelectPart={(partId) => {
-        handleSelectPart(partId);
+      onOpenChanges={() => setChangesOpen(true)}
+      currentParts={snapshot?.parts}
+      onJumpToThread={(threadId) => {
+        handleSelectThread(threadId);
         if (!isWide) setRailSheetOpen(false);
       }}
-      onHoverPart={(partId) =>
-        setHighlightedPartId(partId ? `${PART_TRACKING_PREFIX}${partId}` : null)
-      }
     />
   );
 
@@ -678,12 +736,12 @@ export function HtmlArtifactWorkspace({
           >
             {filenameLabel}
           </div>
-          {lastReview ? (
+          {isWide && roundNumber ? (
             <span
               data-testid="html-artifact-round"
-              className="shrink-0 text-stone-300 tabular-nums dark:text-slate-500"
+              className="shrink-0 text-stone-600 tabular-nums dark:text-slate-300"
             >
-              Round {lastReview.round + 1}
+              Round {roundNumber}
             </span>
           ) : null}
         </div>
@@ -735,55 +793,92 @@ export function HtmlArtifactWorkspace({
             ) : null}
           </ToggleGroup>
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          data-testid="html-artifact-comment-toggle"
-          aria-pressed={commenting}
-          aria-keyshortcuts="C"
-          aria-label={commenting ? "Commenting" : "Comment"}
-          disabled={frameLocation === "elsewhere"}
-          className={cn(
-            "h-9 gap-1.5 rounded-[7px] px-2.5 text-sm font-semibold md:px-3",
-            commenting
-              ? "bg-[#2B2420] text-white hover:bg-[#3a322b] hover:text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-              : "bg-[#E8E3DB] text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
-          )}
-          onClick={() => setCommenting((current) => !current)}
-        >
-          <MessageSquarePlus className="size-4" />
-          <span className="hidden md:inline">
-            {commenting ? "Commenting" : "Comment"}
-          </span>
-          <kbd className="ml-0.5 hidden rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70 md:inline">
-            C
-          </kbd>
-        </Button>
+        {submission ? null : (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="html-artifact-comment-toggle"
+            aria-pressed={commenting}
+            aria-keyshortcuts="C"
+            aria-label={commenting ? "Commenting" : "Pin a comment"}
+            disabled={frameLocation === "elsewhere"}
+            className={cn(
+              "h-9 gap-1.5 rounded-[7px] px-2.5 text-sm font-semibold md:px-3",
+              commenting
+                ? "bg-[#2B2420] text-white hover:bg-[#3a322b] hover:text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                : "bg-[#E8E3DB] text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
+            )}
+            onClick={() => setCommenting((current) => !current)}
+          >
+            <MessageSquarePlus className="size-4" />
+            <span className="hidden md:inline">
+              {commenting ? "Commenting" : "Pin a comment"}
+            </span>
+            <kbd className="ml-0.5 hidden rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70 md:inline">
+              C
+            </kbd>
+          </Button>
+        )}
         {isWide ? null : (
           <Button
             type="button"
             size="sm"
             variant="ghost"
             data-testid="html-artifact-rail-open"
-            aria-label={`Comments (${openThreads.length})`}
+            aria-label={
+              roundNumber
+                ? `Round ${roundNumber} review`
+                : `Comments (${openThreads.length})`
+            }
             className="h-9 gap-1.5 rounded-[7px] bg-[#E8E3DB] px-2.5 text-sm font-semibold text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
-            onClick={() => setRailSheetOpen(true)}
+            onClick={() => {
+              setSelectedThreadId(null);
+              setRailSheetOpen(true);
+            }}
           >
             <MessagesSquare className="size-4" />
-            {openThreads.length}
+            {roundNumber ? (
+              <span data-testid="html-artifact-round">Round {roundNumber}</span>
+            ) : (
+              openThreads.length
+            )}
           </Button>
         )}
         <ReviewHandoffControl
+          key={submission ? review.lastReview?.round : (roundNumber ?? 1)}
           documentPath={relativePath}
           backend={backend}
           resetKey={relativePath}
           saveState="saved"
           documentDiskChangeState="clean"
-          documentChangedSinceOpen={changedSinceOpen || openThreads.length > 0}
+          documentChangedSinceOpen={openThreads.length > 0}
+          reviewLabel="Send review"
+          submissionPending={!!submission}
+          showSuccessPopover={false}
           onCompleteReview={handleCompleteReview}
         />
       </header>
+      {submission ? (
+        <div
+          data-testid="html-artifact-waiting"
+          role="status"
+          className="rounded-lg border border-[#E8E3DB] bg-white/70 px-3 py-2 text-xs leading-5 text-stone-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+        >
+          <span className="font-semibold text-stone-900 dark:text-slate-100">
+            {submission === "approved"
+              ? "Approved"
+              : submission === "saved"
+                ? "Review saved"
+                : "Waiting for an update"}
+          </span>{" "}
+          {submission === "saved"
+            ? "No agent was connected. Ask your agent to reopen the file when it’s ready."
+            : submission === "sent"
+              ? "Your review was sent. The submitted draft stays here until your agent reopens the file."
+              : "You’re viewing the approved draft."}
+        </div>
+      ) : null}
       {error ? (
         <div
           data-testid="html-artifact-error"
@@ -910,6 +1005,17 @@ export function HtmlArtifactWorkspace({
           </SheetContent>
         </Sheet>
       )}
+      <ArtifactRoundChanges
+        open={changesOpen && !!lastReview}
+        onOpenChange={setChangesOpen}
+        changes={partChanges}
+        previousParts={lastReview?.parts}
+        onSelect={(id) => {
+          setChangesOpen(false);
+          setRailSheetOpen(false);
+          handleSelectPart(id);
+        }}
+      />
     </div>
   );
 }

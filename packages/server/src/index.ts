@@ -10,6 +10,7 @@ import {
 } from "@roughdraft/rfm";
 import express, { type Express, type Request, type Response } from "express";
 import {
+  htmlContentVersion,
   registerHtmlArtifactRoutes,
   rejectOpaqueOriginRequests,
 } from "./html-artifact.js";
@@ -23,6 +24,7 @@ import {
   isHtmlArtifactPath,
   type readHtmlReview,
   recordHtmlReviewRound,
+  reopenHtmlReview,
   updateHtmlReview,
 } from "./html-review.js";
 import {
@@ -99,6 +101,7 @@ interface OpenRequestClient {
 interface OpenRequestPayload {
   path?: string;
   url?: string;
+  activateOnly?: boolean;
 }
 
 interface RemoteSession {
@@ -705,10 +708,28 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
     if (isHtmlArtifactPath(target.absolutePath)) {
       let review: ReturnType<typeof readHtmlReview>;
+      const html = fs.readFileSync(target.absolutePath, "utf8");
+      const stats = fs.statSync(target.absolutePath);
+      const version = htmlContentVersion(html);
+      if (
+        typeof req.body?.artifactVersion === "string" &&
+        req.body.artifactVersion !== version
+      ) {
+        res.status(409).json({
+          error:
+            "The draft changed while you were reviewing. Read the updated draft and send again.",
+        });
+        return;
+      }
       try {
         // Finishing a round also records what the page looked like, so the
         // next round can show the reviewer what the agent changed.
         review = updateHtmlReview(target.absolutePath, (current) => {
+          if (current.submission) {
+            throw new HtmlReviewFileError(
+              "This draft has already been submitted.",
+            );
+          }
           const withComment = overallComment
             ? addHtmlReviewThread(current, {
                 body: overallComment,
@@ -719,6 +740,17 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
           const next = recordHtmlReviewRound(withComment, {
             parts: req.body?.parts,
             outsidePartsHash: req.body?.outsidePartsHash,
+            submission: {
+              html,
+              status:
+                reviewEvents.waiterCountForDocument(target.absolutePath) === 0
+                  ? "saved"
+                  : withComment.threads.some(
+                        (thread) => thread.status === "open",
+                      )
+                    ? "sent"
+                    : "approved",
+            },
           }).review;
           return { review: next, result: next };
         });
@@ -734,7 +766,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         documentPath: target.absolutePath,
         projectPath: target.projectDir,
         relativePath: target.relativePath,
-        version: fileVersionFromFile(target.absolutePath),
+        version: fileVersionFromContent(stats, html),
         summary: htmlReviewSummary(review),
         overallComment,
         format: "html-artifact",
@@ -957,6 +989,33 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
     if (!targetPath || !targetUrl) {
       res.status(400).json({ error: "path and url are required" });
+      return;
+    }
+
+    if (isHtmlArtifactPath(targetPath)) {
+      if (
+        !path.isAbsolute(targetPath) ||
+        !servableProjectFile(
+          path.dirname(targetPath),
+          path.basename(targetPath),
+        )
+      ) {
+        res.status(404).json({ error: "HTML artifact not found" });
+        return;
+      }
+      try {
+        reopenHtmlReview(targetPath);
+      } catch (error) {
+        if (error instanceof HtmlReviewFileError) {
+          res.status(422).json({ error: error.message });
+          return;
+        }
+        throw error;
+      }
+    }
+
+    if (payload.activateOnly) {
+      res.json({ delivered: false });
       return;
     }
 

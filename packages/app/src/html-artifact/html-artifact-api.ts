@@ -38,6 +38,7 @@ export interface HtmlReview {
   artifact: string;
   threads: HtmlReviewThread[];
   lastReview?: HtmlReviewRound;
+  submissionStatus?: "sent" | "saved" | "approved";
 }
 
 export interface HtmlArtifact {
@@ -55,7 +56,7 @@ export interface HtmlArtifactChange {
   version: string;
 }
 
-class HtmlArtifactRequestError extends Error {
+export class HtmlArtifactRequestError extends Error {
   status: number;
 
   constructor(status: number, message: string) {
@@ -120,8 +121,9 @@ export function createHtmlArtifactClient(
         method: "DELETE",
       }),
 
-    watch(onChange: (change: HtmlArtifactChange) => void): () => void {
+    watch(onChange: (change?: HtmlArtifactChange) => void): () => void {
       const source = new EventSource(url("/api/html-artifact/events"));
+      source.addEventListener("connected", () => onChange());
       source.addEventListener("change", (event) => {
         try {
           onChange(JSON.parse((event as MessageEvent<string>).data));

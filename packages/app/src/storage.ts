@@ -39,6 +39,7 @@ export interface CompleteReviewOptions {
    */
   parts?: unknown[];
   outsidePartsHash?: string;
+  artifactVersion?: string;
 }
 
 export interface ReviewWatchStatus {

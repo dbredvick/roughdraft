@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import {
+  addHtmlReviewReply,
+  updateHtmlReview,
+} from "../../server/src/html-review";
+import {
   createMarkdownProject,
   logE2eEvent,
   removeMarkdownProject,
@@ -17,6 +21,15 @@ const proseFixture = fs.readFileSync(
   path.join(import.meta.dirname, "fixtures", "prose-plan.html"),
   "utf8",
 );
+const figureFixture = proseFixture.replace(
+  '<section id="options">',
+  `<figure id="storage">
+    <svg viewBox="0 0 180 45" width="180" style="user-select:text">
+      <text x="10" y="30" data-testid="svg-label">the only copy</text>
+    </svg>
+    <figcaption>Storage diagram</figcaption>
+  </figure><section id="options">`,
+);
 
 interface Box {
   x: number;
@@ -27,6 +40,26 @@ interface Box {
 
 async function openArtifact(page: Page, absolutePath: string) {
   await page.goto(`/?${new URLSearchParams({ path: absolutePath })}`);
+}
+
+async function reopenArtifact(page: Page, absolutePath: string) {
+  const response = await page.request.post("/api/open-request", {
+    data: { path: absolutePath, url: page.url() },
+  });
+  expect(response.ok()).toBe(true);
+}
+
+async function omitSvgLineBoxes(page: Page) {
+  // Keep the selection and remove only the SVG range geometry.
+  await page.addInitScript(() => {
+    const original = Range.prototype.getClientRects;
+    Range.prototype.getClientRects = function () {
+      if (this.startContainer.parentElement?.closest("svg")) {
+        return [] as unknown as DOMRectList;
+      }
+      return original.call(this);
+    };
+  });
 }
 
 function artifactFrame(page: Page) {
@@ -373,6 +406,256 @@ test.describe("HTML artifact review, comments on selected words", () => {
       .evaluate(() => document.execCommand("copy"));
     await page.waitForTimeout(700);
     await expect(button).toHaveCount(0);
+  });
+
+  for (const width of [1440, 390]) {
+    test(`quotes a selectable SVG label at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      const artifact = "diagram.html";
+      const artifactPath = writeProjectFile(
+        projectDir,
+        artifact,
+        proseFixture.replace(
+          '<section id="options">',
+          `<figure id="storage">
+            <svg viewBox="0 0 240 60" style="display:block;width:100%;max-width:240px;user-select:text">
+              <text x="10" y="30"><tspan data-testid="svg-label">the only copy</tspan></text>
+            </svg>
+            <figcaption>How the room saves its rules</figcaption>
+          </figure><section id="options">`,
+        ),
+      );
+      await openArtifact(page, artifactPath);
+      await expect(artifactFrame(page).getByTestId("svg-label")).toBeVisible();
+      await saveSelectedQuote(
+        page,
+        "the only copy",
+        "the only copy",
+        "Describe when this is saved.",
+      );
+      await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+      await expect(page.getByTestId("html-artifact-quote-c1")).toBeVisible();
+      expect(readReview(projectDir, artifact).threads[0].anchor).toMatchObject({
+        id: "storage",
+        quote: { exact: "the only copy" },
+      });
+    });
+  }
+
+  test.describe("on a phone with touch input", () => {
+    test.use({
+      hasTouch: true,
+      isMobile: true,
+      viewport: { width: 390, height: 844 },
+    });
+
+    for (const target of [
+      {
+        fixture: proseFixture,
+        testId: "option-client",
+        quote: "quick",
+        action: "Comment",
+        part: "option-client",
+        figurePin: false,
+      },
+      {
+        fixture: figureFixture.replace(
+          '<figure id="storage">',
+          '<div style="min-height:140vh">Earlier plan details</div><figure id="storage">',
+        ),
+        testId: "svg-label",
+        quote: "the only copy",
+        action: "Pin quote to figure",
+        part: "storage",
+        figurePin: true,
+      },
+    ]) {
+      test(`offers ${target.action} after selecting text with touch input`, async ({
+        page,
+        context,
+      }) => {
+        if (target.figurePin) await omitSvgLineBoxes(page);
+        const artifact = "plan.html";
+        const artifactPath = writeProjectFile(
+          projectDir,
+          artifact,
+          target.fixture,
+        );
+        await openArtifact(page, artifactPath);
+        const label = artifactFrame(page).getByTestId(target.testId);
+        await label.scrollIntoViewIfNeeded();
+        await expect(label).toBeInViewport();
+        const words = await wordsOnScreen(page, target.quote);
+        const touch = await context.newCDPSession(page);
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [
+            { x: words.x + words.width / 2, y: words.y + words.height / 2 },
+          ],
+        });
+        // Desktop Chromium emulates touch pointers. Set the native range
+        // that the phone's selection handles would leave in the frame.
+        await label.evaluate((element, quote) => {
+          const node = element.firstChild as Text;
+          const start = node.data.indexOf(quote);
+          document
+            .getSelection()
+            ?.setBaseAndExtent(node, start, node, start + quote.length);
+        }, target.quote);
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchCancel",
+          touchPoints: [],
+        });
+        const selection = await label.evaluate(() =>
+          String(document.getSelection()),
+        );
+        expect(selection).toBe(target.quote);
+        const action = page.getByTestId("html-artifact-selection-comment");
+        await expect(action).toBeInViewport();
+        await expect(action).toHaveText(target.action);
+        await action.tap();
+        await expect(
+          page.getByTestId("html-artifact-quote-chip"),
+        ).toContainText(`“${target.quote}”`);
+        await page
+          .getByTestId("html-artifact-composer-input")
+          .fill("Clarify this wording.");
+        await page.getByTestId("html-artifact-composer-submit").tap();
+        await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+        expect(
+          readReview(projectDir, artifact).threads[0].anchor,
+        ).toMatchObject({
+          id: target.part,
+          quote: {
+            exact: target.quote,
+            ...(target.figurePin ? { figurePin: true } : {}),
+          },
+        });
+        logE2eEvent("html-quote.touch-selection", {
+          figurePin: target.figurePin,
+          saved: true,
+        });
+      });
+    }
+  });
+
+  test("shows and jumps to the revised sentence late in a long section", async ({
+    page,
+  }) => {
+    const artifact = "long-plan.html";
+    const previous = "Retry as soon as the stream closes.";
+    const revised = "Back off before restarting the connection.";
+    const context = (sentence: string) =>
+      `When the client loses access, ${sentence} Keep the report available while reconnecting.`;
+    const plan = (
+      paragraph: string,
+    ) => `<!doctype html><main data-testid="plan">
+      <section id="recovery"><h1>Recovering a stream</h1>
+        ${Array.from({ length: 30 }, (_, index) => `<p>Recovery step ${index + 1} keeps the report available in the browser.</p>`).join("")}
+        <p>${paragraph}</p>
+      </section></main>`;
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      plan(context(previous)),
+    );
+    await openArtifact(page, artifactPath);
+    const recommendation = artifactFrame(page).getByText(
+      /When the client loses access/,
+    );
+    await recommendation.scrollIntoViewIfNeeded();
+    await saveSelectedQuote(
+      page,
+      previous,
+      previous,
+      "Give the server a chance to recover.",
+    );
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Give the server a chance to recover.",
+    );
+    const handoff = page.request.post("/api/review-events/watch", {
+      data: {
+        projectPath: projectDir,
+        path: artifact,
+        timeoutSeconds: 20,
+        batchWindowSeconds: 0,
+      },
+    });
+    await page.getByTestId("review-handoff-button").click();
+    expect((await (await handoff).json()).events).toHaveLength(1);
+    expect(readReview(projectDir, artifact).threads[0].anchor.quote.exact).toBe(
+      previous,
+    );
+    expect(
+      readReview(projectDir, artifact).lastReview.parts[0].excerpt,
+    ).not.toContain(previous);
+
+    writeProjectFile(projectDir, artifact, plan(context(revised)));
+    updateHtmlReview(artifactPath, (review) =>
+      addHtmlReviewReply(review, {
+        parentId: "c1",
+        body: "Added a backoff.",
+        by: "Agent",
+      }),
+    );
+    await reopenArtifact(page, artifactPath);
+    await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
+    const excerpt = page.getByTestId("html-artifact-thread-c1-revision");
+    const jump = page.getByTestId("html-artifact-thread-c1-jump");
+    await expect(excerpt).toContainText(previous);
+    await expect(excerpt).toContainText(revised);
+    await expect(jump).toHaveText("Jump to revision");
+    await expect(recommendation).not.toBeInViewport();
+    await jump.click();
+    await expect(recommendation).toBeInViewport();
+    await expect(
+      page.getByTestId("html-artifact-revision-mark").first(),
+    ).toBeInViewport();
+    logE2eEvent("html-quote.late-revision", {
+      excerptShown: true,
+      revealed: true,
+    });
+
+    // A rewrite can also remove both sides of the quote. Then only the
+    // surviving section is a trustworthy destination.
+    writeProjectFile(
+      projectDir,
+      artifact,
+      plan("Send an alert to the operations channel."),
+    );
+    await reopenArtifact(page, artifactPath);
+    await expect(
+      artifactFrame(page).getByText("Send an alert to the operations channel."),
+    ).toBeAttached();
+    await expect(jump).toHaveText("Jump to section");
+  });
+
+  test("offers a figure pin when selected SVG words have no line boxes", async ({
+    page,
+  }) => {
+    await omitSvgLineBoxes(page);
+    const artifact = "figure.html";
+    const artifactPath = writeProjectFile(projectDir, artifact, figureFixture);
+    await openArtifact(page, artifactPath);
+    await expect(artifactFrame(page).getByTestId("svg-label")).toBeVisible();
+    await dragAcross(page, "the only copy");
+    const action = page.getByTestId("html-artifact-selection-comment");
+    await expect(action).toContainText("Pin quote to figure");
+    await action.click();
+    const composer = page.getByTestId("html-artifact-composer");
+    await expect(
+      composer.getByTestId("html-artifact-quote-chip"),
+    ).toContainText("“the only copy”");
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Clarify this label.");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    expect(readReview(projectDir, artifact).threads[0].anchor).toMatchObject({
+      id: "storage",
+      tag: "figure",
+      quote: { exact: "the only copy", figurePin: true },
+    });
   });
 
   test("follows the words through a rewrite, and says so when they are gone", async ({

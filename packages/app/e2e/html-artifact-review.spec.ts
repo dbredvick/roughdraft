@@ -23,6 +23,14 @@ async function openArtifact(page: Page, absolutePath: string) {
   await page.goto(`/?${new URLSearchParams({ path: absolutePath })}`);
 }
 
+async function reopenArtifact(page: Page, absolutePath: string) {
+  const response = await page.request.post("/api/open-request", {
+    data: { path: absolutePath, url: page.url() },
+  });
+  expect(response.ok()).toBe(true);
+  await expect(response.json()).resolves.toEqual({ delivered: true });
+}
+
 function artifactFrame(page: Page) {
   return page.frameLocator('[data-testid="html-artifact-frame"]');
 }
@@ -513,8 +521,8 @@ test.describe("HTML artifact review", () => {
       ]);
 
     await page.getByTestId("review-handoff-button").click();
-    await expect(page.getByTestId("review-handoff-status")).toContainText(
-      "Roughdraft sent your review.",
+    await expect(page.getByTestId("html-artifact-waiting")).toContainText(
+      "Waiting for an update",
     );
 
     const payload = await watch;
@@ -539,7 +547,8 @@ test.describe("HTML artifact review", () => {
       ],
     });
 
-    await page.keyboard.press("Escape");
+    await reopenArtifact(page, artifactPath);
+    await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
     await page.getByTestId("html-artifact-thread-c1").click();
     await page.getByTestId("html-artifact-thread-c1-resolve").click();
     await expect(page.getByTestId("html-artifact-pin-c1")).toBeHidden();
@@ -1017,7 +1026,10 @@ test.describe("HTML artifact review", () => {
         batchWindowSeconds: 0,
       },
     });
-    await page.getByTestId("review-handoff-button").click();
+    const button = page.getByTestId("review-handoff-button");
+    // An immediate reopen can arrive while the prior round still shows Sent.
+    await expect(button).toHaveText(/^(Approve|Send review)$/);
+    await button.click();
     expect((await (await handoff).json()).events).toHaveLength(1);
     const saved = readReview(projectDir, artifact).lastReview;
     expect(saved.round).toBe(round);
@@ -1026,6 +1038,103 @@ test.describe("HTML artifact review", () => {
       hash: string;
     }[];
   }
+
+  test("holds the submitted draft until the agent explicitly reopens it @smoke", async ({
+    page,
+  }) => {
+    const artifact = "handoff.html";
+    const draft = (text: string) =>
+      `<!doctype html><h1>Room plan</h1><p id="recommendation">${text}</p>`;
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      draft("Submitted recommendation"),
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const submitted = frame.getByText("Submitted recommendation");
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await submitted.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Why this option?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    const thread = page.getByTestId("html-artifact-thread-c1");
+    await expect(thread).toContainText("Why this option?");
+    await finishRound(page, artifact, 1);
+
+    const waiting = page.getByTestId("html-artifact-waiting");
+    await expect(waiting).toContainText("Waiting for an update");
+    await expect(page.getByTestId("html-artifact-round")).toHaveCount(0);
+
+    writeProjectFile(projectDir, artifact, draft("Partial rewrite"));
+    // Reloading the review goes through the same load path as a returning
+    // reviewer and guarantees the file change is already visible to the server.
+    await page.reload();
+    await expect(waiting).toContainText("Waiting for an update");
+    await expect(submitted).toBeVisible();
+    await expect(frame.getByText("Partial rewrite")).toHaveCount(0);
+    await expect(thread).toContainText("Why this option?");
+    await expect(thread).not.toContainText("No reply");
+
+    writeProjectFile(projectDir, artifact, draft("Revised recommendation"));
+    await reopenArtifact(page, artifactPath);
+    await expect(frame.getByText("Revised recommendation")).toBeVisible();
+    await expect(waiting).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
+    await expect(thread).toContainText("No reply");
+  });
+
+  test("refreshes a stale tab when its reply arrives after another tab submits @smoke", async ({
+    page,
+    context,
+  }) => {
+    const artifact = "shared-review.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      '<!doctype html><p id="recommendation">Submitted recommendation</p>',
+    );
+    const query = new URLSearchParams({
+      projectPath: projectDir,
+      path: artifact,
+    });
+    expect(
+      (
+        await page.request.post(`/api/html-artifact/threads?${query}`, {
+          data: { body: "Why this option?", anchor: null },
+        })
+      ).status(),
+    ).toBe(201);
+
+    const stale = await context.newPage();
+    await stale.route("**/api/html-artifact/events**", (route) =>
+      route.abort(),
+    );
+    await openArtifact(stale, artifactPath);
+    const thread = stale.getByTestId("html-artifact-thread-c1");
+    await thread.click();
+    await stale
+      .getByTestId("html-artifact-thread-c1-reply-input")
+      .fill("A reply from the stale tab");
+
+    await openArtifact(page, artifactPath);
+    await finishRound(page, artifact, 1);
+    await expect(page.getByTestId("html-artifact-waiting")).toBeVisible();
+    const waiting = stale.getByTestId("html-artifact-waiting");
+    await expect(waiting).toHaveCount(0);
+
+    const reply = stale.waitForResponse((response) =>
+      response.url().includes("/api/html-artifact/threads/c1/replies?"),
+    );
+    await stale.getByTestId("html-artifact-thread-c1-reply-submit").click();
+    const status = (await reply).status();
+    logE2eEvent("html-artifact.stale-reply", { status });
+    expect(status).toBe(409);
+    await expect(waiting).toContainText("Waiting for an update");
+    await expect(thread).not.toContainText("A reply from the stale tab");
+    expect(readReview(projectDir, artifact).threads[0].replies).toEqual([]);
+  });
 
   test("the same plan keeps its snapshot across frame widths and interactions @smoke", async ({
     page,
@@ -1052,7 +1161,7 @@ test.describe("HTML artifact review", () => {
     expect(desktop.map(({ id }) => id)).toEqual(["summary", "demo"]);
 
     for (const [index, width] of ["tablet", "mobile"].entries()) {
-      await page.reload();
+      await reopenArtifact(page, artifactPath);
       await page.getByTestId(`html-artifact-width-${width}`).click();
       await expect(
         frame.getByRole("button", { name: "Run", exact: true }),
@@ -1106,7 +1215,7 @@ test.describe("HTML artifact review", () => {
       }),
     );
 
-    await openArtifact(page, artifactPath);
+    await reopenArtifact(page, artifactPath);
     await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
     const summary = page.getByTestId("html-artifact-round-summary");
     const outsideChange = "Styles, scripts or anything without an id changed.";
@@ -1116,7 +1225,7 @@ test.describe("HTML artifact review", () => {
     await expect(rows).toHaveCount(0);
 
     writeProjectFile(projectDir, artifact, after);
-    await openArtifact(page, artifactPath);
+    await reopenArtifact(page, artifactPath);
     await expect(command).toHaveJSProperty(
       "innerText",
       "if retry: reload() save_snapshot()",
@@ -1161,7 +1270,9 @@ test.describe("HTML artifact review", () => {
       await finishRound(page, edit.artifact, 1);
 
       writeProjectFile(projectDir, edit.artifact, edit.plan(false));
+      await reopenArtifact(page, artifactPath);
       await expect(shown).toHaveJSProperty("innerText", edit.rendered[1]);
+      await page.getByTestId("html-artifact-round-changes-open").click();
       await expect(
         page
           .getByTestId("html-artifact-round-parts")
@@ -1175,10 +1286,29 @@ test.describe("HTML artifact review", () => {
     request,
   }) => {
     await page.setViewportSize({ width: 1720, height: 1000 });
-    const plan = (risk: string, options: string) =>
+    const appendix = [
+      "Client recovery",
+      "Connection timeouts",
+      "Offline handling",
+      "Load test",
+      "Metrics",
+      "Logging",
+      "Deployment order",
+      "Feature flag",
+      "Support notes",
+      "Alerting",
+      "Incident response",
+      "Rollback",
+    ]
+      .map(
+        (title, index) =>
+          `<section id="appendix-${index + 1}"><h2>${title}</h2><p>Verify this before enabling streams.</p></section>`,
+      )
+      .join("");
+    const plan = (risk: string, options: string, steps = "") =>
       `<!doctype html><title>Plan</title><main id="plan"><h1>Plan</h1>
        <section id="risks"><h2>Risks</h2><p>${risk}</p></section>
-       <section id="options"><h2>Options</h2><ul>${options}</ul></section></main>`;
+       <section id="options"><h2>Options</h2><ul>${options}</ul></section>${steps}</main>`;
     const artifact = "plan.html";
     const artifactPath = writeProjectFile(
       projectDir,
@@ -1191,11 +1321,12 @@ test.describe("HTML artifact review", () => {
     await openArtifact(page, artifactPath);
     const frame = artifactFrame(page);
 
-    // Round 1: one comment inside a section, one on an option's own id.
+    // Round 1: raise a risk and ask about both options.
     await page.getByTestId("html-artifact-comment-toggle").click();
     for (const [target, body] of [
       ["#risks p", "What happens when the stream drops?"],
-      ["#opt-b", "Prefer this one."],
+      ["#opt-a", "Can we drop this option?"],
+      ["#opt-b", "Can this stay the default?"],
     ] as const) {
       await frame.locator(target).click(); // selector-check-ignore
       await page.getByTestId("html-artifact-composer-input").fill(body);
@@ -1206,7 +1337,7 @@ test.describe("HTML artifact review", () => {
       readReview(projectDir, artifact).threads.map(
         (thread: { anchor: { id?: string } }) => thread.anchor.id,
       ),
-    ).toEqual(["risks", "opt-b"]);
+    ).toEqual(["risks", "opt-a", "opt-b"]);
 
     const watch = request.post("/api/review-events/watch", {
       data: {
@@ -1217,10 +1348,10 @@ test.describe("HTML artifact review", () => {
       },
     });
     await expect(page.getByTestId("review-handoff-button")).toHaveText(
-      "I'm done",
+      "Send review",
     );
     await page.getByTestId("review-handoff-button").click();
-    expect((await (await watch).json()).events[0].feedback).toHaveLength(2);
+    expect((await (await watch).json()).events[0].feedback).toHaveLength(3);
     const ended = readReview(projectDir, artifact).lastReview;
     expect(ended.round).toBe(1);
     expect(ended.parts.map((part: { id: string }) => part.id)).toEqual([
@@ -1238,8 +1369,7 @@ test.describe("HTML artifact review", () => {
       ]),
     );
 
-    // The agent rewrites every word it was asked about, keeps the ids it
-    // still means, drops one option and adds another, then answers.
+    // The revision changes the risk, drops one option and leaves its thread unanswered.
     updateHtmlReview(artifactPath, (review) =>
       addHtmlReviewReply(review, {
         parentId: "c1",
@@ -1249,7 +1379,7 @@ test.describe("HTML artifact review", () => {
     );
     updateHtmlReview(artifactPath, (review) =>
       setHtmlReviewThreadStatus(review, {
-        targetId: "c2",
+        targetId: "c3",
         resolved: true,
         by: "Claude",
       }),
@@ -1260,12 +1390,33 @@ test.describe("HTML artifact review", () => {
       plan(
         "Streams drop on flaky networks; the client reconnects with backoff.",
         '<li id="opt-b">Server-sent events, chosen</li><li id="opt-c">WebSockets</li>',
+        appendix,
       ),
     );
 
+    await reopenArtifact(page, artifactPath);
     await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
     const summary = page.getByTestId("html-artifact-round-summary");
-    await expect(summary).toContainText("1 resolved, 1 replied to");
+    await expect(summary).toContainText("1 resolved");
+    await expect(summary).toContainText("1 replied to");
+    await expect(summary).toContainText("1 without a reply");
+    await expect(
+      page.getByTestId("html-artifact-thread-c2-detached"),
+    ).toBeVisible();
+    const revision = page.getByTestId("html-artifact-thread-c1-revision");
+    await expect(revision).toContainText("Streams can drop.");
+    await expect(revision).toContainText("reconnects with backoff.");
+    await page.getByTestId("html-artifact-thread-c1-jump").click();
+    await expect(
+      page.getByTestId("html-artifact-thread-highlight"),
+    ).toBeVisible();
+    await expect(page.getByTestId("html-artifact-change-opt-c")).toBeVisible();
+
+    // Hiding the margin bars leaves the rows working: a row still scrolls to
+    // its part and highlights it.
+    await page.getByTestId("html-artifact-round-marks-toggle").click();
+    await expect(page.getByTestId("html-artifact-change-opt-c")).toHaveCount(0);
+    await page.getByTestId("html-artifact-round-changes-open").click();
     const parts = page.getByTestId("html-artifact-round-parts");
     await expect(
       parts.getByTestId("html-artifact-round-part-risks"),
@@ -1283,20 +1434,14 @@ test.describe("HTML artifact review", () => {
     await expect(
       parts.getByTestId("html-artifact-round-part-options"),
     ).toHaveCount(0);
-    await expect(page.getByTestId("html-artifact-change-opt-c")).toBeVisible();
-
-    // Hiding the margin bars leaves the rows working: a row still scrolls to
-    // its part and highlights it. (Close the Sent popover from I'm done.)
-    await page.keyboard.press("Escape");
-    await page.getByTestId("html-artifact-round-marks-toggle").click();
-    await expect(page.getByTestId("html-artifact-change-opt-c")).toHaveCount(0);
-    await parts
-      .getByTestId("html-artifact-round-part-opt-c")
-      .getByRole("button")
-      .click();
+    await parts.getByRole("button", { name: /Rollback/ }).click();
     await expect(
       page.getByTestId("html-artifact-thread-highlight"),
     ).toBeVisible();
+    // The selected part is deep in the plan and needs a real iframe scroll.
+    await expect(
+      frame.getByRole("heading", { name: "Rollback" }),
+    ).toBeInViewport();
 
     // The rewritten paragraph can't be recognized, so the pin widens to the
     // section that still has the id; it doesn't detach or wander.
@@ -1306,10 +1451,21 @@ test.describe("HTML artifact review", () => {
     await expect(
       page.getByTestId("html-artifact-thread-c1-widened"),
     ).toBeVisible();
-    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-pin-c2")).toHaveCount(0);
     await expect(page.getByTestId("html-artifact-thread-c2-round")).toHaveText(
+      "No reply",
+    );
+    await expect(page.getByTestId("html-artifact-thread-c3-round")).toHaveText(
       "Resolved",
     );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const round = page.getByTestId("html-artifact-rail-open");
+    await expect(round).toBeInViewport();
+    await expect(round).toContainText("Round 2");
+    await round.click();
+    await expect(summary).toBeInViewport();
+    await expect(revision).toContainText("reconnects with backoff.");
   });
 
   test("runs artifact scripts without letting them reach Roughdraft or local files", async ({

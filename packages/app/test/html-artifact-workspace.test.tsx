@@ -178,7 +178,7 @@ describe("HtmlArtifactWorkspace", () => {
     });
 
     expect(byTestId(container, "review-handoff-button")?.textContent).toBe(
-      "I'm done",
+      "Send review",
     );
   });
 
