@@ -75,6 +75,11 @@ function elementsInOrder(root: DefaultTreeAdapterTypes.Document): Element[] {
   return elements;
 }
 
+type ChildRun = {
+  marker: DefaultTreeAdapterTypes.CommentNode;
+  count: number;
+};
+
 // What a reader can see in an element's own content: its text with source
 // comments dropped, each run of HTML whitespace as one space (or exactly as
 // written where it may show), and a boundary wherever a named child stood.
@@ -84,6 +89,7 @@ function elementsInOrder(root: DefaultTreeAdapterTypes.Document): Element[] {
 function ownChildren(
   element: Element,
   parts: Map<Element, SourcePart>,
+  runs: ChildRun[],
   exactWhitespace: boolean,
 ): Child[] {
   const own: Child[] = [];
@@ -96,11 +102,17 @@ function ownChildren(
       else own.push(child);
     } else if (!isElement(child) || !parts.has(child)) {
       own.push(child);
-    } else if (previous?.nodeName !== "#comment") {
-      // Adjacent named children share one boundary, so adding or removing a
-      // sibling with nothing between them is reported on the sibling alone.
-      // Source comments were removed above, so this marker is unambiguous.
-      own.push({ nodeName: "#comment", data: "part", parentNode: element });
+    } else if (previous?.nodeName === "#comment") {
+      // Source comments were removed, so this is the run we just started.
+      runs[runs.length - 1].count++;
+    } else {
+      const marker: DefaultTreeAdapterTypes.CommentNode = {
+        nodeName: "#comment",
+        data: "part",
+        parentNode: element,
+      };
+      runs.push({ marker, count: 1 });
+      own.push(marker);
     }
   }
   if (!exactWhitespace) {
@@ -110,7 +122,7 @@ function ownChildren(
         node.value = node.value.replace(/[\t\n\f\r ]+/g, " ");
     }
   }
-  return own.length === 1 && own[0].nodeName === "#comment" ? [] : own;
+  return own;
 }
 
 function indexParts(elements: Element[]) {
@@ -207,22 +219,27 @@ export function artifactSourceSnapshot(html: string) {
   const exactEverywhere = !sourceVouchesForCollapsing(html, elements);
   const insidePreformatted = new Set<Element>();
   const owner = new Map<Element, string>();
+  const childRuns = new Map<string, ChildRun[]>();
   for (const element of elements) {
     const parent = element.parentNode;
     const parentElement = parent && "tagName" in parent ? parent : null;
     const enclosingId = (parentElement && owner.get(parentElement)) || "";
     const part = parts.get(element);
-    if (part || enclosingId) {
-      collectPartSource(element, ownedSource, !enclosingId);
+    if (part) {
+      part.parent = enclosingId;
+      childRuns.set(part.id, []);
     }
-    if (part) part.parent = enclosingId;
-    owner.set(element, part?.id ?? enclosingId);
+    const ownerId = part?.id ?? enclosingId;
+    owner.set(element, ownerId);
     if (
       preformattedTags.has(element.tagName) ||
       (parentElement && insidePreformatted.has(parentElement))
     ) {
       insidePreformatted.add(element);
     }
+    const runs = childRuns.get(ownerId);
+    if (!runs) continue;
+    collectPartSource(element, ownedSource, !enclosingId);
     // Canonicalize the private parse tree only. serializeOuter takes care of
     // namespace prefixes, escaped text, attribute quotes and template content.
     element.attrs.sort((a, b) => {
@@ -233,10 +250,20 @@ export function artifactSourceSnapshot(html: string) {
     element.childNodes = ownChildren(
       element,
       parts,
+      runs,
       exactEverywhere || insidePreformatted.has(element),
     );
   }
   for (const [element, part] of parts) {
+    // With one run, additions and removals already have their own rows.
+    // With several, the counts locate the parent's text and formatting
+    // among its children, even if every child's id and order stayed put.
+    const runs = childRuns.get(part.id);
+    if (runs && runs.length > 1) {
+      for (const { marker, count } of runs) {
+        if (count > 1) marker.data = `part:${count}`;
+      }
+    }
     part.hash = createHash("sha256")
       .update(serializeOuter(element))
       .digest("hex");

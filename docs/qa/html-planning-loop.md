@@ -142,3 +142,5 @@ The Chromium regression also reopens the byte-identical file after resolution an
 | 5 | 3 | No | None |
 
 Comparing each draft with itself produced no differences. The five drafts contain no scripts.
+
+The same walkthrough exposed a separate part-level miss. Moving a single space across the middle of three named spans changed “Savethe file” to “Save thefile” in Chromium. All three spans kept their text and order. The space belonged to the enclosing paragraph, whose fingerprint had lost its position. The regression now expects only the paragraph to change, including when an anonymous emphasis tag moves across the middle span. The replay counts above include this correction.

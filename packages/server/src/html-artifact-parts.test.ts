@@ -70,6 +70,36 @@ describe("HTML parts between review rounds", () => {
     expect(hashOf(" Approve")).not.toBe(hashOf("Approve"));
   });
 
+  const save = '<span id="save">Save</span>';
+  const the = '<span id="the">the</span>';
+  const file = '<span id="file">file</span>';
+  it.each([
+    {
+      edit: "moving a space across a named word",
+      before: `${save}${the} ${file}`,
+      after: `${save} ${the}${file}`,
+    },
+    {
+      edit: "moving a named word from bold to italic",
+      before: `<strong>${save}${the}</strong><em>${file}</em>`,
+      after: `<strong>${save}</strong><em>${the}${file}</em>`,
+    },
+  ])("attributes $edit to the parent line alone", ({ before, after }) => {
+    const line = (contents: string) =>
+      artifactSourceSnapshot(`<p id="line">${contents}</p>`);
+    const original = line(before);
+    const revised = line(after);
+    expect(revised.outsidePartsHash).toBe(original.outsidePartsHash);
+    expect(revised.parts.map((part) => part.id)).toEqual([
+      "line",
+      "save",
+      "the",
+      "file",
+    ]);
+    expect(revised.parts.slice(1)).toEqual(original.parts.slice(1));
+    expect(revised.parts[0].hash).not.toBe(original.parts[0].hash);
+  });
+
   // What the round summary promises the reviewer: any edit that changes what
   // a reader can see is a change, whatever the page's layout or the viewer's
   // screen. A file that was only re-indented should read as unchanged, but
