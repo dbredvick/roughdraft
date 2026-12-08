@@ -584,6 +584,66 @@ test.describe("HTML artifact review, comments on selected words", () => {
     await expect(note).toHaveCount(0);
   });
 
+  test("hides a saved highlight and pin while CSS hides the quoted words @smoke", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "plan.html",
+      proseFixture.replace(
+        /(<p id="option-server"[^>]*>)[^<]*/,
+        `$1This <span id="phrase" data-testid="phrase">is recommended</span>.
+        <button onclick="const phrase = document.getElementById('phrase'); phrase.style.visibility = phrase.style.visibility === 'hidden' ? 'visible' : 'hidden';">Toggle phrase</button>`,
+      ),
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const phrase = frame.getByTestId("phrase");
+    await expect(phrase).toBeVisible();
+    await saveSelectedQuote(page, "is recommended", "is recommended", "Why?");
+
+    const highlight = page.getByTestId("html-artifact-quote-c1");
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    const thread = page.getByTestId("html-artifact-thread-c1");
+    const note = thread.getByTestId("html-artifact-thread-c1-hidden");
+    await expect(highlight).toBeVisible();
+    await expect(pin).toBeVisible();
+
+    const toggle = frame.getByRole("button", { name: "Toggle phrase" });
+    await toggle.click();
+    await expect(phrase).toHaveCSS("visibility", "hidden");
+    logE2eEvent(
+      "html-quote.css-visibility-changed",
+      await phrase.evaluate((element) => ({
+        visibility: getComputedStyle(element).visibility,
+        width: element.getBoundingClientRect().width,
+      })),
+    );
+
+    await expect(note).toHaveText("The words you quoted are hidden.");
+    await expect(highlight).toHaveCount(0);
+    await expect(pin).toHaveCount(0);
+    await expect(thread).toContainText("Why?");
+    const quote = thread.getByTestId("html-artifact-quote-chip");
+    await expect(quote).toHaveText("“is recommended”");
+    logE2eEvent("html-quote.css-hidden", {
+      highlightCount: await highlight.count(),
+      pinCount: await pin.count(),
+      note: await note.textContent(),
+      quote: await quote.textContent(),
+    });
+
+    await toggle.click();
+    await expect(highlight).toBeVisible();
+    await expect(pin).toBeVisible();
+    await expect(note).toHaveCount(0);
+    logE2eEvent("html-quote.css-visible-again", {
+      highlightCount: await highlight.count(),
+      pinCount: await pin.count(),
+      noteCount: await note.count(),
+    });
+  });
+
   test("keeps both numbers of a grouped pin clickable in a 24 px gutter @smoke", async ({
     page,
   }) => {

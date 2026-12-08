@@ -688,31 +688,30 @@
     "WBR",
   ]);
 
-  // The element's text with whitespace collapsed, as the reviewer reads it:
-  // block boundaries read as a space, so a selection across two paragraphs
-  // is "end of one. Start of next", not "end of one.Start of next". Each
-  // character keeps the DOM position it came from, so a match turns back
-  // into a Range.
-  // Whether the element can contribute visible text. A display: contents
-  // wrapper has no box of its own, but can still render its children.
-  function isRendered(element) {
-    if (element.hidden) return false;
-    const style = getComputedStyle(element);
-    if (style.contentVisibility === "hidden") return false;
-    if (style.display === "contents") return style.visibility === "visible";
-    if (typeof element.checkVisibility === "function") {
-      return element.checkVisibility({ visibilityProperty: true });
+  function rendersSubtree(element, style) {
+    if (
+      element.hidden ||
+      style.display === "none" ||
+      style.contentVisibility === "hidden"
+    ) {
+      return false;
     }
-    return style.display !== "none" && style.visibility !== "hidden";
+    // A display: contents wrapper can render text without a box of its own.
+    return (
+      style.display === "contents" || (element.checkVisibility?.() ?? true)
+    );
   }
 
+  // Collapse whitespace and leave a space at block boundaries. Each
+  // character keeps its DOM position so a match can turn back into a Range.
   function textOf(root, visibleOnly = false) {
     let text = "";
     const nodes = [];
     const offsets = [];
     let pendingSpace = false;
-    const visit = (node) => {
+    const visit = (node, textVisible = true) => {
       if (node.nodeType === 3) {
+        if (!textVisible) return;
         const data = node.data;
         for (let index = 0; index < data.length; index += 1) {
           const character = data[index];
@@ -733,14 +732,18 @@
         return;
       }
       if (node.nodeType !== 1 || SKIPPED_TEXT_TAGS.has(node.tagName)) return;
-      if (visibleOnly && node !== root && !isRendered(node)) return;
+      const style = visibleOnly ? getComputedStyle(node) : null;
+      if (style && !rendersSubtree(node, style)) return;
+      // A descendant can override inherited visibility and show its own text.
+      const showText =
+        style?.visibility !== "hidden" && style?.visibility !== "collapse";
       const block = !INLINE_TAGS.has(node.tagName);
       if (block || node.tagName === "BR") pendingSpace = true;
       if (visibleOnly && node.tagName === "DETAILS" && !node.open) {
         const summary = node.querySelector(":scope > summary");
         if (summary) visit(summary);
       } else {
-        for (const child of node.childNodes) visit(child);
+        for (const child of node.childNodes) visit(child, showText);
       }
       if (block) pendingSpace = true;
     };
@@ -910,9 +913,9 @@
   const isWordCharacter = (character) =>
     !!character && WORD_CHARACTER.test(character);
 
-  // The quoted words inside one element, as a Range, or null when they are
-  // not there or it can't be told which occurrence the reviewer meant.
-  function locateQuote(element, quote, currentRange) {
+  // Find the quoted words inside their element, including a wholly hidden
+  // match so the rail can distinguish hidden words from rewritten words.
+  function matchQuote(element, quote, currentRange) {
     if (!element || !quote || typeof quote.exact !== "string") return null;
     const visible = textOf(element, true);
     const current = currentRange && rangeSpan(visible, currentRange);
@@ -923,15 +926,17 @@
       foldedText(visible.text.slice(current.start, current.end)) ===
         foldedText(quote.exact)
     ) {
-      return currentRange;
+      return { range: currentRange, hidden: false };
     }
     const match = locateQuoteIn(visible, quote);
-    if (match) return match;
+    if (match) return { range: match, hidden: false };
 
     // A wholly hidden quote can still belong to a closed disclosure. A
     // partial match would paint a highlight on different words.
     const hidden = locateQuoteIn(textOf(element), quote);
-    return hidden && !rangeSpan(visible, hidden) ? hidden : null;
+    return hidden && !rangeSpan(visible, hidden)
+      ? { range: hidden, hidden: true }
+      : null;
   }
 
   function locateQuoteIn(content, quote) {
@@ -1001,9 +1006,9 @@
   function locateQuoteAnchor(anchor) {
     const located = locateAnchor(anchor);
     if (!located || !anchor.quote) return located;
-    const range = locateQuote(located.element, anchor.quote);
-    return range
-      ? { ...located, widened: false, range }
+    const match = matchQuote(located.element, anchor.quote);
+    return match
+      ? { ...located, widened: false, range: match.range }
       : { ...located, quoteLost: true };
   }
 
@@ -1014,7 +1019,8 @@
       describeParts,
       describeSelection,
       locateAnchor,
-      locateQuote,
+      locateQuote: (element, quote) =>
+        matchQuote(element, quote)?.range ?? null,
       locateQuoteAnchor,
       resolveAnchor,
     }),
@@ -1048,7 +1054,7 @@
         const located = locateAnchor(item.anchor);
         item.element = located?.element ?? null;
         item.widened = located?.widened === true;
-        item.range = undefined;
+        item.quoteMatch = undefined;
       }
       if (item.active && item.anchor.quote) resolveQuote(item);
     }
@@ -1060,17 +1066,21 @@
   function resolveQuote(item) {
     const element = connectedElement(item.element);
     if (!element) {
-      item.range = undefined;
+      item.quoteMatch = undefined;
       return;
     }
-    const range = item.range;
+    const range = item.quoteMatch?.range;
     const usable =
       range &&
       !range.collapsed &&
       range.startContainer.isConnected &&
       element.contains(range.commonAncestorContainer);
-    if (!domChanged && (usable || range === null)) return;
-    item.range = locateQuote(element, item.anchor.quote, usable ? range : null);
+    if (!domChanged && (usable || item.quoteMatch === null)) return;
+    item.quoteMatch = matchQuote(
+      element,
+      item.anchor.quote,
+      usable ? range : null,
+    );
   }
 
   function connectedElement(element) {
@@ -1163,10 +1173,11 @@
         continue;
       }
       const widened = item.widened ? { widened: true } : {};
-      if (item.anchor.quote && item.range) {
-        // Words inside a closed disclosure or a layout not showing have no
-        // line boxes; that reads as hidden, like any hidden target.
-        const quote = quotePosition(item.range);
+      if (item.quoteMatch) {
+        // CSS visibility can hide words while their range still has line boxes.
+        const quote = item.quoteMatch.hidden
+          ? null
+          : quotePosition(item.quoteMatch.range);
         positions.push(
           quote
             ? { id, status: "anchored", ...quote }
@@ -1677,7 +1688,7 @@
           key,
           element: previous?.key === key ? previous.element : undefined,
           widened: previous?.key === key ? previous.widened : false,
-          range: previous?.key === key ? previous.range : undefined,
+          quoteMatch: previous?.key === key ? previous.quoteMatch : undefined,
         });
       }
       tracked = next;
@@ -1704,8 +1715,9 @@
       resolveTracked();
       const item = tracked.get(message.id);
       // A quote scrolls to its words, not to the top of a long section.
+      const range = item?.quoteMatch?.range;
       const element = connectedElement(
-        item?.range ? closestElement(item.range.startContainer) : item?.element,
+        range ? closestElement(range.startContainer) : item?.element,
       );
       if (element) {
         element.scrollIntoView({ block: "center", behavior: "smooth" });
