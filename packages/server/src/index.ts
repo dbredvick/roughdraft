@@ -992,11 +992,17 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       return;
     }
 
-    if (
-      path.isAbsolute(targetPath) &&
-      isHtmlArtifactPath(targetPath) &&
-      servableProjectFile(path.dirname(targetPath), path.basename(targetPath))
-    ) {
+    if (isHtmlArtifactPath(targetPath)) {
+      if (
+        !path.isAbsolute(targetPath) ||
+        !servableProjectFile(
+          path.dirname(targetPath),
+          path.basename(targetPath),
+        )
+      ) {
+        res.status(404).json({ error: "HTML artifact not found" });
+        return;
+      }
       try {
         reopenHtmlReview(targetPath);
       } catch (error) {

@@ -78,6 +78,7 @@ export type AnchorPosition =
       /** The quoted words were rewritten; `rect` is the element around them. */
       quoteLost?: boolean;
       excerpt?: string;
+      revision?: { text: string; quoteRects: FrameRect[] };
     } & QuoteGeometry)
   | { id: string; status: "hidden"; widened?: boolean; quoteLost?: boolean }
   | { id: string; status: "detached" };
@@ -88,6 +89,7 @@ export interface FrameSelection {
   rect: FrameRect;
   quoteRects?: FrameRect[];
   gutterX?: number;
+  touch?: boolean;
 }
 
 /** A part of the page with an id, fingerprinted for round-to-round diffs. */
@@ -253,6 +255,7 @@ function parseSelection(value: unknown): FrameSelection | null {
     rect,
     quoteRects: geometry.quoteRects,
     ...(geometry.gutterX !== undefined ? { gutterX: geometry.gutterX } : {}),
+    ...(value.touch === true ? { touch: true } : {}),
   };
 }
 
@@ -316,6 +319,9 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
     if (item.status === "anchored") {
       const rect = parseRect(item.rect);
       if (rect) {
+        const revision = isRecord(item.revision) ? item.revision : null;
+        const revisionRects =
+          revision && parseQuoteGeometry(revision).quoteRects;
         positions.push({
           id: item.id,
           status: "anchored",
@@ -323,6 +329,14 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
           ...flags,
           ...(typeof item.excerpt === "string"
             ? { excerpt: text(item.excerpt, 500) }
+            : {}),
+          ...(revisionRects && typeof revision?.text === "string"
+            ? {
+                revision: {
+                  text: text(revision.text, MAX_QUOTE_LENGTH),
+                  quoteRects: revisionRects,
+                },
+              }
             : {}),
           ...parseQuoteGeometry(item),
         });

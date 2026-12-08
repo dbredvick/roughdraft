@@ -1085,6 +1085,57 @@ test.describe("HTML artifact review", () => {
     await expect(thread).toContainText("No reply");
   });
 
+  test("refreshes a stale tab when its reply arrives after another tab submits @smoke", async ({
+    page,
+    context,
+  }) => {
+    const artifact = "shared-review.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      '<!doctype html><p id="recommendation">Submitted recommendation</p>',
+    );
+    const query = new URLSearchParams({
+      projectPath: projectDir,
+      path: artifact,
+    });
+    expect(
+      (
+        await page.request.post(`/api/html-artifact/threads?${query}`, {
+          data: { body: "Why this option?", anchor: null },
+        })
+      ).status(),
+    ).toBe(201);
+
+    const stale = await context.newPage();
+    await stale.route("**/api/html-artifact/events**", (route) =>
+      route.abort(),
+    );
+    await openArtifact(stale, artifactPath);
+    const thread = stale.getByTestId("html-artifact-thread-c1");
+    await thread.click();
+    await stale
+      .getByTestId("html-artifact-thread-c1-reply-input")
+      .fill("A reply from the stale tab");
+
+    await openArtifact(page, artifactPath);
+    await finishRound(page, artifact, 1);
+    await expect(page.getByTestId("html-artifact-waiting")).toBeVisible();
+    const waiting = stale.getByTestId("html-artifact-waiting");
+    await expect(waiting).toHaveCount(0);
+
+    const reply = stale.waitForResponse((response) =>
+      response.url().includes("/api/html-artifact/threads/c1/replies?"),
+    );
+    await stale.getByTestId("html-artifact-thread-c1-reply-submit").click();
+    const status = (await reply).status();
+    logE2eEvent("html-artifact.stale-reply", { status });
+    expect(status).toBe(409);
+    await expect(waiting).toContainText("Waiting for an update");
+    await expect(thread).not.toContainText("A reply from the stale tab");
+    expect(readReview(projectDir, artifact).threads[0].replies).toEqual([]);
+  });
+
   test("the same plan keeps its snapshot across frame widths and interactions @smoke", async ({
     page,
   }) => {

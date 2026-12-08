@@ -1647,12 +1647,22 @@ async function sendOpenRequestToExistingWindow(
     });
 
     if (!response.ok) {
-      return false;
+      const { error } = (await response.json().catch(() => ({}))) as {
+        error?: unknown;
+      };
+      throw new Error(
+        typeof error === "string" ? error : `HTTP ${response.status}`,
+      );
     }
 
     const payload = (await response.json()) as { delivered?: unknown };
-    return payload.delivered === true;
-  } catch {
+    if (typeof payload.delivered !== "boolean") {
+      throw new Error("Invalid open response from the server.");
+    }
+    return payload.delivered;
+  } catch (error) {
+    // For HTML, this request publishes the round before attempting delivery.
+    if (isHtmlArtifactPath(openPath)) throw error;
     return false;
   }
 }
@@ -3135,23 +3145,26 @@ export async function runCli(
 
       const targetUrl = buildTargetUrl(baseUrl, openPath);
       let openMode: OpenMode = "disabled";
-      if (!options.noOpen && deps.env.ROUGHDRAFT_NO_OPEN !== "1") {
-        openMode = (await sendOpenRequestToExistingWindow(
-          deps,
-          baseUrl,
-          targetUrl,
-          openPath,
-        ))
-          ? "existing-window"
-          : deps.openUrl(targetUrl);
-      } else if (!options.printUrl && isHtmlArtifactPath(openPath)) {
-        await sendOpenRequestToExistingWindow(
-          deps,
-          baseUrl,
-          targetUrl,
-          openPath,
-          true,
-        );
+      const openWindow = !options.noOpen && deps.env.ROUGHDRAFT_NO_OPEN !== "1";
+      if (openWindow || (!options.printUrl && isHtmlArtifactPath(openPath))) {
+        let delivered: boolean;
+        try {
+          delivered = await sendOpenRequestToExistingWindow(
+            deps,
+            baseUrl,
+            targetUrl,
+            openPath,
+            !openWindow,
+          );
+        } catch (error) {
+          deps.error(
+            `Could not publish the HTML review: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return 1;
+        }
+        if (openWindow) {
+          openMode = delivered ? "existing-window" : deps.openUrl(targetUrl);
+        }
       }
 
       if (result?.portChanged) {

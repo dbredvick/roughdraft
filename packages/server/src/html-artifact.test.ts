@@ -170,6 +170,31 @@ describe("HTML artifact routes", () => {
     expect(deleted.body.review.threads).toEqual([]);
   });
 
+  it.each([
+    ["post", "/api/html-artifact/threads", { body: "Late comment", anchor }],
+    ["post", "/api/html-artifact/threads/c1/replies", { body: "Late reply" }],
+    ["post", "/api/html-artifact/threads/c1/status", { resolved: true }],
+    ["delete", "/api/html-artifact/threads/c1", {}],
+  ] as const)("rejects a stale reviewer mutation after submission (%s %s)", async (method, route, body) => {
+    const server = app();
+    const query = { projectPath: projectDir, path: "dashboard.html" };
+    await request(server)
+      .post("/api/html-artifact/threads")
+      .query(query)
+      .send({ body: "Make this primary", anchor })
+      .expect(201);
+    await request(server).post("/api/review-events").send(query).expect(201);
+    const submitted = readHtmlReview(artifactPath);
+
+    const response = await request(server)
+      [method](route)
+      .query(query)
+      .send(body);
+
+    expect(response.status).toBe(409);
+    expect(readHtmlReview(artifactPath)).toEqual(submitted);
+  });
+
   it("reports a broken sidecar instead of overwriting it", async () => {
     fs.writeFileSync(htmlReviewPathFor(artifactPath), "nope");
     const response = await request(app())

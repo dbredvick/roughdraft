@@ -28,6 +28,7 @@ import {
 import {
   createHtmlArtifactClient,
   type HtmlArtifact,
+  HtmlArtifactRequestError,
   type HtmlReview,
 } from "./html-artifact-api";
 import {
@@ -119,6 +120,7 @@ export function HtmlArtifactWorkspace({
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [artifact, setArtifact] = useState<HtmlArtifact | null>(null);
   const artifactRef = useRef<HtmlArtifact | null>(null);
+  const refreshArtifact = useRef<(() => Promise<void>) | null>(null);
   const [review, setReview] = useState<HtmlReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
@@ -244,6 +246,12 @@ export function HtmlArtifactWorkspace({
         setReview(result.review);
         setError(null);
       } catch (actionError) {
+        if (
+          actionError instanceof HtmlArtifactRequestError &&
+          actionError.status === 409
+        ) {
+          await refreshArtifact.current?.();
+        }
         setError(
           actionError instanceof Error
             ? actionError.message
@@ -304,6 +312,7 @@ export function HtmlArtifactWorkspace({
         );
       }
     };
+    refreshArtifact.current = load;
     void load();
     const stopWatching = client.watch((change) => {
       if (
@@ -315,6 +324,7 @@ export function HtmlArtifactWorkspace({
     });
     return () => {
       cancelled = true;
+      refreshArtifact.current = null;
       stopWatching();
     };
   }, [client]);

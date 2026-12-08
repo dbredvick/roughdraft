@@ -316,6 +316,10 @@ export function ArtifactFrame({
     const point = threadPinPoint(position, thread.anchor, toScreen, scale);
     return insideFrame(point.x, point.y) ? [{ thread, point }] : [];
   });
+  const revisionRects =
+    highlightedPosition?.status === "anchored"
+      ? highlightedPosition.revision?.quoteRects
+      : undefined;
   // While words are being quoted, they are the only thing marked.
   const showHoverBox = commenting && hoverBox && !draft?.anchor.quote;
 
@@ -380,6 +384,16 @@ export function ArtifactFrame({
             />
           );
         })}
+        {revisionRects?.map((line, index) => (
+          <QuoteMark
+            // biome-ignore lint/suspicious/noArrayIndexKey: line boxes have no identity
+            key={index}
+            testId="html-artifact-revision-mark"
+            box={toScreen(line)}
+            strong
+            revision
+          />
+        ))}
         {openThreads.map((thread) => {
           // A quote keeps a faint wash over its words, stronger while its
           // card or pin is hovered or selected.
@@ -420,7 +434,8 @@ export function ArtifactFrame({
           />
         ) : null}
         {highlightedPosition?.status === "anchored" &&
-        !highlightedPosition.quoteRects ? (
+        !highlightedPosition.quoteRects &&
+        !revisionRects ? (
           <div
             data-testid="html-artifact-thread-highlight"
             className={highlightStyle}
@@ -544,10 +559,12 @@ function QuoteMark({
   testId,
   box,
   strong,
+  revision = false,
 }: {
   testId: string;
   box: FrameRect;
   strong: boolean;
+  revision?: boolean;
 }) {
   return (
     <div
@@ -555,9 +572,11 @@ function QuoteMark({
       data-strong={strong || undefined}
       className={cn(
         "pointer-events-none absolute rounded-[2px] transition-colors duration-150",
-        strong
-          ? "bg-[#ffd000]/45 shadow-[inset_0_-2px_0_#e0b800]"
-          : "bg-[#ffd000]/20 shadow-[inset_0_-1px_0_rgba(224,184,0,0.7)]",
+        revision
+          ? "bg-sky-400/25 shadow-[inset_0_-2px_0_var(--color-sky-500)]"
+          : strong
+            ? "bg-[#ffd000]/45 shadow-[inset_0_-2px_0_#e0b800]"
+            : "bg-[#ffd000]/20 shadow-[inset_0_-1px_0_rgba(224,184,0,0.7)]",
       )}
       style={{
         left: box.x - 1,
@@ -584,28 +603,45 @@ function SelectionCommentButton({
   frame: { width: number; height: number };
   onComment: () => void;
 }) {
-  const [visible, setVisible] = useState(false);
+  const touch = selection.touch === true;
+  const [mouseVisible, setMouseVisible] = useState(false);
   const key = `${selection.anchor.selector}\n${selection.anchor.quote.start}\n${selection.anchor.quote.exact}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection restarts the pause
   useEffect(() => {
-    setVisible(false);
+    if (touch) return;
+    setMouseVisible(false);
     const timer = window.setTimeout(
-      () => setVisible(true),
+      () => setMouseVisible(true),
       SELECTION_BUTTON_DELAY_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [key]);
+  }, [key, touch]);
+  const visible = touch || mouseVisible;
   const figurePin = selection.anchor.quote.figurePin;
-  const lastLine = selection.quoteRects?.at(-1) ?? selection.rect;
-  const end = toScreen(lastLine);
+  const lines = selection.quoteRects?.map(toScreen);
+  const lastLine = touch
+    ? lines
+        ?.filter((line) => line.y < frame.height && line.y + line.height > 0)
+        .at(-1)
+    : lines?.at(-1);
+  const end = lastLine ?? toScreen(selection.rect);
+  const height = touch ? 44 : 28;
+  const gap = touch ? 12 : 6;
   const width = figurePin ? 168 : 104;
   const left = Math.min(
     Math.max(4, end.x + end.width - 8),
     Math.max(4, frame.width - width - 4),
   );
-  const below = figurePin ? Math.max(4, end.y + 6) : end.y + end.height + 6;
-  const top = below + 32 <= frame.height ? below : end.y - 38;
-  if (top < 0 || top > frame.height) return null;
+  const below =
+    figurePin && !touch ? Math.max(4, end.y + gap) : end.y + end.height + gap;
+  const above = end.y - height - gap;
+  const top =
+    below + height <= frame.height
+      ? below
+      : figurePin && above < 0
+        ? Math.max(4, end.y + gap)
+        : above;
+  if (top < 0 || top + height > frame.height) return null;
   return (
     <Button
       type="button"
@@ -615,19 +651,21 @@ function SelectionCommentButton({
       aria-keyshortcuts="C"
       tabIndex={-1}
       // Keep the press from clearing the selection it is about.
-      onMouseDown={(event) => event.preventDefault()}
+      onPointerDown={(event) => event.preventDefault()}
       onClick={onComment}
       className={cn(
-        "pointer-events-auto absolute h-7 gap-1.5 rounded-[7px] bg-[#2B2420] px-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_rgba(0,0,0,0.25)] transition-opacity duration-150 hover:bg-[#3a322b] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white",
+        "pointer-events-auto absolute gap-1.5 rounded-[7px] bg-[#2B2420] px-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_rgba(0,0,0,0.25)] transition-opacity duration-150 hover:bg-[#3a322b] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white",
         visible ? "opacity-100" : "pointer-events-none opacity-0",
       )}
-      style={{ left, top }}
+      style={{ left, top, height }}
     >
       <MessageSquarePlus className="size-3.5" />
       {figurePin ? "Pin quote to figure" : "Comment"}
-      <kbd className="rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70">
-        C
-      </kbd>
+      {touch ? null : (
+        <kbd className="rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70">
+          C
+        </kbd>
+      )}
     </Button>
   );
 }

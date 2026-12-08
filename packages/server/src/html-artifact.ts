@@ -8,6 +8,7 @@ import {
   addHtmlReviewReply,
   addHtmlReviewThread,
   deleteHtmlReviewThread,
+  type HtmlReviewFile,
   HtmlReviewFileError,
   htmlReviewForReader,
   htmlReviewPathFor,
@@ -148,7 +149,27 @@ function htmlArtifactPayload(target: ArtifactTarget): HtmlArtifactPayload {
   };
 }
 
+class HtmlReviewSubmittedError extends Error {}
+
+function updateReviewerReview<T>(
+  artifactPath: string,
+  update: (review: HtmlReviewFile) => { review: HtmlReviewFile; result: T },
+): T {
+  return updateHtmlReview(artifactPath, (review) => {
+    if (review.submission) {
+      throw new HtmlReviewSubmittedError(
+        "This review has already been submitted. You can comment when the draft reopens.",
+      );
+    }
+    return update(review);
+  });
+}
+
 function sendReviewError(res: Response, error: unknown): void {
+  if (error instanceof HtmlReviewSubmittedError) {
+    res.status(409).json({ error: error.message });
+    return;
+  }
   if (error instanceof HtmlReviewFileError) {
     res.status(422).json({ error: error.message });
     return;
@@ -238,7 +259,7 @@ export function registerHtmlArtifactRoutes(
     const target = artifactTarget(req, res);
     if (!target) return;
     try {
-      const thread = updateHtmlReview(target.absolutePath, (review) =>
+      const thread = updateReviewerReview(target.absolutePath, (review) =>
         addHtmlReviewThread(review, {
           body: req.body?.body,
           anchor: req.body?.anchor ?? null,
@@ -258,7 +279,7 @@ export function registerHtmlArtifactRoutes(
     const target = artifactTarget(req, res);
     if (!target) return;
     try {
-      const reply = updateHtmlReview(target.absolutePath, (review) =>
+      const reply = updateReviewerReview(target.absolutePath, (review) =>
         addHtmlReviewReply(review, {
           parentId: req.params.id,
           body: req.body?.body,
@@ -278,7 +299,7 @@ export function registerHtmlArtifactRoutes(
     const target = artifactTarget(req, res);
     if (!target) return;
     try {
-      const thread = updateHtmlReview(target.absolutePath, (review) =>
+      const thread = updateReviewerReview(target.absolutePath, (review) =>
         setHtmlReviewThreadStatus(review, {
           targetId: req.params.id,
           resolved: req.body?.resolved === true,
@@ -298,7 +319,7 @@ export function registerHtmlArtifactRoutes(
     const target = artifactTarget(req, res);
     if (!target) return;
     try {
-      updateHtmlReview(target.absolutePath, (review) =>
+      updateReviewerReview(target.absolutePath, (review) =>
         deleteHtmlReviewThread(review, req.params.id),
       );
       res.json({

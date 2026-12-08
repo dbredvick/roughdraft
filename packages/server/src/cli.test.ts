@@ -14,7 +14,9 @@ import {
 } from "./cli";
 import {
   addHtmlReviewThread,
+  htmlReviewPathFor,
   readHtmlReview,
+  recordHtmlReviewRound,
   updateHtmlReview,
 } from "./html-review";
 import { createApp } from "./index";
@@ -1098,6 +1100,28 @@ describe("cli", () => {
     );
   });
 
+  it.each([
+    { mode: "browser", flags: [] },
+    { mode: "--no-open", flags: ["--no-open"] },
+  ])("stops before opening or watching when the HTML review cannot be published ($mode)", async ({
+    flags,
+  }) => {
+    const test = createTestDependencies();
+    const artifactPath = path.join(projectDir, "plan.html");
+    fs.writeFileSync(artifactPath, "<!doctype html><p>Next round</p>");
+    fs.writeFileSync(htmlReviewPathFor(artifactPath), "invalid JSON");
+
+    const exitCode = await runCli(
+      ["open", artifactPath, "--timeout", "0.05", ...flags],
+      test.deps,
+    );
+
+    expect(exitCode).toBe(1);
+    expect(test.errors.join("\n")).toContain("is not valid JSON");
+    expect(test.getLastOpenedUrl()).toBeNull();
+    expect(test.logs.join("\n")).not.toContain("Waiting");
+  });
+
   it("explains HTML artifact feedback in help html", async () => {
     const test = createTestDependencies();
 
@@ -1133,6 +1157,14 @@ describe("cli", () => {
     updateHtmlReview(artifactPath, (review) =>
       addHtmlReviewThread(review, { body: "Why this goal?", anchor: null }),
     );
+    updateHtmlReview(artifactPath, (review) =>
+      recordHtmlReviewRound(review, {
+        submission: {
+          html: "<!doctype html><p id=goal>Goal</p>",
+          status: "sent",
+        },
+      }),
+    );
 
     expect(
       await runCli(
@@ -1154,7 +1186,12 @@ describe("cli", () => {
       ),
     ).toBe(0);
 
-    const [thread] = readHtmlReview(artifactPath).threads;
+    const review = readHtmlReview(artifactPath);
+    expect(review.submission?.threads[0]).toMatchObject({
+      status: "open",
+      replies: [],
+    });
+    const [thread] = review.threads;
     expect(thread).toMatchObject({
       status: "resolved",
       resolvedBy: "AI",

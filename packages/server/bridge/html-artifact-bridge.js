@@ -944,6 +944,36 @@ function installArtifactBridge(sourceSnapshot) {
     return rangeFor(content, start, end);
   }
 
+  function uniqueContextIndex(text, context) {
+    const index = text.indexOf(context);
+    return index >= 0 && text.indexOf(context, index + 1) === -1 ? index : -1;
+  }
+
+  // Look for the replacement between the quote's surviving neighbors. A
+  // widened pin can use those neighbors anywhere in its section, but only
+  // the original element can stand in for context at a missing edge.
+  function locateRevision(element, quote, widened) {
+    if (quote.truncated || (widened && (!quote.prefix || !quote.suffix))) {
+      return null;
+    }
+    const content = textOf(element, true);
+    const prefix = quote.prefix
+      ? uniqueContextIndex(content.text, quote.prefix)
+      : 0;
+    const end = quote.suffix
+      ? uniqueContextIndex(content.text, quote.suffix)
+      : content.text.length;
+    const start = prefix + quote.prefix.length;
+    if (prefix < 0 || end <= start || end - start > MAX_QUOTE_LENGTH) {
+      return null;
+    }
+    const passage = content.text.slice(start, end);
+    const text = passage.trim();
+    if (!text || text === quote.exact) return null;
+    const offset = start + passage.indexOf(text);
+    return { text, range: rangeFor(content, offset, offset + text.length) };
+  }
+
   // Where a quote comment belongs now: the words if they are still in the
   // element (or the id's element), otherwise that element with the words
   // marked lost. Null when the element is gone too, as for any comment.
@@ -1000,6 +1030,7 @@ function installArtifactBridge(sourceSnapshot) {
         item.element = located?.element ?? null;
         item.widened = located?.widened === true;
         item.quoteMatch = undefined;
+        item.revision = undefined;
       }
       if (item.active && item.anchor.quote && !item.anchor.quote.figurePin) {
         resolveQuote(item, domChanged || refreshQuotes);
@@ -1014,6 +1045,7 @@ function installArtifactBridge(sourceSnapshot) {
     const element = connectedElement(item.element);
     if (!element) {
       item.quoteMatch = undefined;
+      item.revision = undefined;
       return;
     }
     const range = item.quoteMatch?.range;
@@ -1028,6 +1060,9 @@ function installArtifactBridge(sourceSnapshot) {
       item.anchor.quote,
       usable ? range : null,
     );
+    item.revision = item.quoteMatch
+      ? null
+      : locateRevision(element, item.anchor.quote, item.widened);
   }
 
   function connectedElement(element) {
@@ -1148,10 +1183,14 @@ function installArtifactBridge(sourceSnapshot) {
         item.anchor.quote && !item.anchor.quote.figurePin
           ? { ...widened, quoteLost: true }
           : widened;
+      const revisionRects = item.revision && lineRects(item.revision.range);
+      const revision = revisionRects?.length
+        ? { revision: { text: item.revision.text, quoteRects: revisionRects } }
+        : {};
       positions.push(
         hidden
           ? { id, status: "hidden", ...lost }
-          : { id, status: "anchored", rect, ...lost, ...excerpt },
+          : { id, status: "anchored", rect, ...lost, ...excerpt, ...revision },
       );
     }
     post({ type: "anchors", positions });
@@ -1171,6 +1210,39 @@ function installArtifactBridge(sourceSnapshot) {
   function scheduleQuoteRefresh() {
     quoteRefreshScheduled = true;
     scheduleReport();
+  }
+
+  function revealRange(range) {
+    const firstLine = () => range.getClientRects()[0];
+    if (!firstLine()) return false;
+    for (
+      let parent = closestElement(range.startContainer);
+      parent && parent !== document.scrollingElement;
+      parent = parent.parentElement
+    ) {
+      if (
+        parent.scrollHeight <= parent.clientHeight ||
+        !/^(auto|scroll|hidden|overlay)$/.test(
+          getComputedStyle(parent).overflowY,
+        )
+      ) {
+        continue;
+      }
+      const bounds = parent.getBoundingClientRect();
+      parent.scrollBy({
+        top:
+          firstLine().top -
+          bounds.top -
+          parent.clientTop -
+          parent.clientHeight / 2,
+        behavior: "instant",
+      });
+    }
+    window.scrollBy({
+      top: firstLine().top - window.innerHeight / 2,
+      behavior: "smooth",
+    });
+    return true;
   }
 
   function reportHover() {
@@ -1231,6 +1303,7 @@ function installArtifactBridge(sourceSnapshot) {
   // the browser's own, and the bridge only reports it once it settles.
 
   const DRAG_THRESHOLD_PX = 4;
+  const SELECTION_SETTLE_MS = 120;
   let drag = null;
   let suppressClick = false;
   let lastPointerType = "mouse";
@@ -1322,8 +1395,9 @@ function installArtifactBridge(sourceSnapshot) {
     const words = normalizeText(range.toString());
     if (!words) return null;
     const figure = svg.closest("figure") || svg;
+    const rect = viewportRect(figure);
+    if (!rect.width || !rect.height) return null;
     const figureAnchor = describeElement(figure, clientX, clientY);
-    if (!figureAnchor.rect.width || !figureAnchor.rect.height) return null;
     return {
       anchor: {
         ...figureAnchor,
@@ -1336,16 +1410,14 @@ function installArtifactBridge(sourceSnapshot) {
           figurePin: true,
         },
       },
-      rect: figureAnchor.rect,
+      rect,
     };
   }
 
   // What Roughdraft needs to offer a Comment button beside a selection.
   function reportSelection() {
-    const selection =
-      !commenting && lastPointerType !== "touch"
-        ? selectionForRange(currentRange())
-        : null;
+    if (pointerDown) return;
+    const selection = !commenting ? selectionForRange(currentRange()) : null;
     const anchor = selection?.anchor;
     if (!anchor || selectionKey(anchor) === copiedSelectionKey) {
       if (reportedSelection) {
@@ -1360,7 +1432,7 @@ function installArtifactBridge(sourceSnapshot) {
     reportedSelection = anchor;
     post({
       type: "selection",
-      selection,
+      selection: { ...selection, touch: lastPointerType === "touch" },
     });
   }
 
@@ -1370,7 +1442,7 @@ function installArtifactBridge(sourceSnapshot) {
     if (commenting) return;
     window.clearTimeout(settleTimer);
     if (pointerDown) return;
-    settleTimer = window.setTimeout(reportSelection, 120);
+    settleTimer = window.setTimeout(reportSelection, SELECTION_SETTLE_MS);
   });
 
   // Copying is what most selections are for; once a selection is copied,
@@ -1386,8 +1458,7 @@ function installArtifactBridge(sourceSnapshot) {
     true,
   );
 
-  // Which kind of pointer pressed last: a touch selection gets no Comment
-  // button in this version, and in comment mode a touch drag scrolls.
+  // Touch handles can adjust the native selection after the finger lifts.
   for (const type of ["pointerdown", "pointerup", "pointercancel"]) {
     window.addEventListener(
       type,
@@ -1396,7 +1467,10 @@ function installArtifactBridge(sourceSnapshot) {
         pointerDown = type === "pointerdown";
         if (type !== "pointerdown" && !commenting) {
           window.clearTimeout(settleTimer);
-          settleTimer = window.setTimeout(reportSelection, 0);
+          settleTimer = window.setTimeout(
+            reportSelection,
+            lastPointerType === "touch" ? SELECTION_SETTLE_MS : 0,
+          );
         }
       },
       true,
@@ -1582,8 +1656,7 @@ function installArtifactBridge(sourceSnapshot) {
         event.ctrlKey ||
         event.altKey ||
         event.shiftKey ||
-        isEditableNode(event.target) ||
-        lastPointerType === "touch"
+        isEditableNode(event.target)
       ) {
         return;
       }
@@ -1681,6 +1754,7 @@ function installArtifactBridge(sourceSnapshot) {
           element: previous?.key === key ? previous.element : undefined,
           widened: previous?.key === key ? previous.widened : false,
           quoteMatch: previous?.key === key ? previous.quoteMatch : undefined,
+          revision: previous?.key === key ? previous.revision : undefined,
           excerpt: previous?.key === key ? previous.excerpt : undefined,
         });
       }
@@ -1703,14 +1777,14 @@ function installArtifactBridge(sourceSnapshot) {
     if (message.type === "reveal" && typeof message.id === "string") {
       resolveTracked();
       const item = tracked.get(message.id);
-      // A quote scrolls to its words, not to the top of a long section.
-      const range = item?.quoteMatch?.range;
-      const element = connectedElement(
-        range ? closestElement(range.startContainer) : item?.element,
-      );
-      if (element) {
-        element.scrollIntoView({ block: "center", behavior: "smooth" });
-      }
+      const range = item?.quoteMatch?.hidden
+        ? null
+        : (item?.quoteMatch?.range ?? item?.revision?.range);
+      if (range && revealRange(range)) return;
+      connectedElement(item?.element)?.scrollIntoView({
+        block: "center",
+        behavior: "smooth",
+      });
     }
   });
 

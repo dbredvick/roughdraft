@@ -115,13 +115,24 @@ export function ArtifactCommentRail({
     const textMayHaveChanged = id
       ? before?.hash !== after?.hash
       : partChanges?.outsidePartsChanged;
-    const excerpts =
-      roundStatus && anchored && textMayHaveChanged
-        ? (changeExcerpts(
-            anchored.widened ? before?.excerpt : thread.anchor?.text,
-            anchored.widened ? after?.excerpt : anchored.excerpt,
-          ) ?? changeExcerpts(before?.excerpt, after?.excerpt))
-        : null;
+    let excerpts = null;
+    if (roundStatus && anchored?.revision) {
+      excerpts = changeExcerpts(
+        thread.anchor?.quote?.exact,
+        anchored.revision.text,
+      );
+    } else if (
+      roundStatus &&
+      anchored &&
+      !anchored.quoteLost &&
+      textMayHaveChanged
+    ) {
+      excerpts =
+        changeExcerpts(
+          anchored.widened ? before?.excerpt : thread.anchor?.text,
+          anchored.widened ? after?.excerpt : anchored.excerpt,
+        ) ?? changeExcerpts(before?.excerpt, after?.excerpt);
+    }
     const relocated = !!id && moved.has(id);
     // Any width difference can cross one of the artifact's own breakpoints,
     // so compare pixels, not layout classes. 0 means unknown (older sidecars).
@@ -136,6 +147,9 @@ export function ArtifactCommentRail({
         readOnly={readOnly}
         onJump={
           roundStatus && anchored ? () => onJumpToThread(thread.id) : undefined
+        }
+        sectionJump={
+          !!anchored?.widened && !anchored.revision && !anchored.quoteRects
         }
         widened={!!anchored?.widened}
         quoteLost={!!anchored?.quoteLost}
@@ -224,6 +238,7 @@ function ThreadCard({
   relocated,
   readOnly,
   onJump,
+  sectionJump,
   widened,
   quoteLost,
   detached,
@@ -244,6 +259,7 @@ function ThreadCard({
   relocated: boolean;
   readOnly: boolean;
   onJump?: () => void;
+  sectionJump: boolean;
   /** The clicked part was rewritten; the pin marks the part around it. */
   widened: boolean;
   /** The quoted words were rewritten; the pin marks the element around them. */
@@ -416,11 +432,13 @@ function ThreadCard({
                 onJump();
               }}
             >
-              {excerpts
-                ? "Jump to revision"
-                : relocated
-                  ? "Jump to moved text"
-                  : "View in draft"}
+              {sectionJump
+                ? "Jump to section"
+                : excerpts
+                  ? "Jump to revision"
+                  : relocated
+                    ? "Jump to moved text"
+                    : "View in draft"}
               <ArrowUpRight className="size-3" />
             </Button>
           ) : null}
