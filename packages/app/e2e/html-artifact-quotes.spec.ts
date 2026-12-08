@@ -531,6 +531,59 @@ test.describe("HTML artifact review, comments on selected words", () => {
     });
   });
 
+  test("replaces a saved highlight when revealing a hidden word changes the quote @smoke", async ({
+    page,
+  }) => {
+    const artifact = "plan.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      proseFixture.replace(
+        /(<p id="option-server"[^>]*>)[^<]*/,
+        '$1It is <span data-testid="negation" hidden>not </span>recommended.',
+      ),
+    );
+    await openArtifact(page, artifactPath);
+    const paragraph = artifactFrame(page).getByTestId("option-server");
+    await expect(paragraph).toBeVisible();
+    await saveSelectedQuote(page, "is", "recommended", "Why?");
+
+    const highlight = page.getByTestId("html-artifact-quote-c1");
+    const note = page.getByTestId("html-artifact-thread-c1-quote-lost");
+    await expect(highlight.first()).toBeVisible();
+    await expect(note).toHaveCount(0);
+    const savedQuote = readReview(projectDir, artifact).threads[0].anchor.quote;
+    expect(savedQuote.exact).toBe("is recommended");
+
+    const word = paragraph.getByTestId("negation");
+    await expect(word).toBeHidden();
+    await word.evaluate((element) => element.removeAttribute("hidden"));
+    await expect(word).toBeVisible();
+    await expect(paragraph).toHaveText("It is not recommended.", {
+      useInnerText: true,
+    });
+    logE2eEvent("html-quote.hidden-word-revealed", {
+      savedQuote: savedQuote.exact,
+      visibleText: await paragraph.innerText(),
+    });
+
+    await expect(note).toContainText("The words you quoted were rewritten.");
+    await expect(note).toBeVisible();
+    await expect(highlight).toHaveCount(0);
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "“is recommended”",
+    );
+    logE2eEvent("html-quote.hidden-word-highlight-cleared", {
+      highlightCount: await highlight.count(),
+      note: await note.textContent(),
+    });
+
+    await word.evaluate((element) => element.setAttribute("hidden", ""));
+    await expect(highlight.first()).toBeVisible();
+    await expect(note).toHaveCount(0);
+  });
+
   test("keeps both numbers of a grouped pin clickable in a 24 px gutter @smoke", async ({
     page,
   }) => {

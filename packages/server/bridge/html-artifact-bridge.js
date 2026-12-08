@@ -643,8 +643,7 @@
   // else on the page: a short quote matching somewhere else is exactly the
   // look-alike failure those rules exist to prevent.
   //
-  // Capture and lookup read text the same way (textOf below), so they agree
-  // by construction, hidden text and all.
+  // Capture and lookup read visible text the same way (textOf below).
 
   const MAX_QUOTE_LENGTH = 1000;
   const QUOTE_CONTEXT_LENGTH = 32;
@@ -913,14 +912,26 @@
 
   // The quoted words inside one element, as a Range, or null when they are
   // not there or it can't be told which occurrence the reviewer meant.
-  // Visible text is searched first, as it was captured; then all of it, so
-  // words inside a closed disclosure are still found (and reported hidden).
-  function locateQuote(element, quote) {
+  function locateQuote(element, quote, currentRange) {
     if (!element || !quote || typeof quote.exact !== "string") return null;
-    return (
-      locateQuoteIn(textOf(element, true), quote) ??
-      locateQuoteIn(textOf(element), quote)
-    );
+    const visible = textOf(element, true);
+    const current = currentRange && rangeSpan(visible, currentRange);
+    // Keep the live occurrence if it still shows the saved words. The raw
+    // range text can stay the same when a word inside it is shown or hidden.
+    if (
+      current &&
+      foldedText(visible.text.slice(current.start, current.end)) ===
+        foldedText(quote.exact)
+    ) {
+      return currentRange;
+    }
+    const match = locateQuoteIn(visible, quote);
+    if (match) return match;
+
+    // A wholly hidden quote can still belong to a closed disclosure. A
+    // partial match would paint a highlight on different words.
+    const hidden = locateQuoteIn(textOf(element), quote);
+    return hidden && !rangeSpan(visible, hidden) ? hidden : null;
   }
 
   function locateQuoteIn(content, quote) {
@@ -1044,9 +1055,8 @@
     domChanged = false;
   }
 
-  // A live Range follows its nodes through layout changes, but can still
-  // point to changed text after an edit. Remember its raw text so mutations
-  // that leave the words intact can keep the same occurrence.
+  // A live Range follows its nodes through layout changes. After a change
+  // that could affect the words, verify the range before drawing it again.
   function resolveQuote(item) {
     const element = connectedElement(item.element);
     if (!element) {
@@ -1054,18 +1064,13 @@
       return;
     }
     const range = item.range;
-    if (
+    const usable =
       range &&
       !range.collapsed &&
       range.startContainer.isConnected &&
-      element.contains(range.commonAncestorContainer) &&
-      (!domChanged || range.toString() === item.rangeText)
-    ) {
-      return;
-    }
-    if (range === null && !domChanged) return;
-    item.range = locateQuote(element, item.anchor.quote);
-    item.rangeText = item.range?.toString();
+      element.contains(range.commonAncestorContainer);
+    if (!domChanged && (usable || range === null)) return;
+    item.range = locateQuote(element, item.anchor.quote, usable ? range : null);
   }
 
   function connectedElement(element) {
@@ -1630,11 +1635,12 @@
     capture: true,
     passive: true,
   });
-  window.addEventListener("resize", scheduleReport);
-  new MutationObserver(() => {
+  function invalidateAnchors() {
     domChanged = true;
     scheduleReport();
-  }).observe(document.documentElement, {
+  }
+  window.addEventListener("resize", invalidateAnchors);
+  new MutationObserver(invalidateAnchors).observe(document.documentElement, {
     attributes: true,
     characterData: true,
     childList: true,
@@ -1672,7 +1678,6 @@
           element: previous?.key === key ? previous.element : undefined,
           widened: previous?.key === key ? previous.widened : false,
           range: previous?.key === key ? previous.range : undefined,
-          rangeText: previous?.key === key ? previous.rangeText : undefined,
         });
       }
       tracked = next;
