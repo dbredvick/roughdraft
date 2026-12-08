@@ -1109,7 +1109,7 @@ test.describe("HTML artifact review", () => {
     await openArtifact(page, artifactPath);
     await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
     const summary = page.getByTestId("html-artifact-round-summary");
-    const outsideChange = "Page styles, scripts, or unmarked content changed.";
+    const outsideChange = "Styles, scripts or anything without an id changed.";
     await expect(summary).toContainText("No changes to the page.");
     await expect(summary).not.toContainText(outsideChange);
     const rows = page.getByTestId("html-artifact-round-parts");

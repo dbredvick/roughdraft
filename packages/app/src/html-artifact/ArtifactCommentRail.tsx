@@ -592,11 +592,11 @@ function RoundSummary({
     pageNote =
       "The page wasn't showing when you finished, so changes can't be compared.";
   } else if (partChanges?.outsidePartsChanged) {
-    pageNote = "Page styles, scripts, or unmarked content changed.";
+    pageNote = "Styles, scripts or anything without an id changed.";
   } else if (partChanges && rows.length === 0) {
     pageNote = lastReview.outsidePartsHash
       ? "No changes to the page."
-      : "No changes to named parts.";
+      : "No changes to parts with an id.";
   }
 
   // Nothing happened since the last round (say, right after Approve): the
