@@ -1071,6 +1071,28 @@ test.describe("HTML artifact review", () => {
     }
   });
 
+  test("reports a deleted space beside a hidden block as a change", async ({
+    page,
+  }) => {
+    const artifact = "hidden-gap.html";
+    const plan = (gap: string) =>
+      `<!doctype html><main><section id="summary"><h1>Plan detail</h1><div><strong>Save</strong>${gap}<div hidden></div><em>now</em></div></section></main>`;
+    const artifactPath = writeProjectFile(projectDir, artifact, plan(" "));
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await expect(frame.locator("#summary > div")).toHaveText("Save now");
+    await finishRound(page, artifact, 1);
+
+    writeProjectFile(projectDir, artifact, plan(""));
+    // The hidden div makes no box, so the browser joins the two words.
+    await expect(frame.locator("#summary > div")).toHaveText("Savenow");
+    await expect(
+      page
+        .getByTestId("html-artifact-round-parts")
+        .getByTestId("html-artifact-round-part-summary"),
+    ).toHaveAttribute("data-change", "changed");
+  });
+
   test("follows the agent's ids through a rewrite and shows what changed since the last round @smoke", async ({
     page,
     request,

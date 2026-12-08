@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { type DefaultTreeAdapterTypes, parse, serializeOuter } from "parse5";
 import {
+  type HtmlReviewPart,
   MAX_ID_LENGTH,
   MAX_PARTS,
-  type HtmlReviewPart,
 } from "./html-review.js";
 
 type Element = DefaultTreeAdapterTypes.Element;
@@ -18,14 +18,10 @@ const nonReviewableTags = new Set(
 const preformattedTags = new Set(
   "pre textarea listing xmp plaintext script style".split(" "),
 );
-// Under HTML's default layout, whitespace adjacent to a block separates lines
-// already. A gap between two inline elements, even a whitespace-only text
-// node, can separate words.
-const blockTags = new Set(
-  "address article aside blockquote dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre section table tbody td th thead tfoot tr ul".split(
-    " ",
-  ),
-);
+// Any declaration that can make whitespace show: white-space: pre, pre-wrap,
+// pre-line, break-spaces, or white-space-collapse other than collapse.
+const preservingWhitespace =
+  /white-space(?:-collapse)?\s*:[^;}]*\b(?:pre|pre-wrap|pre-line|break-spaces|preserve|preserve-breaks|preserve-spaces)\b/i;
 
 function isElement(node: Child | undefined): node is Element {
   return !!node && "tagName" in node;
@@ -49,48 +45,39 @@ function elementsInOrder(root: DefaultTreeAdapterTypes.Document): Element[] {
   return elements;
 }
 
-function isUnstyledBlock(node: Child | undefined) {
-  return (
-    isElement(node) && blockTags.has(node.tagName) && !attribute(node, "style")
-  );
-}
-
-function normalizeChildren(element: Element, exactWhitespace: boolean) {
-  const children = element.childNodes.filter(
-    (node) => node.nodeName !== "#comment",
-  );
-  if (exactWhitespace) return children;
-  return children.filter((node, index) => {
-    if (!("value" in node)) return true;
-    // HTML whitespace excludes reader-visible characters such as NBSP.
-    node.value = node.value.replace(/[\t\n\f\r ]+/g, " ");
-    return (
-      node.value !== " " ||
-      !(
-        isUnstyledBlock(children[index - 1]) ||
-        isUnstyledBlock(children[index + 1])
-      )
-    );
-  });
-}
-
-// A named child owns its own markup. In prose its position still separates
-// the words on either side: "Click [action]." differs from "Click[action] .".
+// What a reader can see in an element's own content: its text with source
+// comments dropped, each run of HTML whitespace as one space (or exactly as
+// written where it may show), and a boundary wherever a named child stood.
+// Nothing is trimmed and nothing is dropped beside an element, however
+// block-like its tag: hidden, display: contents or any stylesheet rule can put
+// the words on either side of it on one line.
 function ownChildren(
   element: Element,
   parts: Map<Element, SourcePart>,
   exactWhitespace: boolean,
 ): Child[] {
   const own: Child[] = [];
-  for (const child of normalizeChildren(element, exactWhitespace)) {
-    if (!isElement(child) || !parts.has(child)) {
+  for (const child of element.childNodes) {
+    const previous = own.at(-1);
+    if (child.nodeName === "#comment") continue;
+    if ("value" in child) {
+      // Removing a comment can leave two text nodes side by side.
+      if (previous && "value" in previous) previous.value += child.value;
+      else own.push(child);
+    } else if (!isElement(child) || !parts.has(child)) {
       own.push(child);
-    } else if (
-      (exactWhitespace || !isUnstyledBlock(child)) &&
-      own.at(-1)?.nodeName !== "#comment"
-    ) {
-      // Source comments were removed above, so this boundary is unambiguous.
+    } else if (previous?.nodeName !== "#comment") {
+      // Adjacent named children share one boundary, so adding or removing a
+      // sibling with nothing between them is reported on the sibling alone.
+      // Source comments were removed above, so this marker is unambiguous.
       own.push({ nodeName: "#comment", data: "part", parentNode: element });
+    }
+  }
+  if (!exactWhitespace) {
+    for (const node of own) {
+      // HTML whitespace excludes reader-visible characters such as NBSP.
+      if ("value" in node)
+        node.value = node.value.replace(/[\t\n\f\r ]+/g, " ");
     }
   }
   return own.length === 1 && own[0].nodeName === "#comment" ? [] : own;
@@ -135,12 +122,19 @@ export function artifactSourceParts(html: string): SourcePart[] {
   const elements = elementsInOrder(parse(html));
   const parts = indexParts(elements);
   if (!parts.size) return [];
-  // A stylesheet could preserve whitespace or turn a block into inline text,
-  // even only at one breakpoint. Keep the text in that case. This avoids
-  // implementing a second CSS cascade just to discard possible formatting.
-  const hasStylesheet = elements.some(
+  // A stylesheet that can preserve whitespace might apply anywhere, at any
+  // breakpoint. Rather than run a second CSS cascade, keep every part's
+  // spacing exactly as written in that case. A linked stylesheet can't be
+  // read here, so it counts too.
+  const stylesheetMayPreserve = elements.some(
     (el) =>
-      el.tagName === "style" ||
+      (el.tagName === "style" &&
+        el.childNodes.some(
+          (node) =>
+            "value" in node &&
+            (preservingWhitespace.test(node.value) ||
+              /@import/i.test(node.value)),
+        )) ||
       (el.tagName === "link" &&
         attribute(el, "rel").toLowerCase().split(/\s+/).includes("stylesheet")),
   );
@@ -155,7 +149,7 @@ export function artifactSourceParts(html: string): SourcePart[] {
     owner.set(element, part?.id ?? enclosingId);
     if (
       preformattedTags.has(element.tagName) ||
-      attribute(element, "style") ||
+      preservingWhitespace.test(attribute(element, "style")) ||
       element.attrs.some((a) => a.prefix === "xml" && a.name === "space") ||
       (parentElement && preserveWhitespace.has(parentElement))
     ) {
@@ -171,7 +165,7 @@ export function artifactSourceParts(html: string): SourcePart[] {
     element.childNodes = ownChildren(
       element,
       parts,
-      hasStylesheet || preserveWhitespace.has(element),
+      stylesheetMayPreserve || preserveWhitespace.has(element),
     );
   }
   for (const [element, part] of parts) {

@@ -57,49 +57,131 @@ describe("HTML parts between review rounds", () => {
     );
   });
 
+  it("counts whitespace at a named part's own edges", () => {
+    const hashOf = (text: string) =>
+      artifactSourceParts(
+        `<p id="step">Click<strong id="action">${text}</strong></p>`,
+      )[1].hash;
+    // "ClickApprove" and "Click Approve" read differently.
+    expect(hashOf(" Approve")).not.toBe(hashOf("Approve"));
+  });
+
+  // What the round summary promises the reviewer: any edit that changes what
+  // a reader can see is a change, whatever the page's layout or the viewer's
+  // screen. A file that was only re-indented should read as unchanged, but
+  // where the source cannot prove whitespace is invisible, it counts.
   const indented = "if retry:\n    reload()\n    save_snapshot()";
   const unindented = "if retry:\n    reload()\nsave_snapshot()";
+  const style = (css: string) => `<style>${css}</style>`;
   it.each([
-    { id: "unchanged", before: "<p>A plan.</p>", changed: false },
+    { id: "none", before: "<p>A plan.</p>", changed: false },
     {
-      id: "unchanged-responsive-command",
-      css: "p { white-space: pre-wrap } @media (max-width: 600px) { p { white-space: normal } }",
+      // QA on 98bbc43: byte-identical file read as changed on another screen.
+      id: "none, pre-wrap only above a breakpoint",
+      head: style(
+        "p { white-space: pre-wrap } @media (max-width: 600px) { p { white-space: normal } }",
+      ),
       before: "<p>Run the following command:\n    npm test</p>",
       changed: false,
     },
     {
-      id: "reformat",
-      before: '<h2>Plan</h2><p class="lede" data-kind="x">Keep it short.</p>',
+      id: "reformat only",
+      before:
+        ' <h2>Plan</h2> <p class="lede" data-kind="x">Keep it short.</p> ',
       after:
         '\n  <h2>Plan</h2>\n  <p data-kind="x" class="lede">Keep   it\n short.</p>\n',
       changed: false,
     },
     {
-      id: "pre",
+      // Real agent plans carry a stylesheet; one that never preserves
+      // whitespace should not make re-indenting look like an edit.
+      id: "reformat only, stylesheet that never preserves whitespace",
+      head: style("th { white-space: nowrap } p { color: #333 }"),
+      before: " <h2>Plan</h2> <p>Keep it short.</p> ",
+      after: "\n    <h2>Plan</h2>\n    <p>Keep it\n      short.</p>\n",
+      changed: false,
+    },
+    {
+      id: "reformat only, a source comment removed",
+      before: "<p>Keep <!-- tighten --> it short.</p>",
+      after: "<p>Keep it short.</p>",
+      changed: false,
+    },
+    {
+      id: "reformat only, named list items re-indented",
+      before: '<ol>\n  <li id="a">One</li>\n  <li id="b">Two</li>\n</ol>',
+      after: '<ol>\n<li id="a">One</li>\n<li id="b">Two</li>\n</ol>',
+      changed: false,
+    },
+    {
+      // Accepted cost: whitespace appearing where there was none might be
+      // visible, so a minified or un-minified file reads as changed.
+      id: "whitespace added between tags",
+      before: "<h2>Plan</h2><p>Keep it short.</p>",
+      after: "<h2>Plan</h2>\n<p>Keep it short.</p>",
+      changed: true,
+    },
+    {
+      id: "reformat only, external stylesheet",
+      head: '<link rel="stylesheet" href="plan.css">',
+      before: "<p>Keep it short.</p>",
+      after: "<p>Keep it\n  short.</p>",
+      changed: true,
+    },
+    {
+      // QA on 65fb21e.
+      id: "indentation in pre",
       before: `<pre><code>${indented}</code></pre>`,
       after: `<pre><code>${unindented}</code></pre>`,
       changed: true,
     },
     {
-      id: "textarea",
+      id: "indentation in textarea",
       before: `<textarea>${indented}</textarea>`,
       after: `<textarea>${unindented}</textarea>`,
       changed: true,
     },
     {
-      id: "inline-space",
+      // QA on 98bbc43.
+      id: "space beside an inline tag",
       before: "<p>Click <strong>Approve</strong> .</p>",
       after: "<p>Click <strong>Approve</strong>.</p>",
       changed: true,
     },
     {
-      id: "between-inline-elements",
+      id: "space between inline tags",
       before: "<p><b>Save</b> <i>now</i></p>",
       after: "<p><b>Save</b><i>now</i></p>",
       changed: true,
     },
     {
-      id: "between-blocks-styled-inline",
+      // QA on cd078bb: a hidden div makes no box, so Chrome joins the words.
+      id: "space beside a hidden div",
+      before:
+        '<div class="probe"><strong>Save</strong> <div hidden></div><em>now</em></div>',
+      after:
+        '<div class="probe"><strong>Save</strong><div hidden></div><em>now</em></div>',
+      changed: true,
+    },
+    {
+      id: "space beside a display: contents div",
+      head: style(".inline { display: contents }"),
+      before:
+        '<div><div class="inline">Save</div> <div class="inline">now</div></div>',
+      after:
+        '<div><div class="inline">Save</div><div class="inline">now</div></div>',
+      changed: true,
+    },
+    {
+      id: "space beside a named hidden div",
+      before:
+        '<div><strong>Save</strong> <div id="gap" hidden></div><em>now</em></div>',
+      after:
+        '<div><strong>Save</strong><div id="gap" hidden></div><em>now</em></div>',
+      changed: true,
+    },
+    {
+      id: "space between divs styled inline",
       before:
         '<div style="display:inline">Save</div> <div style="display:inline">now</div>',
       after:
@@ -107,43 +189,45 @@ describe("HTML parts between review rounds", () => {
       changed: true,
     },
     {
-      id: "word",
+      id: "word change",
       before: "<p>Click Cancel.</p>",
       after: "<p>Click Approve.</p>",
       changed: true,
     },
     {
-      id: "inline-pre",
-      before: `<div style="white-space: pre">${indented}</div>`,
-      after: `<div style="white-space: pre">${unindented}</div>`,
-      changed: true,
-    },
-    {
-      id: "nonbreaking-space",
+      id: "nonbreaking space",
       before: "<p>Delete&nbsp;all</p>",
       after: "<p>Delete all</p>",
       changed: true,
     },
     {
-      id: "class-pre-wrap",
-      css: ".command { white-space: pre-wrap }",
+      id: "indentation under an inline white-space: pre",
+      before: `<div style="white-space: pre">${indented}</div>`,
+      after: `<div style="white-space: pre">${unindented}</div>`,
+      changed: true,
+    },
+    {
+      id: "indentation under pre-wrap by class",
+      head: style(".command { white-space: pre-wrap }"),
       before: `<p class="command">${indented}</p>`,
       after: `<p class="command">${unindented}</p>`,
       changed: true,
     },
     {
-      id: "media-pre-wrap",
-      css: "@media (max-width: 600px) { .responsive-command { white-space: pre-wrap } }",
+      id: "indentation under pre-wrap in a media query",
+      head: style(
+        "@media (max-width: 600px) { .responsive-command { white-space: pre-wrap } }",
+      ),
       before: `<p class="responsive-command">${indented}</p>`,
       after: `<p class="responsive-command">${unindented}</p>`,
       changed: true,
     },
-  ])("$id edit gives changed=$changed", ({ before, after, changed, css }) => {
+  ])("$id: changed=$changed", ({ before, after, changed, head }) => {
     const hashOf = (body: string) => {
       const parts = artifactSourceParts(
-        `<!doctype html>${css ? `<style>${css}</style>` : ""}<section id="summary">${body}</section>`,
+        `<!doctype html>${head ?? ""}<section id="summary">${body}</section>`,
       );
-      expect(parts.map(({ id }) => id)).toEqual(["summary"]);
+      expect(parts[0].id).toBe("summary");
       return parts[0].hash;
     };
     expect(hashOf(before) !== hashOf(after ?? before)).toBe(changed);
