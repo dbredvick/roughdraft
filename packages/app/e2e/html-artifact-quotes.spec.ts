@@ -644,6 +644,76 @@ test.describe("HTML artifact review, comments on selected words", () => {
     });
   });
 
+  test("updates saved quote marks when a CSS checkbox hides and reveals the words @smoke", async ({
+    page,
+  }) => {
+    const artifactPath = writeProjectFile(
+      projectDir,
+      "plan.html",
+      `<!doctype html><html lang="en"><head><meta charset="utf-8">
+        <style>
+          main { padding: 48px 40px; }
+          #hide:checked ~ #phrase { visibility: hidden; }
+        </style>
+        </head><body><main data-testid="plan">
+          <p id="option-server">
+            <input id="hide" type="checkbox"><label for="hide">Hide phrase</label>
+            <span id="phrase" data-testid="phrase">is recommended</span>.
+          </p>
+        </main></body></html>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const phrase = frame.getByTestId("phrase");
+    await expect(phrase).toBeVisible();
+    await saveSelectedQuote(page, "is recommended", "is recommended", "Why?");
+
+    const highlight = page.getByTestId("html-artifact-quote-c1");
+    const pin = page.getByTestId("html-artifact-pin-c1");
+    const thread = page.getByTestId("html-artifact-thread-c1");
+    const note = thread.getByTestId("html-artifact-thread-c1-hidden");
+    await expect(highlight).toBeVisible();
+    await expect(pin).toBeVisible();
+
+    const checkbox = frame.getByRole("checkbox", { name: "Hide phrase" });
+    await checkbox.check();
+    await expect(phrase).toHaveCSS("visibility", "hidden");
+    logE2eEvent("html-quote.css-checkbox-checked", {
+      visibility: await phrase.evaluate(
+        (element) => getComputedStyle(element).visibility,
+      ),
+      highlightCount: await highlight.count(),
+      pinCount: await pin.count(),
+    });
+    await expect(note).toHaveText("The words you quoted are hidden.");
+    await expect(highlight).toHaveCount(0);
+    await expect(pin).toHaveCount(0);
+    await expect(thread).toContainText("Why?");
+    await expect(thread.getByTestId("html-artifact-quote-chip")).toHaveText(
+      "“is recommended”",
+    );
+
+    await checkbox.uncheck();
+    await expect(phrase).toBeVisible();
+    await expect(highlight).toBeVisible();
+    await expect(pin).toBeVisible();
+    await expect(note).toHaveCount(0);
+    logE2eEvent("html-quote.css-checkbox-unchecked", {
+      highlightCount: await highlight.count(),
+      pinCount: await pin.count(),
+      noteCount: await note.count(),
+    });
+
+    // Setting checked directly restyles the phrase without an input event.
+    await checkbox.evaluate((element: HTMLInputElement) => {
+      element.checked = true;
+    });
+    await expect(phrase).toHaveCSS("visibility", "hidden");
+    await expect(note).toBeVisible();
+    await expect(highlight).toHaveCount(0);
+    await expect(pin).toHaveCount(0);
+  });
+
   test("keeps both numbers of a grouped pin clickable in a 24 px gutter @smoke", async ({
     page,
   }) => {

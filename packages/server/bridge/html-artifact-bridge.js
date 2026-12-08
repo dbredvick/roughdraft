@@ -1033,6 +1033,7 @@
   let tracked = new Map();
   let domChanged = true;
   let reportScheduled = false;
+  let quoteRefreshScheduled = false;
 
   const cursorStyle = document.createElement("style");
   cursorStyle.textContent =
@@ -1042,7 +1043,7 @@
     window.parent.postMessage({ source: SOURCE, ...message }, "*");
   }
 
-  function resolveTracked() {
+  function resolveTracked(refreshQuotes = false) {
     for (const item of tracked.values()) {
       // Once found, the node is authoritative for this document. A widget can
       // change in place, and a replacement node can copy its saved markup.
@@ -1056,14 +1057,16 @@
         item.widened = located?.widened === true;
         item.quoteMatch = undefined;
       }
-      if (item.active && item.anchor.quote) resolveQuote(item);
+      if (item.active && item.anchor.quote) {
+        resolveQuote(item, domChanged || refreshQuotes);
+      }
     }
     domChanged = false;
   }
 
   // A live Range follows its nodes through layout changes. After a change
   // that could affect the words, verify the range before drawing it again.
-  function resolveQuote(item) {
+  function resolveQuote(item, refresh) {
     const element = connectedElement(item.element);
     if (!element) {
       item.quoteMatch = undefined;
@@ -1075,7 +1078,7 @@
       !range.collapsed &&
       range.startContainer.isConnected &&
       element.contains(range.commonAncestorContainer);
-    if (!domChanged && (usable || item.quoteMatch === null)) return;
+    if (!refresh && (usable || item.quoteMatch === null)) return;
     item.quoteMatch = matchQuote(
       element,
       item.anchor.quote,
@@ -1163,7 +1166,8 @@
 
   function reportPositions() {
     if (!document.body) return;
-    resolveTracked();
+    resolveTracked(quoteRefreshScheduled);
+    quoteRefreshScheduled = false;
     const positions = [];
     for (const [id, item] of tracked) {
       if (!item.active) continue;
@@ -1207,6 +1211,11 @@
       reportScheduled = false;
       reportPositions();
     });
+  }
+
+  function scheduleQuoteRefresh() {
+    quoteRefreshScheduled = true;
+    scheduleReport();
   }
 
   function reportHover() {
@@ -1651,17 +1660,20 @@
     scheduleReport();
   }
   window.addEventListener("resize", invalidateAnchors);
+  // Native control state can change which words CSS shows, without a mutation.
+  window.addEventListener("input", scheduleQuoteRefresh, true);
   new MutationObserver(invalidateAnchors).observe(document.documentElement, {
     attributes: true,
     characterData: true,
     childList: true,
     subtree: true,
   });
-  // Transitions and animations move elements without a DOM mutation.
+  // CSS can move elements or change the visible words without a DOM mutation.
+  // Recheck quote matches on this tick while scroll reports reuse their ranges.
   setInterval(() => {
     for (const item of tracked.values()) {
       if (!item.active) continue;
-      scheduleReport();
+      scheduleQuoteRefresh();
       break;
     }
   }, 500);
