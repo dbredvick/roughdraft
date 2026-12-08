@@ -28,6 +28,7 @@ export interface HtmlReviewRound {
   round: number;
   at: string;
   parts: ArtifactPart[] | null;
+  outsidePartsHash?: string;
   threads: Array<{ id: string; status: "open" | "resolved"; replies: number }>;
 }
 

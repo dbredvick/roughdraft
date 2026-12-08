@@ -718,6 +718,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
             : current;
           const next = recordHtmlReviewRound(withComment, {
             parts: req.body?.parts,
+            outsidePartsHash: req.body?.outsidePartsHash,
           }).review;
           return { review: next, result: next };
         });

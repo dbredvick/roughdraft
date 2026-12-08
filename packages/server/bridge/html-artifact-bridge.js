@@ -11,7 +11,8 @@
 //
 // Artifact scripts share this realm and can forge any message this bridge
 // sends, so the parent treats every message as untrusted input.
-(() => {
+// biome-ignore lint/correctness/noUnusedVariables: the frame response calls this function with its source snapshot.
+function installArtifactBridge(sourceSnapshot) {
   if (window.__roughdraftArtifactBridge) return;
 
   const SOURCE = "roughdraft-artifact";
@@ -19,7 +20,6 @@
   const MAX_HTML_LENGTH = 1000;
   const MAX_ID_LENGTH = 200;
   const MAX_LABEL_LENGTH = 120;
-  const MAX_PARTS = 2000;
   const STABLE_ATTRIBUTES = [
     "data-testid",
     "data-test",
@@ -219,60 +219,6 @@
     return null;
   }
 
-  // Ids inside SVG definitions, scripts and templates are plumbing, not parts
-  // of the plan a reviewer reads.
-  function isPartElement(element) {
-    return (
-      !!element.id &&
-      element.id.length <= MAX_ID_LENGTH &&
-      !element.closest(
-        "defs, script, style, template, noscript, clipPath, mask, marker, linearGradient, radialGradient, pattern, filter, symbol",
-      )
-    );
-  }
-
-  // The element's own content, leaving out descendants that are parts of
-  // their own. A section whose list item changed, or gained a new one, has
-  // not itself changed; the list item has, or is new. Attributes are sorted
-  // and whitespace collapsed so that a rewrite that only reformats the file
-  // does not read as a change.
-  // Where the page itself keeps whitespace (code in <pre>, anything styled
-  // white-space: pre…), spaces and line breaks are content: un-indenting a
-  // line of code changes what it means. Elsewhere they are formatting.
-  function keepsWhitespace(element, cache) {
-    if (!element) return false;
-    if (cache.has(element)) return cache.get(element);
-    let keeps = !!element.closest("pre, textarea, listing, xmp, plaintext");
-    if (!keeps) {
-      const whiteSpace = window.getComputedStyle?.(element)?.whiteSpace ?? "";
-      keeps = /^(pre|break-spaces)/.test(whiteSpace);
-    }
-    cache.set(element, keeps);
-    return keeps;
-  }
-
-  function ownMarkup(node, root, cache = new Map()) {
-    if (node.nodeType === 3) {
-      return keepsWhitespace(node.parentElement, cache)
-        ? node.data.replace(/\r\n?/g, "\n")
-        : normalizeText(node.data);
-    }
-    if (node.nodeType !== 1) return "";
-    if (node !== root && isPartElement(node)) return "";
-    const tag = node.tagName.toLowerCase();
-    const attributes = Array.from(node.attributes)
-      .map((attribute) => `${attribute.name}="${attribute.value}"`)
-      .sort()
-      .join(" ");
-    let inner = "";
-    for (const child of node.childNodes) {
-      const markup = ownMarkup(child, root, cache);
-      if (markup)
-        inner += `${inner && child.nodeType === 3 ? " " : ""}${markup}`;
-    }
-    return `<${tag}${attributes ? ` ${attributes}` : ""}>${inner}</${tag}>`;
-  }
-
   function partLabel(element) {
     const heading = element.querySelector(
       "h1, h2, h3, h4, h5, h6, summary, caption, figcaption, legend",
@@ -288,44 +234,22 @@
     return label.slice(0, MAX_LABEL_LENGTH);
   }
 
-  // Every part of the page that carries an id, with a fingerprint of its own
-  // content. Roughdraft saves this when the reviewer finishes a round and
-  // compares it on the next one to show what the agent changed.
+  // A label can use the rendered heading or table cells. The identity, order
+  // and fingerprint always describe the file served with this bridge.
   function describeParts() {
-    if (!document.body) return [];
-    const seen = new Map();
-    for (const element of document.body.querySelectorAll("[id]")) {
-      if (!isPartElement(element)) continue;
-      // Duplicate ids name nothing reliably; leave them out.
-      seen.set(element.id, seen.has(element.id) ? null : element);
-    }
-    // Each part's closest enclosing part, so the next round can tell a
-    // reordered list from an unchanged one.
-    const parentOf = (element) => {
-      for (
-        let current = element.parentElement;
-        current && current !== document.body;
-        current = current.parentElement
-      ) {
-        if (isPartElement(current) && seen.get(current.id) === current) {
-          return current.id;
-        }
-      }
-      return "";
-    };
-    const parts = [];
-    for (const [id, element] of seen) {
-      if (!element) continue;
-      parts.push({
-        id,
-        tag: element.tagName.toLowerCase(),
-        label: partLabel(element),
-        hash: fingerprintMarkup(ownMarkup(element, element)),
-        parent: parentOf(element),
-      });
-      if (parts.length >= MAX_PARTS) break;
-    }
-    return parts;
+    return sourceSnapshot.parts.map((part) => {
+      const element = document.getElementById(part.id);
+      return { ...part, label: element ? partLabel(element) : part.id };
+    });
+  }
+
+  function reportParts(request = null) {
+    post({
+      type: "parts",
+      request,
+      parts: describeParts(),
+      outsidePartsHash: sourceSnapshot.outsidePartsHash,
+    });
   }
 
   function viewportRect(element) {
@@ -1710,11 +1634,7 @@
     }
 
     if (message.type === "describe-parts") {
-      post({
-        type: "parts",
-        request: typeof message.request === "string" ? message.request : null,
-        parts: describeParts(),
-      });
+      reportParts(typeof message.request === "string" ? message.request : null);
       return;
     }
 
@@ -1741,7 +1661,7 @@
   function announceReady() {
     post({ type: "ready", title: document.title, path: location.pathname });
     announced = true;
-    post({ type: "parts", request: null, parts: describeParts() });
+    reportParts();
     // Module scripts and early fetches can fail before the page announces
     // itself, when Roughdraft isn't listening to this document yet.
     for (const url of failedResources) post({ type: "resource-failed", url });
@@ -1793,7 +1713,7 @@
     announceReady();
   }
   window.addEventListener("load", () => {
-    post({ type: "parts", request: null, parts: describeParts() });
+    reportParts();
     scheduleReport();
   });
-})();
+}

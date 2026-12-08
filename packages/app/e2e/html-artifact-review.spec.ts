@@ -1006,6 +1006,170 @@ test.describe("HTML artifact review", () => {
     expect(readReview(projectDir, "appendix.html")).toBeNull();
   });
 
+  // Exercise the handoff that writes the baseline, including the browser's
+  // real whitespace and media-query behavior.
+  async function finishRound(page: Page, artifact: string, round: number) {
+    const handoff = page.request.post("/api/review-events/watch", {
+      data: {
+        projectPath: projectDir,
+        path: artifact,
+        timeoutSeconds: 20,
+        batchWindowSeconds: 0,
+      },
+    });
+    await page.getByTestId("review-handoff-button").click();
+    expect((await (await handoff).json()).events).toHaveLength(1);
+    const saved = readReview(projectDir, artifact).lastReview;
+    expect(saved.round).toBe(round);
+    return saved.parts as {
+      id: string;
+      hash: string;
+    }[];
+  }
+
+  test("the same plan keeps its snapshot across frame widths and interactions @smoke", async ({
+    page,
+  }) => {
+    const artifact = "responsive.html";
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      `<!doctype html><style>
+        p { white-space: pre-wrap }
+        @media (max-width: 600px) { p { white-space: normal } }
+      </style>
+      <section id="summary"><h1>Fallback command</h1><p>Run the following command:
+    npm test</p></section>
+      <section id="demo"><button onclick="this.textContent='Running'">Run</button></section>`,
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const command = frame.getByText("Run the following command:");
+    await expect(command).toHaveCSS("white-space", "pre-wrap");
+    await frame.getByRole("button", { name: "Run", exact: true }).click();
+    await expect(frame.getByRole("button", { name: "Running" })).toBeVisible();
+    const desktop = await finishRound(page, artifact, 1);
+    expect(desktop.map(({ id }) => id)).toEqual(["summary", "demo"]);
+
+    for (const [index, width] of ["tablet", "mobile"].entries()) {
+      await page.reload();
+      await page.getByTestId(`html-artifact-width-${width}`).click();
+      await expect(
+        frame.getByRole("button", { name: "Run", exact: true }),
+      ).toBeVisible();
+      await expect(command).toHaveCSS(
+        "white-space",
+        width === "mobile" ? "normal" : "pre-wrap",
+      );
+      const parts = await finishRound(page, artifact, index + 2);
+      expect
+        .soft(
+          parts.map(({ hash }) => hash),
+          width,
+        )
+        .toEqual(desktop.map(({ hash }) => hash));
+    }
+  });
+
+  test("reports a head-only stylesheet edit without marking unchanged parts", async ({
+    page,
+  }) => {
+    const artifact = "command.html";
+    const before = fs.readFileSync(
+      path.join(import.meta.dirname, "fixtures", "head-stylesheet-edit.html"),
+      "utf8",
+    );
+    const after = before.replace(
+      ".command { white-space: pre-wrap",
+      ".command { white-space: normal",
+    );
+    const artifactPath = writeProjectFile(projectDir, artifact, before);
+    await openArtifact(page, artifactPath);
+    const command = artifactFrame(page).getByText(/if retry:/);
+    await expect(command).toHaveJSProperty(
+      "innerText",
+      "if retry:\n    reload()\n    save_snapshot()",
+    );
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await command.click();
+    await page
+      .getByTestId("html-artifact-composer-input")
+      .fill("Put the command on one line.");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toBeVisible();
+    await finishRound(page, artifact, 1);
+    updateHtmlReview(artifactPath, (review) =>
+      setHtmlReviewThreadStatus(review, {
+        targetId: "c1",
+        resolved: true,
+        by: "Agent",
+      }),
+    );
+
+    await openArtifact(page, artifactPath);
+    await expect(page.getByTestId("html-artifact-round")).toHaveText("Round 2");
+    const summary = page.getByTestId("html-artifact-round-summary");
+    const outsideChange = "Styles, scripts or anything without an id changed.";
+    await expect(summary).toContainText("No changes to the page.");
+    await expect(summary).not.toContainText(outsideChange);
+    const rows = page.getByTestId("html-artifact-round-parts");
+    await expect(rows).toHaveCount(0);
+
+    writeProjectFile(projectDir, artifact, after);
+    await openArtifact(page, artifactPath);
+    await expect(command).toHaveJSProperty(
+      "innerText",
+      "if retry: reload() save_snapshot()",
+    );
+    await expect(summary).toContainText(outsideChange);
+    await expect(summary).not.toContainText("No changes to the page.");
+    await expect(rows).toHaveCount(0);
+  });
+
+  // Whitespace edits the reader can see, which the source alone might seem
+  // to rule out. Each must reach the round summary as a change.
+  const visibleWhitespaceEdits = [
+    {
+      name: "a deleted space beside a hidden block",
+      artifact: "hidden-gap.html",
+      plan: (gap: boolean) =>
+        `<!doctype html><main><section id="summary"><h1>Plan detail</h1><div data-testid="artifact-instruction"><strong>Save</strong>${gap ? " " : ""}<div hidden></div><em>now</em></div></section></main>`,
+      // The hidden div makes no box, so the browser joins the two words.
+      rendered: ["Save now", "Savenow"],
+    },
+    {
+      name: "un-indented code under white-space: var()",
+      artifact: "custom-property.html",
+      plan: (indent: boolean) =>
+        `<!doctype html><style>:root { --mode: pre-wrap } .command { white-space: var(--mode) }</style><main><section id="summary"><h1>Plan detail</h1><p class="command" data-testid="artifact-instruction">if retry:\n    reload()\n${indent ? "    " : ""}save_snapshot()</p></section></main>`,
+      rendered: [
+        "if retry:\n    reload()\n    save_snapshot()",
+        "if retry:\n    reload()\nsave_snapshot()",
+      ],
+    },
+  ];
+  for (const edit of visibleWhitespaceEdits) {
+    test(`reports ${edit.name} as a change`, async ({ page }) => {
+      const artifactPath = writeProjectFile(
+        projectDir,
+        edit.artifact,
+        edit.plan(true),
+      );
+      await openArtifact(page, artifactPath);
+      const shown = artifactFrame(page).getByTestId("artifact-instruction");
+      await expect(shown).toHaveJSProperty("innerText", edit.rendered[0]);
+      await finishRound(page, edit.artifact, 1);
+
+      writeProjectFile(projectDir, edit.artifact, edit.plan(false));
+      await expect(shown).toHaveJSProperty("innerText", edit.rendered[1]);
+      await expect(
+        page
+          .getByTestId("html-artifact-round-parts")
+          .getByTestId("html-artifact-round-part-summary"),
+      ).toHaveAttribute("data-change", "changed");
+    });
+  }
+
   test("follows the agent's ids through a rewrite and shows what changed since the last round @smoke", async ({
     page,
     request,
@@ -1066,6 +1230,13 @@ test.describe("HTML artifact review", () => {
       "opt-a",
       "opt-b",
     ]);
+
+    expect(ended.parts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "risks", label: "Risks" }),
+        expect.objectContaining({ id: "opt-a", label: "Polling" }),
+      ]),
+    );
 
     // The agent rewrites every word it was asked about, keeps the ids it
     // still means, drops one option and adds another, then answers.

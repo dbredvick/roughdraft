@@ -85,4 +85,62 @@ QA found that `<main><section id="summary">…</section></main>` lost its id. Th
 
 ## QA retest on PR #9: indentation in code
 
-QA un-indented one line inside a `<pre><code>` block, which moved `save_snapshot()` out of an `if`. Round 2 said "No changes to the page." because the fingerprint collapsed whitespace everywhere. Whitespace is now kept as content wherever the page renders it (`<pre>`, `<textarea>`, `white-space: pre…`). On the worktree CLI, the same edit now shows "Page: 1 changed." with the section listed. Replaying the five drafts from the real session gives exactly the counts reported above, so the change adds no noise. The same retest found the round label clipped to "Ro…" next to a long filename at 390 px. Now the filename truncates and "Round N" stays whole.
+QA un-indented one line inside a `<pre><code>` block, which moved `save_snapshot()` out of an `if`. Round 2 said "No changes to the page." because the fingerprint collapsed whitespace everywhere. That fix kept whitespace as content wherever the page rendered it (`<pre>`, `<textarea>`, `white-space: pre…`). On the worktree CLI, the same edit now shows "Page: 1 changed." with the section listed. Replaying the five drafts from the real session gives exactly the counts reported above, so the change adds no noise. The same retest found the round label clipped to "Ro…" next to a long filename at 390 px. Now the filename truncates and "Round N" stays whole.
+
+## Source fingerprint retest on PR #9
+
+I replayed QA's fixtures in Chrome through the worktree CLI. Each review pinned a real comment, handed it off with **I'm done**, used the CLI to reply and resolve, then reopened the file. Before this fix, the approval correction produced identical hashes and the unchanged responsive command produced two different hashes. Both failures reproduced on the prior head, `98bbc43`.
+
+| Reviewed edit | Reopened result |
+| --- | --- |
+| Move `save_snapshot()` outside a Python conditional by un-indenting it in `pre > code`. | The snapshot section was Changed. Its row jumped to the section. [Reopened view](html-planning-loop/indentation-round-2.png) |
+| Change “Click Approve .” to “Click Approve.” by deleting one space after `</strong>`. | Approval was Changed and the thread was resolved. [Reopened view](html-planning-loop/inline-spacing-round-2.png) |
+| Resolve the question about the responsive command and leave the HTML untouched. | Both desktop and phone showed one resolved thread and no page changes. The saved hashes matched even though the phone collapsed the command's indentation. [Desktop view](html-planning-loop/responsive-spacing-round-2.png) |
+
+The smoke test also finished reviews at all three width presets. The reviewer clicked a demo button on desktop that changed its text from Run to Running. Reopening reset the button. The source hashes for both the demo and the responsive command stayed identical across the three handoffs.
+
+I replayed all five saved Claude drafts using the new fingerprints and compared each transition with the recorded sidecars. Each draft compared with itself had zero changes.
+
+| Drafts | Previously changed | Now changed | Added | Removed | Moved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 → 2 | 54 | 58 | 14 | 4 | 0 |
+| 2 → 3 | 18 | 20 | 6 | 0 | 0 |
+| 3 → 4 | 8 | 9 | 7 | 0 | 0 |
+| 4 → 5 | 3 | 3 | 0 | 0 | 0 |
+
+The seven extra rows were parents of added or removed named children. On the first rewrite they were `plan`, `goals`, `design-messages-table` and `order`. The second added `goals` and `design`, and the third added `design`. Each parent's own non-whitespace content was identical. Adding or deleting lines for children changed the spacing between them. Every part previously reported as changed still appeared.
+
+## Whitespace rule settled (QA on `cd078bb`)
+
+QA's fourth miss: in `<strong>Save</strong> <div hidden></div><em>now</em>`, deleting the space after `</strong>` makes Chrome show "Savenow", but the round said "No changes to the page." The fingerprint dropped whitespace beside anything with a block tag name, and a `hidden` div makes no box. All four misses came from the fingerprint deciding from the source that some whitespace could not show. The rule is now in ADR 0006: whether whitespace is there always counts, how long the run is does not, and nothing is trimmed or dropped beside an element. It is exact only inside `pre`, `textarea`, or under a whitespace-preserving `style` attribute or stylesheet.
+
+`packages/server/src/html-artifact-parts.test.ts` holds the table: no edit, re-indent, comment removed, named list items re-indented (unchanged); whitespace added between tags, external stylesheet, indentation in `pre` and `textarea`, a space beside an inline tag, between inline tags, beside a hidden div (QA's fixture), beside a `display: contents` div, beside a named hidden div, a word, a nonbreaking space, indentation under inline, class and media-query `pre-wrap` (changed). Five rows failed before the fix, including QA's hidden-div repro; all pass after.
+
+Replaying the five drafts: 58, 20, 9 and 3 changed, with exactly the same ids as the previous rule, so no extra rows over the seven above. Those seven are parents that gained or lost a named child: once whitespace separates siblings, adding one adds a gap to the parent's own text. The drafts' stylesheet only sets `white-space: nowrap`, which no longer switches the whole document to exact whitespace. So re-indenting draft 3 (doubling every indent outside `pre`) now reports 0 changed parts, where the previous rule reported 29.
+
+## Collapse only what the file vouches for (QA on `edd1595`)
+
+QA's fifth miss: a plan whose stylesheet set `--mode: pre-wrap` and `white-space: var(--mode)`. Un-indenting `save_snapshot()` moved it out of the `if` on screen, but the round said "No changes to the page." The fingerprint looked for values that preserve whitespace, and `var()` wasn't one of them. The check is now the other way round, as ADR 0006 states: whitespace is collapsed only when every mention of white-space in the file's text is a plain `normal` or `nowrap` (or a collapsing `white-space-collapse`, or `xml:space="default"`).
+
+New table rows, all marked changed: QA's custom-property repro, `inherit` under a `pre-wrap` parent, an unrecognised value, `white-space-collapse: preserve`, an upper-case declaration, a script that sets `whiteSpace`, an `onclick` that does, a stylesheet kept in a `<template>` and cloned in by a script, and spacing in SVG text under `xml:space="preserve"`. Five of these failed on `edd1595`, among them the custom property, the script, the handler and the template. Two rows guard against over-triggering and stay unchanged: re-indenting under `white-space: normal !important`, and prose that uses the word "whitespace".
+
+Every before/after fixture from QA's `edd1595` and `cd078bb` retests gives the expected result; only the re-indent-only pair reads as unchanged. Replaying the five drafts gives the same changed ids as before (58, 20, 9 and 3), and re-indenting each draft still reads as unchanged, because their only mention is `white-space: nowrap`.
+
+## Stylesheet changes between reviews
+
+On `e281877`, changing the head stylesheet from `.command { white-space: pre-wrap }` to `normal` put the three-line command on one line in Chromium. A second rule still used `pre-wrap`. Both sections kept their original markup and hashes, and Round 2 reported “No changes to the page.”
+
+I repeated the review through the built worktree CLI, pinned the command, handed it off, replied, resolved the thread, and reopened the edited fixture. Round 2 showed one resolution and “Page styles, scripts, or unmarked content changed.” Both section hashes stayed the same and the rail had zero part rows. [Reopened view](html-planning-loop/head-stylesheet-round-2.png)
+
+The Chromium regression also reopens the byte-identical file after resolution and checks that it has neither the notice nor rows. The table tests cover moving a CSS-generated “Recommended” label between options, hiding a section from the head, changing unmarked body text, and editing a part and the surrounding page in the same round.
+
+| Reopened draft | Changed named parts | Page-level notice | Edit outside the parts |
+| --- | ---: | --- | --- |
+| 2 | 58 | Yes | Head stylesheet changed |
+| 3 | 20 | Yes | Head stylesheet changed |
+| 4 | 9 | No | None |
+| 5 | 3 | No | None |
+
+Comparing each draft with itself produced no differences. The five drafts contain no scripts.
+
+The same walkthrough exposed a separate part-level miss. Moving a single space across the middle of three named spans changed “Savethe file” to “Save thefile” in Chromium. All three spans kept their text and order. The space belonged to the enclosing paragraph, whose fingerprint had lost its position. The regression now expects only the paragraph to change, including when an anonymous emphasis tag moves across the middle span. The replay counts above include this correction.
