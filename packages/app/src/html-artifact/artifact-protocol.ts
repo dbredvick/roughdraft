@@ -17,6 +17,9 @@ const MAX_TRACKED_POSITIONS = 1_000;
 const MAX_ID_LENGTH = 200;
 const MAX_LABEL_LENGTH = 120;
 const MAX_PARTS = 2_000;
+const MAX_QUOTE_LENGTH = 1_000;
+const MAX_QUOTE_CONTEXT_LENGTH = 64;
+const MAX_QUOTE_RECTS = 40;
 
 export interface FrameRect {
   x: number;
@@ -39,6 +42,25 @@ export interface ElementAnchor {
   rect: FrameRect;
   viewport: { width: number; height: number };
   point: { x: number; y: number };
+  /** The words the reviewer selected inside this element, if any. */
+  quote?: TextQuote;
+}
+
+/** Selected words, with a little of the text on either side. */
+export interface TextQuote {
+  exact: string;
+  prefix: string;
+  suffix: string;
+  start: number;
+  truncated?: boolean;
+  /** The words occurred more than once in the element when quoted. */
+  repeated?: boolean;
+}
+
+/** Where a quote sits now: its line boxes and its text block's left edge. */
+interface QuoteGeometry {
+  quoteRects?: FrameRect[];
+  gutterX?: number;
 }
 
 /**
@@ -46,9 +68,24 @@ export interface ElementAnchor {
  * was rewritten, so the pin sits on the element whose id the comment holds.
  */
 export type AnchorPosition =
-  | { id: string; status: "anchored"; rect: FrameRect; widened?: boolean }
-  | { id: string; status: "hidden"; widened?: boolean }
+  | ({
+      id: string;
+      status: "anchored";
+      rect: FrameRect;
+      widened?: boolean;
+      /** The quoted words were rewritten; `rect` is the element around them. */
+      quoteLost?: boolean;
+    } & QuoteGeometry)
+  | { id: string; status: "hidden"; widened?: boolean; quoteLost?: boolean }
   | { id: string; status: "detached" };
+
+/** A live selection in the artifact the reviewer may comment on. */
+export interface FrameSelection {
+  anchor: ElementAnchor & { quote: TextQuote };
+  rect: FrameRect;
+  quoteRects: FrameRect[];
+  gutterX?: number;
+}
 
 /** A part of the page with an id, fingerprinted for round-to-round diffs. */
 export interface ArtifactPart {
@@ -69,7 +106,15 @@ export type FrameMessage =
   | { type: "ready"; title: string; path: string }
   | { type: "leaving" }
   | { type: "hover"; rect: FrameRect | null; tag: string | null }
-  | { type: "pick"; anchor: ElementAnchor; rect: FrameRect }
+  | ({
+      type: "pick";
+      anchor: ElementAnchor;
+      rect: FrameRect;
+      /** The second press of a double-click narrowing the first click. */
+      refine?: boolean;
+    } & QuoteGeometry)
+  | { type: "selection"; selection: FrameSelection | null }
+  | { type: "comment-selection"; selection: FrameSelection }
   | { type: "anchors"; positions: AnchorPosition[] }
   | ({ type: "parts"; request: string | null } & ArtifactSnapshot)
   | { type: "resource-failed"; url: string }
@@ -94,10 +139,12 @@ export type AppMessage =
           | "ancestorContext"
           | "markupFingerprint"
           | "matchCount"
+          | "quote"
         >;
       }>;
     }
   | { type: "reveal"; id: string }
+  | { type: "clear-selection" }
   | { type: "describe-parts"; request: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -141,6 +188,63 @@ function parseAncestorContext(
   return { depth, tag, text: text(contextText, MAX_TEXT_LENGTH) };
 }
 
+function parseQuote(value: unknown): TextQuote | null {
+  if (!isRecord(value) || typeof value.exact !== "string") return null;
+  const collapsed = value.exact.replace(/\s+/g, " ").trim();
+  if (!collapsed) return null;
+  // A plain slice: the words have to match the page's words again later.
+  const exact = collapsed.slice(0, MAX_QUOTE_LENGTH).trimEnd();
+  return {
+    exact,
+    prefix: text(value.prefix, MAX_QUOTE_CONTEXT_LENGTH),
+    suffix: text(value.suffix, MAX_QUOTE_CONTEXT_LENGTH),
+    start:
+      typeof value.start === "number" &&
+      Number.isSafeInteger(value.start) &&
+      value.start >= 0
+        ? value.start
+        : 0,
+    ...(value.truncated === true || exact.length < collapsed.length
+      ? { truncated: true }
+      : {}),
+    ...(value.repeated === true ? { repeated: true } : {}),
+  };
+}
+
+function parseRects(value: unknown): FrameRect[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(0, MAX_QUOTE_RECTS)
+    .map(parseRect)
+    .filter((rect): rect is FrameRect => rect !== null);
+}
+
+function parseQuoteGeometry(item: Record<string, unknown>): QuoteGeometry {
+  const quoteRects = parseRects(item.quoteRects);
+  return quoteRects.length > 0
+    ? {
+        quoteRects,
+        ...(typeof item.gutterX === "number" && Number.isFinite(item.gutterX)
+          ? { gutterX: item.gutterX }
+          : {}),
+      }
+    : {};
+}
+
+function parseSelection(value: unknown): FrameSelection | null {
+  if (!isRecord(value)) return null;
+  const anchor = parseAnchor(value.anchor);
+  const rect = parseRect(value.rect);
+  const geometry = parseQuoteGeometry(value);
+  if (!anchor?.quote || !rect || !geometry.quoteRects) return null;
+  return {
+    anchor: { ...anchor, quote: anchor.quote },
+    rect,
+    quoteRects: geometry.quoteRects,
+    ...(geometry.gutterX !== undefined ? { gutterX: geometry.gutterX } : {}),
+  };
+}
+
 function parseAnchor(value: unknown): ElementAnchor | null {
   if (!isRecord(value)) return null;
   const selector = text(value.selector, MAX_SELECTOR_LENGTH + 1);
@@ -151,6 +255,7 @@ function parseAnchor(value: unknown): ElementAnchor | null {
   if (!rect) return null;
   const viewport = isRecord(value.viewport) ? value.viewport : {};
   const point = isRecord(value.point) ? value.point : {};
+  const quote = parseQuote(value.quote);
   const id =
     typeof value.id === "string" &&
     value.id.length > 0 &&
@@ -184,6 +289,7 @@ function parseAnchor(value: unknown): ElementAnchor | null {
       x: Math.min(1, Math.max(0, finite(point.x, 0.5))),
       y: Math.min(1, Math.max(0, finite(point.y, 0.5))),
     },
+    ...(quote ? { quote } : {}),
   };
 }
 
@@ -192,14 +298,23 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
   const positions: AnchorPosition[] = [];
   for (const item of value.slice(0, MAX_TRACKED_POSITIONS)) {
     if (!isRecord(item) || typeof item.id !== "string") continue;
-    const widened = item.widened === true ? { widened: true } : {};
+    const flags = {
+      ...(item.widened === true ? { widened: true } : {}),
+      ...(item.quoteLost === true ? { quoteLost: true } : {}),
+    };
     if (item.status === "anchored") {
       const rect = parseRect(item.rect);
       if (rect) {
-        positions.push({ id: item.id, status: "anchored", rect, ...widened });
+        positions.push({
+          id: item.id,
+          status: "anchored",
+          rect,
+          ...flags,
+          ...parseQuoteGeometry(item),
+        });
       }
     } else if (item.status === "hidden") {
-      positions.push({ id: item.id, status: "hidden", ...widened });
+      positions.push({ id: item.id, status: "hidden", ...flags });
     } else if (item.status === "detached") {
       positions.push({ id: item.id, status: "detached" });
     }
@@ -262,7 +377,26 @@ export function parseFrameMessage(data: unknown): FrameMessage | null {
     case "pick": {
       const anchor = parseAnchor(data.anchor);
       const rect = parseRect(data.rect);
-      return anchor && rect ? { type: "pick", anchor, rect } : null;
+      return anchor && rect
+        ? {
+            type: "pick",
+            anchor,
+            rect,
+            ...(data.refine === true ? { refine: true } : {}),
+            ...(anchor.quote ? parseQuoteGeometry(data) : {}),
+          }
+        : null;
+    }
+    case "selection": {
+      if (data.selection === null) {
+        return { type: "selection", selection: null };
+      }
+      const selection = parseSelection(data.selection);
+      return selection ? { type: "selection", selection } : null;
+    }
+    case "comment-selection": {
+      const selection = parseSelection(data.selection);
+      return selection ? { type: "comment-selection", selection } : null;
     }
     case "anchors": {
       const positions = parsePositions(data.positions);
@@ -309,6 +443,29 @@ export function postToFrame(
     "*",
   );
 }
+
+/**
+ * Where a quote's pin sits: in the margin just left of the text block the
+ * words start in, level with their first line, so it never covers them. Its
+ * right edge stays clear of the thin bar that marks a changed part. Where
+ * the text runs to the frame's edge, the pin overlaps the page's padding
+ * rather than disappearing. Coordinates are screen pixels in the overlay.
+ */
+export function quotePinPoint(
+  firstLine: FrameRect,
+  gutterX: number | undefined,
+): { x: number; y: number } {
+  const edge = gutterX ?? firstLine.x;
+  return {
+    x: Math.max(2, Math.min(edge, firstLine.x) - QUOTE_PIN_OFFSET),
+    // Pins hang above their point; this centers the pin on the line.
+    y: firstLine.y + firstLine.height / 2 + QUOTE_PIN_SIZE / 2,
+  };
+}
+
+const QUOTE_PIN_SIZE = 24;
+// Pin width, plus a gap wide enough to clear a change bar at 7px.
+const QUOTE_PIN_OFFSET = QUOTE_PIN_SIZE + 11;
 
 /** Where a pin sits inside the frame viewport for an anchored comment. */
 export function pinPoint(

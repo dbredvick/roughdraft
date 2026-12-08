@@ -115,6 +115,14 @@ export function ArtifactCommentRail({
               })()
             : false
         }
+        quoteLost={
+          frameReady && thread.status === "open"
+            ? (() => {
+                const position = positions.get(thread.id);
+                return position?.status !== "detached" && !!position?.quoteLost;
+              })()
+            : false
+        }
         detached={located === "detached"}
         hidden={located === "hidden"}
         madeAtWidth={
@@ -160,7 +168,7 @@ export function ArtifactCommentRail({
         >
           {resolvedThreads.length > 0
             ? "Everything here is resolved."
-            : "Choose Comment or press C, then select a part of the page."}
+            : "Press C, then click a part of the page or drag across the words you mean."}
         </p>
       ) : (
         openThreads.map(renderThread)
@@ -197,6 +205,7 @@ function ThreadCard({
   thread,
   roundStatus,
   widened,
+  quoteLost,
   detached,
   hidden,
   madeAtWidth,
@@ -213,6 +222,8 @@ function ThreadCard({
   roundStatus: ThreadRoundStatus | null;
   /** The clicked part was rewritten; the pin marks the part around it. */
   widened: boolean;
+  /** The quoted words were rewritten; the pin marks the element around them. */
+  quoteLost: boolean;
   detached: boolean;
   /** On the page but not shown at the current width. */
   hidden: boolean;
@@ -283,11 +294,18 @@ function ThreadCard({
         >
           {threadNumber(thread)}
         </span>
-        <ElementChip anchor={thread.anchor} className="flex-1" />
+        {thread.anchor?.quote ? (
+          <span className="min-w-0 flex-1" />
+        ) : (
+          <ElementChip anchor={thread.anchor} className="flex-1" />
+        )}
         {roundStatus ? (
           <RoundTag threadId={thread.id} status={roundStatus} />
         ) : null}
       </div>
+      {thread.anchor?.quote ? (
+        <ElementChip anchor={thread.anchor} className="mt-2" />
+      ) : null}
       {madeAtWidth !== null ? (
         <MadeAtWidth
           threadId={thread.id}
@@ -302,10 +320,26 @@ function ThreadCard({
           className="mt-2 flex items-start gap-1.5 rounded-lg bg-stone-100 px-2 py-1.5 text-[11.5px] leading-4 text-stone-600 dark:bg-slate-800 dark:text-slate-300"
         >
           <EyeOff className="mt-px size-3.5 shrink-0" />
-          <span>The pinned element is hidden.</span>
+          <span>
+            {thread.anchor?.quote
+              ? "The words you quoted are hidden."
+              : "The pinned element is hidden."}
+          </span>
         </div>
       ) : null}
-      {widened && !hidden ? (
+      {quoteLost && !hidden ? (
+        <div
+          data-testid={`html-artifact-thread-${thread.id}-quote-lost`}
+          className="mt-2 flex items-start gap-1.5 rounded-lg bg-stone-100 px-2 py-1.5 text-[11.5px] leading-4 text-stone-600 dark:bg-slate-800 dark:text-slate-300"
+        >
+          <Maximize2 className="mt-px size-3.5 shrink-0" />
+          <span>
+            The words you quoted were rewritten. The pin marks the part around
+            them.
+          </span>
+        </div>
+      ) : null}
+      {widened && !quoteLost && !hidden ? (
         <div
           data-testid={`html-artifact-thread-${thread.id}-widened`}
           className="mt-2 flex items-start gap-1.5 rounded-lg bg-stone-100 px-2 py-1.5 text-[11.5px] leading-4 text-stone-600 dark:bg-slate-800 dark:text-slate-300"

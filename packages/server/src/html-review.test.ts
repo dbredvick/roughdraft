@@ -316,6 +316,69 @@ describe("html review sidecar", () => {
     );
   });
 
+  it("keeps the words a comment quotes through disk, and leads the handoff with them", () => {
+    const paragraph =
+      "Build the file on the server and stream it as rows come back, so large reports never stall.";
+    const quote = {
+      exact: "stream it as rows come back",
+      prefix: "Build the file on the server and ",
+      suffix: ", so large reports never stall.",
+      start: 33,
+    };
+    updateHtmlReview(artifactPath, (review) => ({
+      review: addHtmlReviewThread(review, {
+        body: "What if the stream is cut off halfway?",
+        anchor: {
+          ...buttonAnchor,
+          id: "option-server",
+          selector: "#option-server",
+          tag: "p",
+          text: paragraph,
+          html: `<p id="option-server">${paragraph}</p>`,
+          quote,
+        },
+      }).review,
+      result: null,
+    }));
+
+    const feedback = htmlReviewFeedback(readHtmlReview(artifactPath));
+    expect(feedback[0]?.element?.quote).toEqual(quote);
+    expect(formatHtmlFeedbackForTerminal(feedback)).toEqual([
+      'c1  "stream it as rows come back"',
+      `    in: <p> "${paragraph.slice(0, 79)}…"`,
+      "    id: option-server",
+      "    selector: #option-server",
+      "    seen at: 1280px wide",
+      "    user: What if the stream is cut off halfway?",
+    ]);
+  });
+
+  it("clamps a long quote without an ellipsis, and drops a malformed one", () => {
+    const long = "word ".repeat(400).trim();
+    let review = addHtmlReviewThread(emptyHtmlReview(artifactPath), {
+      body: "Too long",
+      anchor: {
+        ...buttonAnchor,
+        quote: { exact: long, prefix: "", suffix: "", start: 0 },
+      },
+    }).review;
+    const saved = review.threads[0]?.anchor?.quote;
+    expect(saved?.truncated).toBe(true);
+    expect(saved?.exact.length).toBeLessThanOrEqual(1000);
+    expect(long.startsWith(saved?.exact ?? "x")).toBe(true);
+    expect(saved?.exact.endsWith("…")).toBe(false);
+
+    for (const bad of [{ exact: "   " }, "stream", { prefix: "a" }]) {
+      review = addHtmlReviewThread(review, {
+        body: "Still a comment",
+        anchor: { ...buttonAnchor, quote: bad },
+      }).review;
+      const thread = review.threads[review.threads.length - 1];
+      expect(thread?.body).toBe("Still a comment");
+      expect(thread?.anchor).not.toHaveProperty("quote");
+    }
+  });
+
   it("records the end of each round with the page's parts and every thread's state", () => {
     updateHtmlReview(artifactPath, (review) => {
       let next = addHtmlReviewThread(review, {
