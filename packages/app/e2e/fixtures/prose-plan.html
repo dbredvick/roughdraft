@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Export plan</title>
+<style>
+  body { font: 17px/1.6 Georgia, serif; color: #222; margin: 0; }
+  main { max-width: 680px; margin: 0 auto; padding: 48px 40px; }
+  h1 { font-size: 30px; margin: 0 0 16px; }
+  .counter { font: 13px/1 system-ui, sans-serif; color: #666; }
+</style>
+</head>
+<body>
+<main data-testid="plan">
+  <h1 id="title" data-testid="title">Export plan</h1>
+  <section id="options">
+    <h2>Options</h2>
+    <p id="option-server" data-testid="option-server">Build the file on the server and stream it as rows come back, so large reports never stall.</p>
+    <p id="option-client" data-testid="option-client">Build the file in the browser from the rows already loaded, which is quick for small reports.</p>
+  </section>
+  <section id="controls">
+    <label>Format <select id="format"><option>CSV</option><option>XLSX</option></select></label>
+    <p class="counter">Clicks seen by the page: <span id="clicks" data-testid="clicks">0</span></p>
+  </section>
+</main>
+<script>
+  let clicks = 0;
+  document.addEventListener("click", () => {
+    clicks += 1;
+    document.getElementById("clicks").textContent = String(clicks);
+  });
+</script>
+</body>
+</html>

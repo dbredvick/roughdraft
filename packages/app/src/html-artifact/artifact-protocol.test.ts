@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseFrameMessage, pinPoint } from "./artifact-protocol";
+import {
+  parseFrameMessage,
+  pinPoint,
+  quotePinPoint,
+} from "./artifact-protocol";
 
 const anchor = {
   selector: "#cta",
@@ -100,5 +104,121 @@ describe("parseFrameMessage", () => {
 describe("pinPoint", () => {
   it("places the pin where the reviewer clicked inside the element", () => {
     expect(pinPoint(anchor.rect, anchor.point)).toEqual({ x: 35, y: 40 });
+  });
+});
+
+describe("quotes", () => {
+  const quote = {
+    exact: "stream it as rows come back",
+    prefix: "Build the file on the server and ",
+    suffix: ", so large reports never stall.",
+    start: 33,
+  };
+  const line = { x: 300, y: 412, width: 210, height: 22 };
+
+  it("accepts a selection and a quoted pick with their line boxes", () => {
+    const selection = {
+      anchor: { ...anchor, quote },
+      rect: line,
+      quoteRects: [line],
+      gutterX: 96,
+    };
+    expect(
+      parseFrameMessage({
+        source: "roughdraft-artifact",
+        type: "selection",
+        selection,
+      }),
+    ).toEqual({
+      type: "selection",
+      selection: {
+        ...selection,
+        anchor: { ...selection.anchor, tag: "button" },
+      },
+    });
+    expect(
+      parseFrameMessage({
+        source: "roughdraft-artifact",
+        type: "selection",
+        selection: null,
+      }),
+    ).toEqual({ type: "selection", selection: null });
+    expect(
+      parseFrameMessage({
+        source: "roughdraft-artifact",
+        type: "pick",
+        anchor: { ...anchor, quote },
+        rect: line,
+        quoteRects: [line],
+        gutterX: 96,
+        refine: true,
+      }),
+    ).toMatchObject({ refine: true, quoteRects: [line], gutterX: 96 });
+  });
+
+  it("drops a selection without words, and a malformed quote from a pick", () => {
+    expect(
+      parseFrameMessage({
+        source: "roughdraft-artifact",
+        type: "selection",
+        selection: { anchor, rect: line, quoteRects: [line] },
+      }),
+    ).toBeNull();
+    const pick = parseFrameMessage({
+      source: "roughdraft-artifact",
+      type: "pick",
+      anchor: { ...anchor, quote: { exact: "  " } },
+      rect: line,
+    });
+    expect(pick).not.toBeNull();
+    expect(pick && "anchor" in pick ? pick.anchor : null).not.toHaveProperty(
+      "quote",
+    );
+  });
+
+  it("clamps a long quote with a plain slice, and caps line boxes", () => {
+    const message = parseFrameMessage({
+      source: "roughdraft-artifact",
+      type: "anchors",
+      positions: [
+        {
+          id: "c1",
+          status: "anchored",
+          rect: line,
+          quoteRects: Array.from({ length: 500 }, () => line),
+          gutterX: 96,
+        },
+        { id: "c2", status: "anchored", rect: line, quoteLost: true },
+      ],
+    });
+    expect(message).toMatchObject({
+      positions: [
+        { id: "c1", gutterX: 96 },
+        { id: "c2", quoteLost: true },
+      ],
+    });
+    const positions =
+      message && message.type === "anchors" ? message.positions : [];
+    const first = positions[0];
+    expect(first?.status === "anchored" && first.quoteRects?.length).toBe(40);
+
+    const long = parseFrameMessage({
+      source: "roughdraft-artifact",
+      type: "pick",
+      anchor: { ...anchor, quote: { ...quote, exact: "a".repeat(5000) } },
+      rect: line,
+    });
+    const saved = long && long.type === "pick" ? long.anchor.quote : null;
+    expect(saved?.exact).toBe("a".repeat(1000));
+    expect(saved?.truncated).toBe(true);
+  });
+
+  it("puts a quote's pin in the margin, level with its first line", () => {
+    const point = quotePinPoint(line, 96);
+    // Pins hang 24px tall above their point and 24px wide to its right.
+    expect(point.x + 24).toBeLessThan(96);
+    expect(point.y - 12).toBe(line.y + line.height / 2);
+    // No margin at all: the pin stays on screen.
+    expect(quotePinPoint({ ...line, x: 4 }, 4).x).toBe(2);
   });
 });

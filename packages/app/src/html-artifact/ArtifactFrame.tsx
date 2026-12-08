@@ -1,4 +1,4 @@
-import { EyeOff } from "lucide-react";
+import { EyeOff, MessageSquarePlus } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
@@ -7,7 +7,9 @@ import {
   type AnchorPosition,
   type ElementAnchor,
   type FrameRect,
+  type FrameSelection,
   pinPoint,
+  quotePinPoint,
 } from "./artifact-protocol";
 import { type HtmlReviewThread, threadNumber } from "./html-artifact-api";
 
@@ -54,6 +56,31 @@ function composerPlacement(
   return { left, top, width };
 }
 
+/**
+ * For quoted words: just below their last line, so the words and the text
+ * before them stay readable while the comment is written. Above the first
+ * line instead when there is no room below.
+ */
+function quoteComposerPlacement(
+  lines: FrameRect[],
+  frame: { width: number; height: number },
+) {
+  const width = Math.min(COMPOSER_MAX_WIDTH, Math.max(0, frame.width - 16));
+  const first = lines[0] as FrameRect;
+  const last = lines[lines.length - 1] as FrameRect;
+  const end = last.x + last.width;
+  const left = Math.min(
+    Math.max(8, end - 24),
+    Math.max(8, frame.width - width - 8),
+  );
+  const below = last.y + last.height + 8;
+  const top =
+    below + COMPOSER_HEIGHT <= frame.height
+      ? below
+      : Math.max(8, first.y - 8 - COMPOSER_HEIGHT);
+  return { left, top, width };
+}
+
 /** Where the composer waits when its element isn't laid out at this width. */
 function topCenterPlacement(frame: { width: number }) {
   const width = Math.min(COMPOSER_MAX_WIDTH, Math.max(0, frame.width - 16));
@@ -63,6 +90,10 @@ function topCenterPlacement(frame: { width: number }) {
 export interface CommentDraft {
   anchor: ElementAnchor;
 }
+
+// How long a selection sits before its Comment button fades in, so select
+// then copy never sees it.
+const SELECTION_BUTTON_DELAY_MS = 450;
 
 const PART_MARK_LABELS = { changed: "Changed", added: "New", moved: "Moved" };
 // Matches the round summary in the rail: sky for the agent's edits, emerald
@@ -101,6 +132,9 @@ interface ArtifactFrameProps {
   selectedThreadId: string | null;
   highlightedThreadId: string | null;
   draft: CommentDraft | null;
+  /** Words selected outside comment mode, offered a Comment button. */
+  selection: FrameSelection | null;
+  onCommentOnSelection: () => void;
   draftBody: string;
   onDraftBodyChange: (body: string) => void;
   draftPosition: AnchorPosition | undefined;
@@ -119,6 +153,53 @@ interface ArtifactFrameProps {
 const highlightStyle =
   "pointer-events-none absolute rounded-[3px] border-2 border-[#ffd000] bg-[#ffd000]/10 shadow-[0_0_0_1px_rgba(43,36,32,0.85),inset_0_0_0_1px_rgba(43,36,32,0.85)]";
 
+const PIN_SIZE = 24;
+
+/**
+ * Pins whose boxes would mostly overlap, in reading order. Margin pins for
+ * two quotes on one line land on the same spot; without grouping, the later
+ * one hides the earlier.
+ */
+function groupPins<T extends { point: { x: number; y: number } }>(
+  pins: T[],
+): T[][] {
+  const sorted = [...pins].sort(
+    (left, right) =>
+      left.point.y - right.point.y || left.point.x - right.point.x,
+  );
+  const groups: T[][] = [];
+  for (const pin of sorted) {
+    const group = groups.find((candidate) => {
+      const anchor = candidate[0];
+      return (
+        !!anchor &&
+        Math.abs(anchor.point.x - pin.point.x) < PIN_SIZE * 0.8 &&
+        Math.abs(anchor.point.y - pin.point.y) < PIN_SIZE * 0.8
+      );
+    });
+    if (group) group.push(pin);
+    else groups.push([pin]);
+  }
+  return groups;
+}
+
+/** Where a comment's pin sits: in the margin for a quote, else where clicked. */
+function threadPinPoint(
+  position: Extract<AnchorPosition, { status: "anchored" }>,
+  anchor: ElementAnchor,
+  toScreen: (rect: FrameRect) => FrameRect,
+  scale: number,
+) {
+  const firstLine = position.quoteRects?.[0];
+  if (firstLine) {
+    return quotePinPoint(
+      toScreen(firstLine),
+      position.gutterX === undefined ? undefined : position.gutterX * scale,
+    );
+  }
+  return pinPoint(toScreen(position.rect), anchor.point);
+}
+
 export function ArtifactFrame({
   frameUrl,
   frameKey,
@@ -133,6 +214,8 @@ export function ArtifactFrame({
   selectedThreadId,
   highlightedThreadId,
   draft,
+  selection,
+  onCommentOnSelection,
   draftBody,
   onDraftBodyChange,
   draftPosition,
@@ -176,8 +259,65 @@ export function ArtifactFrame({
     : undefined;
   const draftPoint =
     draft && draftPosition?.status === "anchored"
-      ? pinPoint(toScreen(draftPosition.rect), draft.anchor.point)
+      ? threadPinPoint(draftPosition, draft.anchor, toScreen, scale)
       : null;
+  const draftQuoteRects =
+    draft?.anchor.quote && draftPosition?.status === "anchored"
+      ? (draftPosition.quoteRects ?? [])
+      : [];
+  // Once open, the composer stays where it opened. When a double-click
+  // narrows the draft to a word, or the frame first reports where the words
+  // are, the pin moves (to the margin) but the composer does not; only
+  // scrolling moves it, with the page.
+  const draftLines =
+    draftPosition?.status === "anchored" && draftPosition.quoteRects
+      ? draftPosition.quoteRects.map(toScreen)
+      : null;
+  const basePlacement = !draftPoint
+    ? null
+    : draftLines
+      ? quoteComposerPlacement(draftLines, overlaySize)
+      : composerPlacement(draftPoint, overlaySize);
+  const composerShift = useRef({ x: 0, y: 0 });
+  const lastDraft = useRef<{
+    anchor: ElementAnchor;
+    quote: boolean;
+    left: number;
+    top: number;
+  } | null>(null);
+  let composerAt = basePlacement;
+  if (!draft) {
+    composerShift.current = { x: 0, y: 0 };
+    lastDraft.current = null;
+  } else if (basePlacement) {
+    const quote = !!draftLines;
+    const last = lastDraft.current;
+    if (last && (last.anchor !== draft.anchor || last.quote !== quote)) {
+      composerShift.current = {
+        x: last.left - basePlacement.left,
+        y: last.top - basePlacement.top,
+      };
+    }
+    composerAt = {
+      ...basePlacement,
+      left: basePlacement.left + composerShift.current.x,
+      top: basePlacement.top + composerShift.current.y,
+    };
+    lastDraft.current = {
+      anchor: draft.anchor,
+      quote,
+      left: composerAt.left,
+      top: composerAt.top,
+    };
+  }
+  const pins = openThreads.flatMap((thread) => {
+    const position = positions.get(thread.id);
+    if (!thread.anchor || position?.status !== "anchored") return [];
+    const point = threadPinPoint(position, thread.anchor, toScreen, scale);
+    return insideFrame(point.x, point.y) ? [{ thread, point }] : [];
+  });
+  // While words are being quoted, they are the only thing marked.
+  const showHoverBox = commenting && hoverBox && !draft?.anchor.quote;
 
   return (
     <div
@@ -240,7 +380,34 @@ export function ArtifactFrame({
             />
           );
         })}
-        {commenting && hoverBox ? (
+        {openThreads.map((thread) => {
+          // A quote keeps a faint wash over its words, stronger while its
+          // card or pin is hovered or selected.
+          const position = positions.get(thread.id);
+          if (position?.status !== "anchored" || !position.quoteRects) {
+            return null;
+          }
+          const strong = thread.id === highlightedThreadId;
+          return position.quoteRects.map((line, index) => (
+            <QuoteMark
+              // biome-ignore lint/suspicious/noArrayIndexKey: line boxes have no identity
+              key={`${thread.id}-${index}`}
+              testId={`html-artifact-quote-${thread.id}`}
+              box={toScreen(line)}
+              strong={strong}
+            />
+          ));
+        })}
+        {draftQuoteRects.map((line, index) => (
+          <QuoteMark
+            // biome-ignore lint/suspicious/noArrayIndexKey: line boxes have no identity
+            key={`draft-${index}`}
+            testId="html-artifact-quote-draft"
+            box={toScreen(line)}
+            strong
+          />
+        ))}
+        {showHoverBox && hoverBox ? (
           <div
             data-testid="html-artifact-hover-highlight"
             className={highlightStyle}
@@ -252,7 +419,8 @@ export function ArtifactFrame({
             }}
           />
         ) : null}
-        {highlightedPosition?.status === "anchored" ? (
+        {highlightedPosition?.status === "anchored" &&
+        !highlightedPosition.quoteRects ? (
           <div
             data-testid="html-artifact-thread-highlight"
             className={highlightStyle}
@@ -264,30 +432,77 @@ export function ArtifactFrame({
             }}
           />
         ) : null}
-        {openThreads.map((thread) => {
-          const position = positions.get(thread.id);
-          if (!thread.anchor || position?.status !== "anchored") return null;
-          const point = pinPoint(toScreen(position.rect), thread.anchor.point);
-          if (!insideFrame(point.x, point.y)) return null;
-          const isSelected = thread.id === selectedThreadId;
+        {groupPins(pins).map((group) => {
+          const [first] = group;
+          if (!first) return null;
+          if (group.length === 1) {
+            const { thread, point } = first;
+            const isSelected = thread.id === selectedThreadId;
+            return (
+              <button
+                key={thread.id}
+                type="button"
+                data-testid={`html-artifact-pin-${thread.id}`}
+                aria-label={`Comment ${threadNumber(thread)}`}
+                className={cn(
+                  "pointer-events-auto absolute flex size-6 -translate-y-full items-center justify-center rounded-full rounded-bl-[3px] border-2 border-white bg-[#ffd000] text-[11px] font-bold text-[#2B2420] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)] transition-transform duration-150 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
+                  isSelected &&
+                    "scale-110 shadow-[0_0_0_2px_#2B2420,0_6px_16px_rgba(0,0,0,0.3)]",
+                )}
+                style={{ left: point.x, top: point.y }}
+                onClick={() => onSelectThread(thread.id)}
+                onMouseEnter={() => onHoverThread(thread.id)}
+                onMouseLeave={() => onHoverThread(null)}
+              >
+                {threadNumber(thread)}
+              </button>
+            );
+          }
+          // Pins that would sit on top of each other (two quotes on one
+          // line) share one control: a pill with a number per comment,
+          // growing left into the margin. In a narrow gutter, the numbers
+          // wrap down instead of running off the side of the frame.
+          const numbers = group.map(({ thread }) => threadNumber(thread));
+          const right = first.point.x + PIN_SIZE;
+          const centerY = first.point.y - PIN_SIZE / 2;
           return (
-            <button
-              key={thread.id}
-              type="button"
-              data-testid={`html-artifact-pin-${thread.id}`}
-              aria-label={`Comment ${threadNumber(thread)}`}
-              className={cn(
-                "pointer-events-auto absolute flex size-6 -translate-y-full items-center justify-center rounded-full rounded-bl-[3px] border-2 border-white bg-[#ffd000] text-[11px] font-bold text-[#2B2420] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)] transition-transform duration-150 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
-                isSelected &&
-                  "scale-110 shadow-[0_0_0_2px_#2B2420,0_6px_16px_rgba(0,0,0,0.3)]",
-              )}
-              style={{ left: point.x, top: point.y }}
-              onClick={() => onSelectThread(thread.id)}
-              onMouseEnter={() => onHoverThread(thread.id)}
+            <div
+              key={group.map(({ thread }) => thread.id).join(" ")}
+              role="group"
+              data-testid="html-artifact-pin-group"
+              aria-label={`Comments ${numbers.join(", ")}`}
+              className="pointer-events-auto absolute flex w-max flex-wrap items-center justify-center gap-px rounded-full border-2 border-white bg-[#ffd000] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)]"
+              style={{
+                left: right,
+                top: centerY,
+                maxWidth: right - 2,
+                transform: `translate(-100%, max(-50%, ${2 - centerY}px))`,
+              }}
               onMouseLeave={() => onHoverThread(null)}
             >
-              {threadNumber(thread)}
-            </button>
+              {group.map(({ thread }) => {
+                const isSelected = thread.id === selectedThreadId;
+                return (
+                  <button
+                    key={thread.id}
+                    type="button"
+                    data-testid={`html-artifact-pin-${thread.id}`}
+                    aria-label={`Comment ${threadNumber(thread)}`}
+                    className={cn(
+                      "flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-bold text-[#2B2420] transition-colors duration-150 hover:bg-[#2B2420]/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
+                      isSelected &&
+                        "bg-[#2B2420] text-[#ffd000] hover:bg-[#2B2420]",
+                    )}
+                    onClick={() => onSelectThread(thread.id)}
+                    onMouseEnter={() => onHoverThread(thread.id)}
+                    onFocus={() => onHoverThread(thread.id)}
+                    onBlur={() => onHoverThread(null)}
+                  >
+                    {threadNumber(thread)}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
         {draft && draftPoint ? (
@@ -297,17 +512,21 @@ export function ArtifactFrame({
             style={{ left: draftPoint.x, top: draftPoint.y }}
           />
         ) : null}
+        {selection && !draft ? (
+          <SelectionCommentButton
+            selection={selection}
+            toScreen={toScreen}
+            frame={overlaySize}
+            onComment={onCommentOnSelection}
+          />
+        ) : null}
         {draft ? (
           <CommentComposer
             anchor={draft.anchor}
             // The element can drop out of the layout (a width change hid it);
             // keep the composer up at the top so the comment can still be
             // finished or cancelled.
-            placement={
-              draftPoint
-                ? composerPlacement(draftPoint, overlaySize)
-                : topCenterPlacement(overlaySize)
-            }
+            placement={composerAt ?? topCenterPlacement(overlaySize)}
             elementShown={!!draftPoint}
             body={draftBody}
             onBodyChange={onDraftBodyChange}
@@ -318,6 +537,98 @@ export function ArtifactFrame({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function QuoteMark({
+  testId,
+  box,
+  strong,
+}: {
+  testId: string;
+  box: FrameRect;
+  strong: boolean;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      data-strong={strong || undefined}
+      className={cn(
+        "pointer-events-none absolute rounded-[2px] transition-colors duration-150",
+        strong
+          ? "bg-[#ffd000]/45 shadow-[inset_0_-2px_0_#e0b800]"
+          : "bg-[#ffd000]/20 shadow-[inset_0_-1px_0_rgba(224,184,0,0.7)]",
+      )}
+      style={{
+        left: box.x - 1,
+        top: box.y,
+        width: box.width + 2,
+        height: box.height,
+      }}
+    />
+  );
+}
+
+/**
+ * A small Comment button at the end of a selection, after a short pause.
+ * It takes no focus, so selecting to copy is never interrupted.
+ */
+function SelectionCommentButton({
+  selection,
+  toScreen,
+  frame,
+  onComment,
+}: {
+  selection: FrameSelection;
+  toScreen: (rect: FrameRect) => FrameRect;
+  frame: { width: number; height: number };
+  onComment: () => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  const key = `${selection.anchor.selector}\n${selection.anchor.quote.start}\n${selection.anchor.quote.exact}`;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection restarts the pause
+  useEffect(() => {
+    setVisible(false);
+    const timer = window.setTimeout(
+      () => setVisible(true),
+      SELECTION_BUTTON_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [key]);
+  const lastLine = selection.quoteRects[selection.quoteRects.length - 1];
+  if (!lastLine) return null;
+  const end = toScreen(lastLine);
+  const width = 104;
+  const left = Math.min(
+    Math.max(4, end.x + end.width - 8),
+    Math.max(4, frame.width - width - 4),
+  );
+  const below = end.y + end.height + 6;
+  const top = below + 32 <= frame.height ? below : end.y - 38;
+  if (top < 0 || top > frame.height) return null;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      data-testid="html-artifact-selection-comment"
+      data-visible={visible || undefined}
+      aria-keyshortcuts="C"
+      tabIndex={-1}
+      // Keep the press from clearing the selection it is about.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onComment}
+      className={cn(
+        "pointer-events-auto absolute h-7 gap-1.5 rounded-[7px] bg-[#2B2420] px-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_rgba(0,0,0,0.25)] transition-opacity duration-150 hover:bg-[#3a322b] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white",
+        visible ? "opacity-100" : "pointer-events-none opacity-0",
+      )}
+      style={{ left, top }}
+    >
+      <MessageSquarePlus className="size-3.5" />
+      Comment
+      <kbd className="rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70">
+        C
+      </kbd>
+    </Button>
   );
 }
 
@@ -383,7 +694,7 @@ function CommentComposer({
       data-testid="html-artifact-composer"
       data-nudged={nudged || undefined}
       className={cn(
-        "pointer-events-auto absolute rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] transition-shadow duration-200 dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]",
+        "pointer-events-auto absolute animate-in fade-in-0 rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] transition-shadow duration-200 dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]",
         nudged &&
           "shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(57,47,38,0.22)] dark:shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(0,0,0,0.5)]",
       )}
@@ -439,14 +750,34 @@ function CommentComposer({
   );
 }
 
-/** `<button> Export CSV` — which element a comment is about. */
+/**
+ * `<button> Export CSV` — which element a comment is about, or for a
+ * comment on selected words, the words themselves.
+ */
 export function ElementChip({
   anchor,
   className,
 }: {
-  anchor: Pick<ElementAnchor, "tag" | "text"> | null;
+  anchor: Pick<ElementAnchor, "tag" | "text" | "quote"> | null;
   className?: string;
 }) {
+  if (anchor?.quote) {
+    return (
+      <div
+        data-testid="html-artifact-quote-chip"
+        title={anchor.quote.exact}
+        className={cn(
+          "min-w-0 border-l-2 border-[#ffd000] pl-2 text-[12px] leading-[1.35rem] text-stone-700 dark:text-slate-200",
+          className,
+        )}
+      >
+        <span className="line-clamp-2">
+          “{anchor.quote.exact}
+          {anchor.quote.truncated ? "…" : ""}”
+        </span>
+      </div>
+    );
+  }
   return (
     <div
       className={cn(
