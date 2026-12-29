@@ -131,6 +131,12 @@ function tableHasUnsupportedMarkdownContent(table: HTMLTableElement): boolean {
   );
 }
 
+function isInListItem(node: HTMLElement): boolean {
+  const parent = node.parentElement;
+  if (parent?.nodeName === "LI") return true;
+  return parent?.parentElement?.dataset.type === "taskItem";
+}
+
 function getFirstTableRow(table: HTMLTableElement): HTMLTableRowElement | null {
   return table.rows.length > 0 ? table.rows[0] : null;
 }
@@ -413,11 +419,6 @@ export function createTurndownService(): TurndownService {
   service.addRule("compactListItem", {
     filter: "li",
     replacement(content, node, options) {
-      const trimmed = content
-        .replace(/^\n+/, "")
-        .replace(/\n+$/, "\n")
-        .replace(/\n/gm, "\n  ");
-
       let prefix = `${options.bulletListMarker} `;
       const parent = node.parentNode;
       if (parent && parent.nodeName === "OL") {
@@ -426,12 +427,32 @@ export function createTurndownService(): TurndownService {
         prefix = `${start ? Number(start) + index : index + 1}. `;
       }
 
-      return (
-        prefix +
-        trimmed +
-        (node.nextSibling && !/\n$/.test(trimmed) ? "\n" : "")
-      );
+      // Lines belong to the item only when indented as far as its text.
+      const item = content
+        .replace(/^\n+|\n+$/g, "")
+        .replace(/\n(?=[^\n])/g, `\n${" ".repeat(prefix.length)}`);
+
+      // The editor keeps a task's checkbox and its text in separate elements.
+      const isTask = (node as HTMLElement).dataset.type === "taskItem";
+      const text = isTask ? item.replace(/^(\[[ x]\])\s+/, "$1 ") : item;
+
+      return prefix + text + (node.nextSibling ? "\n" : "");
     },
+  });
+
+  // The editor wraps item text in a paragraph, which would otherwise put a
+  // blank line between the text and the list nested under it.
+  service.addRule("compactNestedList", {
+    filter: (node) =>
+      (node.nodeName === "UL" || node.nodeName === "OL") && isInListItem(node),
+    replacement: (content) => `\n${content}\n`,
+  });
+  service.addRule("compactNestedListLabel", {
+    filter: (node) =>
+      node.nodeName === "P" &&
+      isInListItem(node) &&
+      /^[OU]L$/.test(node.nextElementSibling?.nodeName ?? ""),
+    replacement: (content) => `\n\n${content}\n`,
   });
 
   service.addRule("tiptapHeaderTable", {

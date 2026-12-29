@@ -1405,6 +1405,22 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
+  it.each([
+    ["bullets", "- One\n- Two\n"],
+    ["nested tasks", "- [x] Done\n- [ ] Open\n  - [ ] Nested\n"],
+    [
+      "bullets under numbered items",
+      "9. Nine\n   - A\n   - B\n10. Ten\n    - C\n",
+    ],
+    ["a second paragraph", "- One\n\n  More on one.\n- Two\n"],
+    [
+      "code in an item",
+      "1. Run\n\n   ```sh\n   a\n\n     b\n   ```\n2. Done\n",
+    ],
+  ])("preserves lists with %s", (_name, input) => {
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
   it("preserves table cells containing escaped pipes and inline code pipes", () => {
     const input = [
       "| Column | Value |",
