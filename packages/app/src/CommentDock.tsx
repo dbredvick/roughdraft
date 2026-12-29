@@ -10,6 +10,8 @@ const TEXT_GAP = 12;
 interface CommentDockProps {
   editor: Editor | null;
   open: boolean;
+  /** Tells one thread from the next, which may be just as tall. */
+  activeThread?: string;
   /** Left out while a new comment is written, which has its own way out. */
   onClose?: () => void;
   className?: string;
@@ -25,6 +27,7 @@ interface CommentDockProps {
 export function CommentDock({
   editor,
   open,
+  activeThread,
   onClose,
   className,
   children,
@@ -35,7 +38,9 @@ export function CommentDock({
   // The box covers the bottom of the page as it opens, as it grows with what's
   // typed, and as a phone's keyboard pushes it up. Scroll the selected text
   // clear of it, but leave a reader who has scrolled away where they are.
+  // Starts over for each thread, whose text may be partly behind an open box.
   useEffect(() => {
+    void activeThread;
     const dock = dockRef.current;
     const box = boxRef.current;
     const scrollParent = dock && getScrollParent(dock);
@@ -85,7 +90,7 @@ export function CommentDock({
       viewport?.removeEventListener("resize", stayAboveKeyboard);
       viewport?.removeEventListener("scroll", stayAboveKeyboard);
     };
-  }, [editor]);
+  }, [editor, activeThread]);
 
   return (
     // As tall as the box can get plus any keyboard below it, so the end of the
