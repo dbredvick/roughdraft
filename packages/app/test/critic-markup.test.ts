@@ -1494,6 +1494,14 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
+  const cellTexts = (markdown: string, row: number) =>
+    criticMarkdownToEditorState(markdown).doc.content?.[0]?.content?.[
+      row
+    ]?.content?.map(
+      (cell) =>
+        cell.content?.[0]?.content?.map((node) => node.text).join("") ?? "",
+    );
+
   // What a cell holds, and how it is written when its row is saved.
   it.each([
     ["an escaped pipe", String.raw`a \| b`, "a | b"],
@@ -1504,24 +1512,13 @@ describe("Markdown rich-text round-trip regressions", () => {
   ])("shows a table cell with %s", (_name, cell, text, saved = cell) => {
     const row = (value: string) =>
       `| One | Two |\n| --- | --- |\n| ${value} | end |\n`;
-    const { doc } = criticMarkdownToEditorState(row(cell));
-    const cells = doc.content?.[0]?.content?.[1]?.content ?? [];
-
-    expect(cells.map((node) => node.content?.[0]?.content?.[0]?.text)).toEqual([
-      text,
-      "end",
-    ]);
+    expect(cellTexts(row(cell), 1)).toEqual([text, "end"]);
     expect(richTextRoundTrip(row(cell))).toBe(row(saved));
   });
 
-  const cellTexts = (markdown: string, row: number) =>
-    criticMarkdownToEditorState(markdown).doc.content?.[0]?.content?.[
-      row
-    ]?.content?.map((cell) => cell.content?.[0]?.content?.[0]?.text ?? "");
-
   it.each([
     ["code", "`x | y`", "x | y"],
-    ["code after a backslash", "C:\\\\`x` or `y`", "C:\\"],
+    ["code after a backslash", "C:\\\\`x` or `y`", "C:\\x or y"],
     [
       "a comment",
       '{==Day==}{>>Fri | Mon?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}',

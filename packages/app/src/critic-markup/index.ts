@@ -17,6 +17,7 @@ import {
 } from "../editor-extensions";
 import {
   createMarkedRenderer,
+  escapeHtml,
   createTurndownService,
   normalizeBlockSpacing,
   appendYamlEndmatter,
@@ -26,6 +27,7 @@ import {
   type MarkdownOptions,
   type YamlDocumentMetadataSplit,
 } from "../markdown";
+import { convertMarkdownEscapes, markdownEscapes } from "../markdown-escapes";
 
 export interface CriticComment {
   id: string;
@@ -108,14 +110,6 @@ interface ParsedEndmatter {
   comments: Map<string, Record<string, unknown>>;
   suggestions: Map<string, Record<string, unknown>>;
   data: Record<string, unknown> | null;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 const interpretedMetadataKeys = new Set(["id", "by", "at", "re"]);
@@ -1558,9 +1552,13 @@ export function criticMarkdownToEditorState(
       : markdown;
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
+  parser.use(markdownEscapes);
   const tokens = parser.lexer(body);
   const html = parser.parser(tokens);
-  const doc = generateJSON(html, extensions) as JSONContent & {
+  const doc = convertMarkdownEscapes(
+    generateJSON(html, extensions),
+    "literal",
+  ) as JSONContent & {
     yamlFrontmatter?: string;
     yamlEndmatter?: string;
   };
@@ -1637,7 +1635,7 @@ export function editorStateToCriticBody(
   comments: Map<string, CriticComment>,
   useEndmatter: boolean,
 ): string {
-  const html = generateHTML(doc, extensions);
+  const html = generateHTML(convertMarkdownEscapes(doc, "source"), extensions);
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, useEndmatter);
