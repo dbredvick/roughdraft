@@ -9,6 +9,7 @@ import type { Editor } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { CommentDock } from "./CommentDock";
 import { CommentEditorList } from "./CommentEditorList";
 import {
   type CommentInCode,
@@ -696,6 +697,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     string | null
   >(null);
   const [newCommentDraftIds, setNewCommentDraftIds] = useState<string[]>([]);
+  const [commentDockDismissed, setCommentDockDismissed] = useState(false);
 
   const resolveFileUrl = useCallback(
     (path: string) => backend.resolveFileUrl(path),
@@ -1363,6 +1365,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     setSelectedCommentId((current) =>
       getPreferredCommentId(activeCommentIds, current),
     );
+    setCommentDockDismissed(false);
   }, [activeCommentIds]);
 
   useEffect(() => {
@@ -1444,55 +1447,56 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   useEffect(() => {
     if (!editor) return;
 
-    const anchorElements = editor.view.dom.querySelectorAll<HTMLElement>(
-      ".comment-anchor[data-comment-ids]",
-    );
-    const cleanupCallbacks: Array<() => void> = [];
+    // Listens on the editor because highlights come and go with comments.
+    const editorElement = editor.view.dom;
+    const getCommentIdsAt = (target: EventTarget | null) =>
+      target instanceof Element
+        ? parseCommentIds(
+            target.closest<HTMLElement>(".comment-anchor[data-comment-ids]")
+              ?.dataset.commentIds,
+          )
+        : [];
 
-    for (const anchor of anchorElements) {
-      const commentIds = parseCommentIds(anchor.dataset.commentIds);
-      if (commentIds.length === 0) continue;
+    const handleMouseOver = (event: MouseEvent) => {
+      const nextCommentId = getPreferredCommentId(
+        getCommentIdsAt(event.target),
+        selectedCommentIdRef.current,
+      );
+      if (nextCommentId) setHoveredCommentId(nextCommentId);
+    };
 
-      const handleMouseEnter = () => {
-        const nextCommentId = getPreferredCommentId(
-          commentIds,
-          selectedCommentIdRef.current,
-        );
-        if (nextCommentId) {
-          setHoveredCommentId(nextCommentId);
-        }
-      };
+    const handleMouseOut = (event: MouseEvent) => {
+      const commentIds = getCommentIdsAt(event.target);
+      setHoveredCommentId((current) =>
+        current && commentIds.includes(current) ? null : current,
+      );
+    };
 
-      const handleMouseLeave = () => {
-        setHoveredCommentId((current) =>
-          current && commentIds.includes(current) ? null : current,
-        );
-      };
-
-      const handleClick = () => {
-        const nextCommentId = getPreferredCommentId(
-          commentIds,
-          selectedCommentIdRef.current,
-        );
-        if (nextCommentId) {
-          setSelectedCommentId(nextCommentId);
-        }
-      };
-
-      anchor.addEventListener("mouseenter", handleMouseEnter);
-      anchor.addEventListener("mouseleave", handleMouseLeave);
-      anchor.addEventListener("click", handleClick);
-      cleanupCallbacks.push(() => {
-        anchor.removeEventListener("mouseenter", handleMouseEnter);
-        anchor.removeEventListener("mouseleave", handleMouseLeave);
-        anchor.removeEventListener("click", handleClick);
-      });
-    }
-
-    return () => {
-      for (const cleanup of cleanupCallbacks) {
-        cleanup();
+    const handleClick = (event: MouseEvent) => {
+      const nextCommentId = getPreferredCommentId(
+        getCommentIdsAt(event.target),
+        selectedCommentIdRef.current,
+      );
+      // Moving the cursor into a highlight opens its comment by itself. This is
+      // for a tap that doesn't move it. Redrawing the highlight any sooner
+      // would put the cursor back before the editor had seen it move.
+      if (
+        !nextCommentId ||
+        !getSelectionCommentIds(editor).includes(nextCommentId)
+      ) {
+        return;
       }
+      setSelectedCommentId(nextCommentId);
+      setCommentDockDismissed(false);
+    };
+
+    editorElement.addEventListener("mouseover", handleMouseOver);
+    editorElement.addEventListener("mouseout", handleMouseOut);
+    editorElement.addEventListener("click", handleClick);
+    return () => {
+      editorElement.removeEventListener("mouseover", handleMouseOver);
+      editorElement.removeEventListener("mouseout", handleMouseOut);
+      editorElement.removeEventListener("click", handleClick);
     };
   }, [editor]);
 
@@ -1550,6 +1554,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         setSelectedChangeId(null);
         setHoveredChangeId(null);
         setPendingFocusCommentId(null);
+        setCommentDockDismissed(true);
       };
       if (event.target instanceof Element) keepInPlace(event.target, dismiss);
       else dismiss();
@@ -2002,10 +2007,19 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   const hasReviewRail = comments.size > 0 || criticChanges.length > 0;
   const documentShellRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(hasReviewRail);
-  const activeComments = activeCommentIds
-    .filter((commentId) => !isInDocumentThread(commentId, comments))
-    .map((commentId) => comments.get(commentId))
-    .filter((comment): comment is CriticComment => Boolean(comment));
+  const textComments = useMemo(
+    () =>
+      [...comments.values()].filter(
+        (comment) => !isInDocumentThread(comment.id, comments),
+      ),
+    [comments],
+  );
+  const activeTextCommentIds = textComments
+    .map((comment) => comment.id)
+    .filter((commentId) => activeCommentIds.includes(commentId));
+  const isWritingNewComment = activeTextCommentIds.some((commentId) =>
+    newCommentDraftIds.includes(commentId),
+  );
   const documentThreads = useMemo(
     () => getDocumentThreads(comments),
     [comments],
@@ -2051,10 +2065,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       : "review-layout-main max-w-[46.5rem]",
   );
   const contentInsetClass = layout === "embedded-demo" ? "pb-0" : "pb-24";
-  const fallbackClass = cn(
-    "document-comment-fallback mb-4",
-    layout === "embedded-demo" ? "hidden" : "min-[1100px]:hidden",
-  );
+  const narrowOnlyClass =
+    layout === "embedded-demo" ? "hidden" : "min-[1100px]:hidden";
   const reviewRailClass = cn(
     "document-comment-rail",
     layout === "embedded-demo"
@@ -2087,19 +2099,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           ) : null}
           {documentThreads.length > 0 ? (
             <DocumentThreadList
-              className={fallbackClass}
+              className={cn(narrowOnlyClass, "mb-4")}
               threads={documentThreads}
               commentProps={bannerCommentProps}
               onOpenThread={focusComment}
               onCloseThread={() => setSelectedCommentId(null)}
-            />
-          ) : null}
-          {activeComments.length > 0 ? (
-            <CommentEditorList
-              {...bannerCommentProps}
-              comments={activeComments}
-              className={fallbackClass}
-              testId="document-comment-fallback"
             />
           ) : null}
           <div className={contentInsetClass}>
@@ -2136,6 +2140,31 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               </EditorContextMenu>
             </div>
           </div>
+          {textComments.length > 0 ? (
+            <CommentDock
+              className={narrowOnlyClass}
+              editor={editor}
+              open={activeTextCommentIds.length > 0 && !commentDockDismissed}
+              onClose={
+                isWritingNewComment
+                  ? undefined
+                  : () => {
+                      setSelectedCommentId(null);
+                      setCommentDockDismissed(true);
+                    }
+              }
+            >
+              <CommentEditorList
+                {...bannerCommentProps}
+                comments={textComments}
+                visibleCommentIds={activeTextCommentIds}
+                className={cn(
+                  "border-0 bg-transparent shadow-none dark:bg-transparent dark:shadow-none",
+                  !isWritingNewComment && "pt-0",
+                )}
+              />
+            </CommentDock>
+          ) : null}
         </div>
         <DocumentReviewRail
           className={reviewRailClass}
