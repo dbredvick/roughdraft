@@ -1,10 +1,12 @@
-import type { JSONContent } from "@tiptap/core";
+import { getSchema, type JSONContent } from "@tiptap/core";
+import { Transform } from "@tiptap/pm/transform";
 import { describe, expect, it } from "vitest";
 import {
   createCriticChange,
   createCriticComment,
   criticMarkdownToEditorState,
 } from "./critic-markup";
+import { createEditorExtensions } from "./editor-extensions";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 
 /** Opens `source`, lets `edit` change the editor's document, and saves it. */
@@ -33,37 +35,29 @@ function saveWithFeedback(
   replacement?: string,
 ): string {
   const original = criticMarkdownToEditorState(source);
-  const doc = structuredClone(original.doc);
-  const marked = (value: string, type: string, attrs: object) => ({
-    type: "text",
-    text: value,
-    marks: [{ type, attrs }],
+  // A selection can cross several escape marks within a single word.
+  const schema = getSchema(createEditorExtensions(""));
+  const edit = new Transform(schema.nodeFromJSON(original.doc));
+  edit.doc.descendants((node, pos) => {
+    if (!node.isTextblock) return;
+    const index = node.textContent.indexOf(text);
+    if (index < 0) return;
+    const from = pos + 1 + index;
+    const to = from + text.length;
+    if (replacement) {
+      const change = createCriticChange("substitution-old");
+      edit.addMark(from, to, schema.mark("criticChange", change));
+      edit.insert(
+        to,
+        schema.text(replacement, [
+          schema.mark("criticChange", { ...change, kind: "substitution-new" }),
+        ]),
+      );
+    } else {
+      edit.addMark(from, to, schema.mark("commentRef", { commentIds: ["c1"] }));
+    }
   });
-  const { kind: _kind, ...change } = createCriticChange("addition");
-  const feedback = replacement
-    ? [
-        marked(text, "criticChange", { ...change, kind: "substitution-old" }),
-        marked(replacement, "criticChange", {
-          ...change,
-          kind: "substitution-new",
-        }),
-      ]
-    : [marked(text, "commentRef", { commentIds: ["c1"] })];
-  const visit = (node: JSONContent) => {
-    node.content = node.content?.flatMap((child) => {
-      const [before, after] = child.text?.split(text) ?? [];
-      if (after === undefined) {
-        visit(child);
-        return [child];
-      }
-      return [
-        { ...child, text: before },
-        ...feedback,
-        { ...child, text: after },
-      ].filter((part) => part.text);
-    });
-  };
-  visit(doc);
+  const doc = edit.doc.toJSON();
   const comment = createCriticComment({ id: "c1", content: "Why?" });
   const saved = createSourcePreservingSerializer(source, original)(
     doc,
@@ -144,6 +138,68 @@ describe("saving rich text over the author's Markdown", () => {
   ])("changes only the edited line: %s", (from, to) => {
     expect(save(authored, replaceText(from, to))).toBe(
       authored.replace(from, to),
+    );
+  });
+
+  it("preserves backslash escapes and HTML entities on the edited line", () => {
+    const source = "Ship \\<kbd> &lt;b&gt; 2 \\* 3 \\* 4\n";
+
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it("preserves existing escapes beside newly typed Markdown", () => {
+    const source = "Ship \\<kbd> &lt;b&gt; \\*now\\*&#32;\n";
+    expect(save(source, replaceText("Ship", "Send **x**"))).toBe(
+      source.replace("Ship", "Send **x**"),
+    );
+  });
+
+  it("keeps repeated escapes and entity spellings inside formatting", () => {
+    const source = "Ship **\\*\\*now\\*\\* &amp; &#60;b&#x3E;**&nbsp;today\n";
+    expect(save(source, replaceText("now", "soon"))).toBe(
+      source.replace("now", "soon"),
+    );
+  });
+
+  it("keeps escaped brackets in a link label and an extra encoded space", () => {
+    const source = "Ship &#32;[\\[draft\\]](https://example.com)\n";
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it.each([
+    ["Ship now&#32;", "Send now "],
+    ["Ship now&#x20;", "Send now "],
+    ["Ship &#32; now", "Send   now"],
+    ["&#32;Ship&#32;&#32;", " Send  "],
+  ])("keeps encoded spaces and adjacent plain spaces when editing %s", (line, visible) => {
+    const source = `${line}\n`;
+    const saved = save(source, replaceText("Ship", "Send"));
+    expect(saved).toBe(source.replace("Ship", "Send"));
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toBe(visible);
+  });
+
+  it("does not restore a literal the reader replaced", () => {
+    const source = "Ship &lt; or \\* today\n";
+    expect(save(source, replaceText("<", "less than"))).toBe(
+      "Ship less than or \\* today\n",
+    );
+  });
+
+  it("does not substitute arbitrary source from an inline HTML attribute", () => {
+    const source = 'Ship <span data-markdown-escape="other">visible</span>\n';
+    const saved = save(source, replaceText("Ship", "Send"));
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toBe("Send visible");
+    expect(saved).toBe(source.replace("Ship", "Send"));
+  });
+
+  it("leaves newly typed Markdown and ordinary punctuation unescaped", () => {
+    const source = "Ship A & B, 2 * 3, foo_bar and 1 < 2.\n";
+    expect(save(source, replaceText("Ship", "Send **x**"))).toBe(
+      source.replace("Ship", "Send **x**"),
     );
   });
 
@@ -256,7 +312,7 @@ comments:
   it.each([
     ["another word", "here", "Use &lt;Button&gt; {==here==}{>>Why?<<}.\n"],
     ["the tag", "<Button>", "Use {==&lt;Button&gt;==}{>>Why?<<} here.\n"],
-    ["part of the tag", "<But", "Use {==\\<But==}{>>Why?<<}ton> here.\n"],
+    ["part of the tag", "<But", "Use {==&lt;But==}{>>Why?<<}ton&gt; here.\n"],
   ])("keeps an escaped tag when commenting on %s", (_name, text, expected) => {
     const saved = saveWithFeedback("Use &lt;Button&gt; here.\n", text);
 
