@@ -483,6 +483,61 @@ test.describe("CriticMarkup review flows", () => {
     );
   });
 
+  test("deleting a suggestion without replies restores the original text on disk @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "delete-suggestion.md",
+      [
+        "Order by {~~ten~>noon~~}{#s1}.",
+        "",
+        "---",
+        "suggestions:",
+        `  s1: { by: AI, at: "${at}" }`,
+        "",
+      ].join("\n"),
+    );
+
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("comment-rail-s1-action-delete-thread").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "delete-suggestion.md").trim())
+      .toBe("Order by ten.");
+    await expect(page.getByTestId("suggestion-thread-s1")).toBeHidden();
+  });
+
+  test("deleting a reply keeps the suggestion and its other replies until the thread is deleted @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "suggestion-replies.md",
+      [
+        "Order by {~~ten~>noon~~}{#s1}.",
+        "",
+        "---",
+        "comments:",
+        `  c1: { body: Too late., re: s1, by: user, at: "${at}" }`,
+        `  c2: { body: Check with Sam., re: s1, by: user, at: "${at}" }`,
+        "suggestions:",
+        `  s1: { by: AI, at: "${at}" }`,
+        "",
+      ].join("\n"),
+    );
+    const read = () => readProjectFile(projectDir, "suggestion-replies.md");
+
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("comment-rail-c1-action-delete").click();
+    await expect.poll(read).not.toContain("Too late.");
+    expect(read()).toContain("{~~ten~>noon~~}{#s1}");
+    expect(read()).toContain("Check with Sam.");
+
+    await page.getByTestId("comment-rail-s1-action-delete-thread").click();
+    await expect.poll(() => read().trim()).toBe("Order by ten.");
+  });
+
   test("accepts and rejects suggested changes on disk @smoke", async ({
     page,
   }) => {
