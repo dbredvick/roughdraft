@@ -97,7 +97,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_reply_to_comment",
     description:
-      "Append a reply to one existing comment or suggestion id: as CriticMarkup in a Markdown file, or in the review sidecar of an HTML artifact. In an HTML review round, reply to every open thread (say what you changed, or answer the question) before opening the artifact again: the reviewer sees which threads were answered and which were left alone.",
+      "Append a reply to one existing comment or suggestion id: as CriticMarkup in a Markdown file, or in the review sidecar of an HTML artifact. A resolved Markdown thread takes no replies until it is reopened, so reply before you resolve. In an HTML review round, reply to every open thread (say what you changed, or answer the question) before opening the artifact again: the reviewer sees which threads were answered and which were left alone.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

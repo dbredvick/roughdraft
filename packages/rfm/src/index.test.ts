@@ -643,6 +643,53 @@ describe("RFM mutation helpers", () => {
     ).toThrow(/CriticMarkup close delimiter/);
   });
 
+  describe("when the thread is resolved", () => {
+    const at = "2026-04-28T12:00:00.000Z";
+    const threads = {
+      inline: `Check {==this==}{>>Why?<<}{id="c1" by="user" at="${at}" status="resolved"}{>>Fixed.<<}{id="c2" by="AI" at="${at}" re="c1"}.\n`,
+      YAML: [
+        "Check {==this==}{>>Why?<<}{#c1}.",
+        "",
+        "---",
+        "comments:",
+        `  c1: { by: user, at: "${at}", status: resolved }`,
+        `  c2: { body: Fixed., by: AI, at: "${at}", re: c1 }`,
+        "",
+      ].join("\n"),
+    };
+
+    it.each([
+      ["inline", "c1"],
+      ["inline", "c2"],
+      ["YAML", "c1"],
+      ["YAML", "c2"],
+    ] as const)("rejects a reply in a thread with %s details to %s until it is reopened", (format, parentId) => {
+      const reply = { parentId, message: "One more question?" };
+
+      expect(() => appendRoughdraftReply(threads[format], reply)).toThrow(
+        /Thread c1 is resolved.*Reopen it first/,
+      );
+
+      const reopened = threads[format].replace(
+        / status="resolved"|, status: resolved/,
+        "",
+      );
+      expect(
+        extractRoughdraftReviewIndex(
+          appendRoughdraftReply(reopened, reply),
+        ).items.find((item) => item.text === reply.message)?.status,
+      ).toBeNull();
+    });
+
+    it("still takes replies when only one reply in it was resolved", () => {
+      const markdown = `{>>Why?<<}{id="c1" by="user" at="${at}"}{>>Fixed.<<}{id="c2" by="AI" at="${at}" re="c1" status="resolved"}\n`;
+
+      expect(
+        appendRoughdraftReply(markdown, { parentId: "c2", message: "More?" }),
+      ).toContain("{>>More?<<}");
+    });
+  });
+
   it("marks a target resolved without changing unrelated markup", () => {
     const markdown =
       'Add {++one example++}{id="s1" by="AI" at="2026-04-28T12:05:00.000Z"} and keep {>>open question<<}{id="c1" by="user" at="2026-04-28T12:06:00.000Z"}.\n';

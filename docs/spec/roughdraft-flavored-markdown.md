@@ -251,7 +251,7 @@ comments:
 
 A reply whose `re` points to a missing id SHOULD be treated as a top-level comment. A comment MUST NOT be its own parent.
 
-A thread is resolved when the comment or suggestion it starts from is resolved. Its replies SHOULD then be treated as resolved too, whatever their own `status` says.
+A thread is resolved when the comment or suggestion it starts from is resolved. Its replies SHOULD then be treated as resolved too, whatever their own `status` says. A new reply in a resolved thread would go unseen, so reopen the thread before adding one.
 
 ## Parsing And Round Trips
 

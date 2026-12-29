@@ -599,21 +599,29 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
   };
 }
 
+/** The comment or suggestion a thread starts from. */
+function findThreadRoot(
+  item: RfmReviewItem,
+  items: RfmReviewItem[],
+): RfmReviewItem {
+  const itemsById = new Map(items.map((entry) => [entry.id, entry]));
+  const seen = new Set<RfmReviewItem>();
+  let root = item;
+  while (root.parentId && !seen.has(root)) {
+    seen.add(root);
+    // A reply to a missing id starts its own thread.
+    root = itemsById.get(root.parentId) ?? root;
+  }
+  return root;
+}
+
 /**
  * Only the item a thread starts from is marked resolved in the file. Its
  * replies are settled with it, so they must not read as open feedback.
  */
 function resolveRepliesWithTheirThread(items: RfmReviewItem[]): void {
-  const itemsById = new Map(items.map((item) => [item.id, item]));
-
   for (const item of items) {
-    const seen = new Set<RfmReviewItem>();
-    let ancestor: RfmReviewItem | undefined = item;
-    while (ancestor?.parentId && !seen.has(ancestor)) {
-      seen.add(ancestor);
-      ancestor = itemsById.get(ancestor.parentId);
-    }
-    if (ancestor && !ancestor.parentId && ancestor.status === "resolved") {
+    if (findThreadRoot(item, items).status === "resolved") {
       item.status = "resolved";
     }
   }
@@ -651,6 +659,14 @@ export function appendRoughdraftReply(
   const parent = index.items.find((item) => item.id === options.parentId);
   if (!parent) {
     throw new Error(`Review item not found: ${options.parentId}`);
+  }
+
+  // A resolved thread reads as settled, so a new reply in it would go unseen.
+  const root = findThreadRoot(parent, index.items);
+  if (root.status === "resolved") {
+    throw new Error(
+      `Thread ${root.id} is resolved, so a reply would not show as open feedback. Reopen it first by removing \`status\` and \`resolved\` from ${root.id} in the file, or with Reopen in Roughdraft.`,
+    );
   }
 
   const endmatter = parseRoughdraftEndmatter(markdown);
