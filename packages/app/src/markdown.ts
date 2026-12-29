@@ -1,7 +1,9 @@
 import { tables, taskListItems } from "@joplin/turndown-plugin-gfm";
 import {
+  Lexer,
   marked,
   type MarkedExtension,
+  type Token,
   type TokenizerAndRendererExtension,
   type TokenizerThis,
   type Tokens,
@@ -10,6 +12,7 @@ import TurndownService from "turndown";
 import { parse as parseYaml } from "yaml";
 
 export const rawMarkdownBlockAttribute = "data-markdown-raw-block";
+export const rawInlineAttribute = "data-markdown-raw-inline";
 export const detailsAttribute = "data-markdown-details";
 export const detailsSourceAttribute = "data-markdown-details-source";
 
@@ -115,7 +118,6 @@ function decodeDetailsSource(encoded: string | null): DetailsSource {
 }
 
 const detailsStartPattern = /^ {0,3}(?=<details[\s>])/i;
-const htmlTagPattern = /<\/?([a-z][a-z0-9-]*)(?=[\s/>])[^>]*>/gi;
 /** Text where a tag is only an example: fences, comments and code spans. */
 const literalTextPattern =
   /\n[ \t>]*(?<fence>`{3,}|~{3,})[^\n]*(?:\n[^\n]*)*?\n[ \t>]*\k<fence>[`~]*[ \t]*(?=\n|$)|\{>>[\s\S]*?<<\}|<!--[\s\S]*?-->|(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|<))[\s\S])*?(?<!`)\k<ticks>(?!`)/;
@@ -123,6 +125,20 @@ const detailsTagPattern = new RegExp(
   `${literalTextPattern.source}|<(?<slash>/?)(?<tag>details|summary)(?=[\\s>])(?:"[^"]*"|'[^']*'|[^'">])*>`,
   "gi",
 );
+
+/**
+ * Whether `markdown` ends inside indented code. Four spaces also indent text
+ * under a list item, so this asks the Markdown lexer instead of counting.
+ */
+function endsInIndentedCode(markdown: string): boolean {
+  if (!/\n(?: {4}| {0,3}\t)[^\n]*$/.test(markdown)) return false;
+
+  let block = new Lexer({ gfm: true }).blockTokens(markdown).at(-1);
+  while (block?.type === "list" || block?.type === "blockquote") {
+    block = (block.type === "list" ? block.items.at(-1) : block).tokens.at(-1);
+  }
+  return block?.type === "code";
+}
 
 /** Finds the parts of the details block that `src` starts with. */
 function splitDetails(src: string) {
@@ -137,6 +153,7 @@ function splitDetails(src: string) {
     if (!tag) continue;
 
     const end = match.index + match[0].length;
+    if (endsInIndentedCode(src.slice(0, end))) continue;
     if (tag.toLowerCase() === "summary") {
       if (depth !== 1) continue;
       if (slash && headingStart !== null && headingEnd === null) {
@@ -207,17 +224,41 @@ function unwrapDetailsHeading(heading: string) {
   };
 }
 
-/** Tags that can be in a heading. Others would end it where they start. */
-const inlineHtmlTags = new Set(
-  "a b br code del em i kbd mark s small span strike strong sub sup u".split(
-    " ",
-  ),
-);
+/** Formatting the editor has, with the tags an author can write it as. */
+const headingMarkTags: Record<string, string[]> = {
+  STRONG: ["strong", "b"],
+  EM: ["em", "i"],
+  CODE: ["code"],
+  S: ["s", "del", "strike"],
+  A: ["a"],
+  BR: ["br"],
+};
+const headingTags = new Set(Object.values(headingMarkTags).flat());
+
+function readTagName(html: string): string | undefined {
+  return /^<\/?([a-z][a-z0-9-]*)(?=[\s/>])/i.exec(html)?.[1].toLowerCase();
+}
+
+/** Calls `visit` for each token, including those inside review markup. */
+function visitInlineTokens(tokens: Token[], visit: (token: Token) => void) {
+  for (const token of tokens) {
+    visit(token);
+    for (const key of ["tokens", "oldTokens", "newTokens"]) {
+      visitInlineTokens((token as Tokens.Generic)[key] ?? [], visit);
+    }
+  }
+}
+
+/** HTML in a line of text that the editor shows as written, like a badge. */
+const rawInlineExtension: TokenizerAndRendererExtension = {
+  name: "rawInline",
+  renderer: ({ raw }) =>
+    `<span ${rawInlineAttribute}="${escapeHtml(encodeRawMarkdownBlock(raw))}">${escapeHtml(raw)}</span>`,
+};
 
 /**
- * A `<details>` block, with its body read as Markdown. When the heading holds
- * something that isn't a line of text, such as an image, the whole block is
- * shown as written.
+ * A `<details>` block, with its body read as Markdown. An image or a tag in the
+ * heading that the editor has no equivalent for is shown as written.
  */
 const detailsExtension: TokenizerAndRendererExtension = {
   name: "details",
@@ -230,44 +271,39 @@ const detailsExtension: TokenizerAndRendererExtension = {
     if (!parts) return undefined;
 
     const { before, text, after } = unwrapDetailsHeading(parts.heading);
-    const markup = text.replace(new RegExp(literalTextPattern, "g"), "");
-    const tags = [
-      ...new Set(
-        [...markup.matchAll(htmlTagPattern)].map(([, tag]) =>
-          tag.toLowerCase(),
-        ),
-      ),
-    ];
-    if (
-      tags.some((tag) => !inlineHtmlTags.has(tag)) ||
-      /!\[|\n[ \t]*\n/.test(markup) ||
-      text.includes("<!--")
-    ) {
-      return { type: "rawMarkdownBlock", raw: indent + parts.raw };
-    }
-
     const { top } = this.lexer.state;
     this.lexer.state.top = true;
-    const heading = this.lexer.inline(text);
+    // A line can't hold a blank line, so such a heading is shown as written.
+    const heading = /\n[ \t]*\n/.test(text)
+      ? [{ type: "rawInline", raw: text }]
+      : this.lexer.inline(text);
     const tokens = this.lexer.blockTokens(parts.body);
     this.lexer.state.top = top;
 
     return {
       type: "details",
       raw: indent + parts.raw,
-      source: {
-        opening: parts.opening + before,
-        closing: after + parts.closing,
-        tags,
-      } satisfies DetailsSource,
+      opening: parts.opening + before,
+      closing: after + parts.closing,
       heading,
       tokens,
     };
   },
   renderer(token) {
-    return `<details open ${detailsAttribute}><summary ${detailsSourceAttribute}="${encodeDetailsSource(
-      token.source,
-    )}">${this.parser.parseInline(token.heading)}</summary>\n${this.parser.parse(
+    const tags = new Set<string>();
+    visitInlineTokens(token.heading, (part) => {
+      if (part.type !== "html" && part.type !== "image") return;
+      const tag = readTagName(part.raw);
+      if (tag && headingTags.has(tag)) tags.add(tag);
+      else part.type = "rawInline";
+    });
+    const source = encodeDetailsSource({
+      opening: token.opening,
+      closing: token.closing,
+      tags: [...tags],
+    });
+
+    return `<details open ${detailsAttribute}><summary ${detailsSourceAttribute}="${source}">${this.parser.parseInline(token.heading)}</summary>\n${this.parser.parse(
       token.tokens ?? [],
     )}</details>\n`;
   },
@@ -365,7 +401,7 @@ function tokenizeTable(
 
 /** Block parsing that keeps everything in the file visible in rich text. */
 export const richTextBlockExtension: MarkedExtension = {
-  extensions: [rawMarkdownBlockExtension, detailsExtension],
+  extensions: [rawMarkdownBlockExtension, detailsExtension, rawInlineExtension],
   tokenizer: { table: tokenizeTable },
 };
 
@@ -664,15 +700,6 @@ function detailsToMarkdown(content: string, element: Element): string | null {
   return `\n\n${written}\n\n`;
 }
 
-const headingMarkTags: Record<string, string[]> = {
-  STRONG: ["strong", "b"],
-  EM: ["em", "i"],
-  CODE: ["code"],
-  S: ["s", "del", "strike"],
-  A: ["a"],
-  BR: ["br"],
-};
-
 /**
  * GitHub shows Markdown inside `<summary>` as plain text, so formatting the
  * author wrote there with a tag is saved with the same tag.
@@ -894,6 +921,14 @@ export function createTurndownService(): TurndownService {
         "";
       return `<a href="${escapeHtml(href)}">${content}</a>`;
     },
+  });
+
+  service.addRule("rawInline", {
+    filter: (node) => node.hasAttribute(rawInlineAttribute),
+    replacement: (_content, node) =>
+      decodeRawMarkdownBlock(
+        (node as Element).getAttribute(rawInlineAttribute) ?? "",
+      ),
   });
 
   service.addRule("rawMarkdownBlock", {

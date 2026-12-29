@@ -323,7 +323,7 @@ function addCommentIdsToAnchor(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!node.isInline) return;
 
     const mark = node.marks.find(
       (candidate) =>
@@ -568,7 +568,7 @@ function addCommentIdsToCriticChange(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!node.isInline) return;
 
     const hasChange = node.marks.some(
       (mark) =>
@@ -613,7 +613,7 @@ function setCriticChangeResolved(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    for (const mark of node.isText ? node.marks : []) {
+    for (const mark of node.isInline ? node.marks : []) {
       if (mark.type.name !== "criticChange") continue;
       if (mark.attrs.changeId !== changeId) continue;
 

@@ -1477,13 +1477,76 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
-  it("shows a details block as written when its heading isn't a line of text", () => {
-    const input =
-      '<details>\n<summary><img src="a.png"> More</summary>\n\n<details>\n\nx\n\n</details>\n\n</details>\n';
-    const { doc } = criticMarkdownToEditorState(input);
+  it.each([
+    ["an image", '<img src="a.png" alt="A"> More', ["rawInline", "text"]],
+    [
+      "a linked badge",
+      "[![CI](https://a.test/b.svg)](https://a.test) More",
+      ["rawInline", "text"],
+    ],
+    [
+      "tags the editor doesn't have",
+      "Press <kbd>K</kbd>",
+      ["text", "rawInline", "text", "rawInline"],
+    ],
+    ["an HTML comment", "More <!-- todo -->", ["text", "rawInline"]],
+    ["several blocks", "<h3>More</h3>\n\nAnd *more*", ["rawInline"]],
+  ])("keeps a details block readable when its heading has %s", (_name, heading, headingNodes) => {
+    const comment = (text: string, id: string) =>
+      `{==${text}==}{>>Why?<<}{id="${id}" by="user" at="2026-04-23T18:00:00.000Z"}`;
+    const input = `<details>\n<summary>${heading}</summary>\n\nLunch is ${comment("forty", "c1")}.\n\n</details>\n`;
+    const { doc, comments } = criticMarkdownToEditorState(input);
+    const [summary, body] = doc.content?.[0]?.content ?? [];
 
-    expect(doc.content?.map((node) => node.type)).toEqual(["rawMarkdownBlock"]);
+    expect(summary?.content?.map((node) => node.type)).toEqual(headingNodes);
+    expect(textOf(body ?? {})).toBe("Lunch is forty.");
+    expect([...comments.keys()]).toEqual(["c1"]);
     expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it("reads past closing tags in indented code to the end of a details block", () => {
+    const input = [
+      "<details>",
+      "<summary>More</summary>",
+      "",
+      "- Item",
+      "",
+      "    <details>",
+      "    <summary>In the list</summary>",
+      "",
+      "    Nested.",
+      "",
+      "    </details>",
+      "",
+      "Write:",
+      "",
+      "    <details>",
+      "    </details>",
+      "",
+      "    </details>",
+      "",
+      'Then {==stop==}{>>Why?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}.',
+      "",
+      "</details>",
+      "",
+      "After.",
+      "",
+    ].join("\n");
+    const { doc, comments } = criticMarkdownToEditorState(input);
+    const [details, after] = doc.content ?? [];
+
+    expect(details?.content?.map((node) => node.type)).toEqual([
+      "detailsSummary",
+      "bulletList",
+      "paragraph",
+      "codeBlock",
+      "paragraph",
+    ]);
+    expect(details?.content?.[1]?.content?.[0]?.content?.[1]?.type).toBe(
+      "details",
+    );
+    expect(textOf(after ?? {})).toBe("After.");
+    expect([...comments.keys()]).toEqual(["c1"]);
   });
 
   it("keeps the text of a details block that is never closed", () => {

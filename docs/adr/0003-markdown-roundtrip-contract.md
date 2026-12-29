@@ -12,7 +12,7 @@ The rich text editor does not keep the author's formatting, so a save does not s
 
 A reader must not approve a file without knowing what is in it. HTML comments on their own lines, which rich text can't edit, are shown as written.
 
-A `<details>` block is shown as a disclosure that starts open, with its body read as Markdown. Comments and suggestions inside it are real feedback, as they already were to the CLI. An example of review markup belongs in code. The block's tags are kept as the author wrote them, and closing the disclosure doesn't change the file. If its summary isn't a line of text, because it holds an image for example, the whole block is shown as written.
+A `<details>` block is shown as a disclosure that starts open, with its body read as Markdown. Comments and suggestions inside it are real feedback, as they already were to the CLI. An example of review markup belongs in code. The block's tags are kept as the author wrote them, and closing the disclosure doesn't change the file. An image in the summary, or a tag that rich text has no formatting for, is shown as written in the heading and kept on save.
 
 Authors often leave out the backslash before a pipe in a code span or comment in a table. GFM would split the cell there. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.
 

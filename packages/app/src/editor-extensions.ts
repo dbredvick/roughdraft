@@ -26,6 +26,7 @@ import {
   decodeRawMarkdownBlock,
   detailsAttribute,
   detailsSourceAttribute,
+  rawInlineAttribute,
   rawMarkdownBlockAttribute,
 } from "./markdown";
 
@@ -127,7 +128,7 @@ const CommentRef = Mark.create({
           let found = false;
 
           state.doc.descendants((node, pos) => {
-            if (!node.isText) return;
+            if (!node.isInline) return;
 
             const mark = node.marks.find(
               (candidate) =>
@@ -226,7 +227,7 @@ function collectCriticChangeRanges(doc: ProseMirrorNode, changeId: string) {
   if (!markType) return ranges;
 
   doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!node.isInline) return;
 
     const mark = node.marks.find(
       (candidate) =>
@@ -509,7 +510,7 @@ function createCommentHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!node.isText) return;
+    if (!node.isInline) return;
 
     const commentIds = [
       ...new Set(
@@ -834,6 +835,36 @@ const RawMarkdownBlock = Node.create({
   },
 });
 
+/** Part of a line that can't be edited in rich text, shown as written. */
+const RawInline = Node.create({
+  name: "rawInline",
+  group: "inline",
+  inline: true,
+  atom: true,
+
+  addAttributes() {
+    return {
+      raw: {
+        default: "",
+        parseHTML: (element) => element.getAttribute(rawInlineAttribute) ?? "",
+        renderHTML: (attributes) => ({ [rawInlineAttribute]: attributes.raw }),
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: `span[${rawInlineAttribute}]`, priority: 1000 }];
+  },
+
+  renderHTML({ node, HTMLAttributes }) {
+    return ["span", HTMLAttributes, decodeRawMarkdownBlock(node.attrs.raw)];
+  },
+
+  renderText({ node }) {
+    return decodeRawMarkdownBlock(node.attrs.raw);
+  },
+});
+
 const detailsRevealEvent = "details-reveal";
 
 /** Opens every closed details block around an element in the editor. */
@@ -997,6 +1028,7 @@ export function createEditorExtensions(placeholder: string) {
     CommentRef,
     CriticChange,
     RawMarkdownBlock,
+    RawInline,
     Details,
     DetailsSummary,
     MarkdownCodeBlock,

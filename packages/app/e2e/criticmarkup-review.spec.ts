@@ -734,6 +734,56 @@ test.describe("CriticMarkup review flows", () => {
       expect(readProjectFile(projectDir, "fold.md")).toBe(commented);
     });
 
+    test("takes comments and replies around a badge in the heading @smoke", async ({
+      page,
+    }) => {
+      const badge = '<img src="https://a.test/ci.svg" alt="CI">';
+      const badged = source.replace(
+        "<b>Budget notes</b>",
+        `Budget ${badge} notes`,
+      );
+      const filePath = writeProjectFile(projectDir, "badge.md", badged);
+      const read = () => readProjectFile(projectDir, "badge.md");
+      const withoutComments = () =>
+        read().replace(/\{==(.*?)==\}(?:\{>>.*?<<\}\{[^}]*\})+/g, "$1");
+      const rail = page.getByTestId("document-review-rail");
+      const comment = async (text: string) => {
+        await page.getByTestId("selection-menu-action-comment").click();
+        await page.keyboard.type(text);
+        await page.keyboard.press("ControlOrMeta+Enter");
+        await expect.poll(read).toContain(`{>>${text}<<}`);
+      };
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor.getByText(badge)).toBeVisible();
+      await expect(editor.getByRole("listitem")).toHaveCount(2);
+
+      await selectRichText(page, "dollars");
+      await comment("Per person?");
+      await editor
+        .getByText("Budget")
+        .click({ clickCount: 3, position: { x: 20, y: 8 } });
+      await comment("Whose?");
+      await page.getByTestId("comment-rail-c2-action-reply").click();
+      await page.keyboard.type("Ours.");
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await expect.poll(read).toContain("{>>Ours.<<}");
+
+      // One anchor around the badge, not one on each side of it.
+      expect(read()).toContain(`<summary>{==Budget ${badge} notes==}{>>Whose?`);
+      expect(read().match(/>>Whose\?</g)).toHaveLength(1);
+      expect(withoutComments()).toBe(badged);
+
+      await page.reload();
+      await expect(rail).toContainText("Per person?");
+      await expect(rail).toContainText("Ours.");
+      await page.getByTestId("comment-thread-c2").click();
+      await page.getByTestId("comment-rail-c2-action-delete-thread").click();
+      await expect.poll(read).not.toContain("Whose?");
+      expect(withoutComments()).toBe(badged);
+    });
+
     test("takes suggestions in the heading and the body @smoke", async ({
       page,
     }) => {
