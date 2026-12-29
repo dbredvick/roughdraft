@@ -809,6 +809,25 @@ suggestions:
     );
   });
 
+  const screenshotTable =
+    '<table>\n  <thead><tr><th width="40%">Ship</th></tr></thead>\n  <tbody class="screenshots"><tr><td><img src="a.png" width="180"></td></tr></tbody>\n</table>';
+  const nestedList = "<ul><li>Build\n  <ul><li>Ship</li></ul></li></ul>";
+
+  it.each([
+    ["table sections", screenshotTable],
+    [
+      "separate table bodies and a footer",
+      '<table>\n  <tbody><tr><td>Build</td></tr><tr><td>Ship</td></tr></tbody>\n  <tbody><tr><td>Next</td></tr></tbody>\n  <tfoot class="total"><tr><td>3</td></tr></tfoot>\n</table>',
+    ],
+    ["nested list indentation", nestedList],
+  ])("keeps %s when the editor serializes a comment", (_, element) => {
+    const comment =
+      '{==Ship==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}';
+    const source = `${element.replace("Ship", comment)}\n`;
+    const { doc, comments } = criticMarkdownToEditorState(source);
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
+  });
+
   describe.each([
     ["text and formatting", '<p align="center">Ship <b>x</b></p>'],
     ["a heading", '<h1 align="center">Ship it</h1>'],
@@ -826,6 +845,7 @@ suggestions:
       "an item with another list inside it",
       '<ul>\n  <li>Build\n    <ol start="3"><li>Ship now</li></ol>\n  </li>\n</ul>',
     ],
+    ["an indented nested unordered list", nestedList],
     [
       "the first item with inline whitespace",
       '<ol start="2"><li>  Ship  </li><li>Now</li></ol>',
@@ -855,10 +875,7 @@ suggestions:
       "a table without a header",
       '<table>\n  <tr><td align="left">Ship</td><td>b</td></tr>\n</table>',
     ],
-    [
-      "a table header above a screenshot",
-      '<table>\n  <thead><tr><th width="40%">Ship</th></tr></thead>\n  <tbody><tr><td><img src="a.png" width="180"></td></tr></tbody>\n</table>',
-    ],
+    ["a table header above a screenshot", screenshotTable],
     [
       "an unordered list",
       '<ul>\n  <li>Build</li>\n  <li class="next">Ship it</li>\n</ul>',
@@ -953,6 +970,20 @@ suggestions:
     expect(
       criticMarkdownToEditorState(saved).doc.content?.[0].content,
     ).toHaveLength(2);
+  });
+
+  it("keeps a table body together when inserting a row between its rows", () => {
+    const source =
+      '<table><tbody class="steps"><tr><td>Build</td></tr><tr><td>Ship</td></tr></tbody></table>\n';
+    const saved = save(source, (doc) => {
+      doc.content?.[0].content?.splice(1, 0, {
+        type: "tableRow",
+        content: [{ type: "tableCell", content: [paragraph("Test")] }],
+      });
+    });
+    expect(saved).toBe(
+      source.replace("<tr><td>Ship", "<tr><td>Test</td></tr><tr><td>Ship"),
+    );
   });
 
   it("removes a row without losing the surrounding table", () => {

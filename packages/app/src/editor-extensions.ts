@@ -28,7 +28,9 @@ import {
   detailsSourceAttribute,
   rawInlineHtmlAttribute,
   rawMarkdownBlockAttribute,
+  readSourceSection,
   sourceElementAttribute,
+  sourceSectionAttribute,
   sourceTagAttribute,
 } from "./markdown";
 
@@ -932,6 +934,19 @@ const SourceTag = Extension.create({
             renderHTML: (attributes) =>
               attributes.sourceTag
                 ? { [sourceTagAttribute]: attributes.sourceTag }
+                : {},
+          },
+        },
+      },
+      {
+        types: ["tableRow"],
+        attributes: {
+          sourceSection: {
+            default: null,
+            parseHTML: readSourceSection,
+            renderHTML: (attributes) =>
+              attributes.sourceSection
+                ? { [sourceSectionAttribute]: attributes.sourceSection }
                 : {},
           },
         },

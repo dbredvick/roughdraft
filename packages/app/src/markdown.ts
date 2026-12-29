@@ -17,6 +17,7 @@ export const detailsAttribute = "data-markdown-details";
 export const detailsSourceAttribute = "data-markdown-details-source";
 export const rawInlineHtmlAttribute = "data-markdown-raw-inline";
 export const sourceTagAttribute = "data-markdown-tag";
+export const sourceSectionAttribute = "data-markdown-section";
 export const sourceElementAttribute = "data-markdown-element";
 
 export interface MarkdownOptions {
@@ -1268,6 +1269,30 @@ const htmlStructureSelector = ["table", "ol", "ul"]
   .map((name) => `${name}[${sourceTagAttribute}]`)
   .join(",");
 
+/** Tiptap flattens table sections into rows. Keep identical adjacent bodies distinct. */
+export function readSourceSection(row: HTMLElement) {
+  const section = row.parentElement;
+  if (!section?.matches("thead, tbody, tfoot")) return null;
+  const source = section.getAttribute(sourceTagAttribute);
+  if (!source) return row.getAttribute(sourceSectionAttribute);
+  const index = Array.from(section.parentElement?.children ?? []).indexOf(
+    section,
+  );
+  return source + encodeRawMarkdownBlock(sourceTagSeparator + index);
+}
+
+/** New rows between two authored rows don't split their section. */
+function adjacentSection(
+  row: Element,
+  direction: "previousElementSibling" | "nextElementSibling",
+) {
+  let sibling = row[direction];
+  while (sibling && !sibling.hasAttribute(sourceTagAttribute)) {
+    sibling = sibling[direction];
+  }
+  return sibling?.getAttribute(sourceSectionAttribute);
+}
+
 /** Keep new rows, cells and items in the same format as their parent. */
 function htmlStructureToMarkdown(content: string, element: Element) {
   const name = element.nodeName.toLowerCase();
@@ -1277,7 +1302,16 @@ function htmlStructureToMarkdown(content: string, element: Element) {
   const [opening, closing] = source
     ? decodeRawMarkdownBlock(source).split(sourceTagSeparator)
     : [`<${name}>`, `</${name}>`];
-  const html = `${opening}${content}${closing ?? ""}`;
+  let html = `${opening}${content}${closing ?? ""}`;
+  const section = element.getAttribute(sourceSectionAttribute);
+  if (name === "tr" && section) {
+    const [start, end] =
+      decodeRawMarkdownBlock(section).split(sourceTagSeparator);
+    if (adjacentSection(element, "previousElementSibling") !== section)
+      html = start + html;
+    if (adjacentSection(element, "nextElementSibling") !== section)
+      html += end ?? "";
+  }
   return element.parentElement?.closest(htmlStructureSelector)
     ? html
     : `\n\n${html}\n\n`;
