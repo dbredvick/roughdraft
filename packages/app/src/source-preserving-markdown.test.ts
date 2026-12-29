@@ -65,13 +65,15 @@ function saveWithFeedbackAndMetadata(
   const comment = createCriticComment({ id: "c1", content: "Why?" });
   return createSourcePreservingSerializer(source, original)(
     doc,
-    replacement ? original.comments : new Map([["c1", comment]]),
+    replacement
+      ? original.comments
+      : new Map([...original.comments, ["c1", comment]]),
   );
 }
 
 function saveWithFeedback(source: string, text: string, replacement?: string) {
   return saveWithFeedbackAndMetadata(source, text, replacement).replace(
-    /\{id="[^}]*\}/,
+    /\{id="[cs]1"[^}]*\}/,
     "",
   );
 }
@@ -401,6 +403,72 @@ suggestions:
     expect(save(source, replaceText("now", "later"))).toBe(
       source.replace("now", "later"),
     );
+  });
+
+  it.each([
+    ["bold", "a < b **x** y > z", ["a < b ", "bold: x", " y > z"]],
+    ["italic", "a < b _x_ y > z", ["a < b ", "italic: x", " y > z"]],
+    ["no spaces", "5<6 **x** > 3", ["5<6 ", "bold: x", " > 3"]],
+    [
+      "a later comment",
+      'a < b **x** {==y==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}',
+      ["a < b ", "bold: x", " ", "commentRef: y"],
+    ],
+  ])("shows formatting between a bare < and a later >: %s", (_name, line, shown) => {
+    const { doc } = criticMarkdownToEditorState(line);
+    const pieces = doc.content?.[0].content?.map((node) =>
+      [...(node.marks ?? []).map((mark) => mark.type), node.text].join(": "),
+    );
+
+    expect(pieces).toEqual(shown);
+  });
+
+  it.each([
+    ["bold", "a < b __x__ word\n"],
+    ["bold and escaped asterisks", "a < b __x__ \\*\\*y\\*\\* word\n"],
+    ["only escaped asterisks", "a < b \\*\\*x\\*\\* word\n"],
+    ["italic in a list item", "* a < b _x_ word\n* Two\n"],
+    [
+      "bold after an existing comment",
+      'a < b {==here==}{>>When?<<}{id="c9" by="user" at="2026-12-28T10:00:00.000Z"} __x__ word\n',
+    ],
+  ])("changes only the reviewed word on a line with a bare < and %s", (_name, source) => {
+    expect
+      .soft(saveWithFeedback(source, "word"))
+      .toBe(source.replace("word", "{==word==}{>>Why?<<}"));
+    expect
+      .soft(saveWithFeedback(source, "word", "term"))
+      .toBe(source.replace("word", "{~~word~>term~~}"));
+  });
+
+  it("shows a checkbox for a task that has no text yet", () => {
+    const source = "* [x] Ship\n* [ ] \n* [ ] Rest\n";
+    const tasks = criticMarkdownToEditorState(source).doc.content?.[0];
+
+    expect(tasks?.content?.map((task) => task.attrs?.checked)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(tasks?.content?.map(textOf)).toEqual(["Ship", "", "Rest"]);
+    expect(save(source, replaceText("Rest", "Sleep"))).toBe(
+      source.replace("Rest", "Sleep"),
+    );
+  });
+
+  it.each([
+    ["indented code right above text", "    open();\nThen rest.\n", "open();"],
+    ["fenced code", "```\nopen();\n```\n", "open();"],
+    [
+      "fenced code ending in a blank line",
+      "```\nopen();\n\n```\n",
+      "open();\n",
+    ],
+  ])("shows no extra line at the end of %s", (_name, source, code) => {
+    const [block] = criticMarkdownToEditorState(source).doc.content ?? [];
+
+    expect(block?.type).toBe("codeBlock");
+    expect(textOf(block ?? {})).toBe(code);
   });
 
   it("keeps hand-wrapped lines in an edited paragraph under a heading", () => {
