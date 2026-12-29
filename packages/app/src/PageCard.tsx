@@ -908,7 +908,30 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             return true;
           },
         },
-        handleDrop: (_view, event) => {
+        handleDrop: (view, event, _slice, moved) => {
+          if (interactionModeRef.current === "suggesting") {
+            const { doc, selection } = view.state;
+            const target = view.posAtCoords({
+              left: event.clientX,
+              top: event.clientY,
+            })?.pos;
+            const dropsInCode =
+              target !== undefined &&
+              touchesCode(doc, { from: target, to: target });
+            if (dropsInCode || (moved && touchesCode(doc, selection))) {
+              event.preventDefault();
+              // The hint opens at the cursor, so bring it to the code.
+              if (dropsInCode) {
+                view.dispatch(
+                  view.state.tr.setSelection(TextSelection.create(doc, target)),
+                );
+              }
+              view.focus();
+              setShowCodeSuggestionHint(true);
+              return true;
+            }
+          }
+
           const files = Array.from(event.dataTransfer?.files ?? []);
           if (files.length === 0) return false;
           event.preventDefault();

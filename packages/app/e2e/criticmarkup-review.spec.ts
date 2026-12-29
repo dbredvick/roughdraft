@@ -654,6 +654,55 @@ test.describe("CriticMarkup review flows", () => {
     await expect(hint).toBeHidden();
   });
 
+  test("doesn't let text be dragged into or out of a code block while suggesting @smoke", async ({
+    page,
+  }) => {
+    const source =
+      "Ask before changing the limit.\n\n```ts\nconst delay = 500;\n```\n\nThat is all.\n";
+    const filePath = writeProjectFile(projectDir, "code-drag.md", source);
+    const read = () => readProjectFile(projectDir, "code-drag.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    const hint = page.getByTestId("code-suggestion-hint");
+    const middleOf = async (word: string) => {
+      await selectRichText(page, word);
+      return page.evaluate(() => {
+        const box = getSelection()?.getRangeAt(0).getBoundingClientRect();
+        if (!box) throw new Error("Nothing is selected");
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      });
+    };
+
+    // Downwards, since the selection menu covers what is above the word.
+    for (const [word, target] of [
+      ["changing", "delay"],
+      ["500", "That"],
+    ] as const) {
+      const to = await middleOf(target);
+      const from = await middleOf(word);
+      await expect(hint).toBeHidden();
+      await page.mouse.move(from.x, from.y);
+      // Chrome on a Mac only drags text once the button has been held.
+      await page.mouse.down();
+      await page.waitForTimeout(300);
+      await page.mouse.move(to.x, to.y, { steps: 5 });
+      await page.mouse.up();
+      await expect.soft(hint).toBeVisible();
+      await expect
+        .soft(editor)
+        .toHaveText(
+          /^Ask before changing the limit\.const delay = 500;That is all\.$/,
+        );
+    }
+
+    // Once this is on disk, so is anything the drags would have written.
+    await selectRichText(page, "limit");
+    await page.keyboard.type("cap");
+    await expect.poll(read).toContain("{~~limit~>cap~~}");
+    expect(read().replace(/\{~~limit~>cap~~\}\{[^}]*\}/, "limit")).toBe(source);
+  });
+
   test("moves an old comment out of a code block only when the reader says it is one @smoke", async ({
     page,
   }) => {
