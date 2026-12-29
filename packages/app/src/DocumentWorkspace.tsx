@@ -741,6 +741,7 @@ export function DocumentWorkspace({
                         ({ value, label, Icon }) => (
                           <SelectItem
                             key={value}
+                            data-testid={`document-mode-${value}`}
                             value={value}
                             label={label}
                             className="text-[0.8rem]"

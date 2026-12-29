@@ -851,6 +851,19 @@ export function selectsText(selection: Selection): boolean {
   return !selection.empty && !(selection instanceof NodeSelection);
 }
 
+/** Whether any of this range is in a code block, which can't hold suggestions. */
+export function touchesCode(
+  doc: ProseMirrorNode,
+  { from, to }: { from: number; to: number },
+): boolean {
+  let found = false;
+  doc.nodesBetween(from, to, (node) => {
+    found ||= node.type.name === "codeBlock";
+    return !found;
+  });
+  return found;
+}
+
 export function createEditorExtensions(placeholder: string) {
   return [
     StarterKit.configure({

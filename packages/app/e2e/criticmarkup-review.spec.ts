@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import { runCli } from "../../server/src/cli";
 import {
@@ -9,6 +9,7 @@ import {
   removeMarkdownProject,
   richTextEditor,
   selectRichText,
+  richTextPoint,
   writeProjectFile,
 } from "./helpers";
 
@@ -21,6 +22,143 @@ test.describe("CriticMarkup review flows", () => {
 
   test.afterEach(() => {
     removeMarkdownProject(projectDir);
+  });
+
+  test.describe("right-click Paste", () => {
+    const source = "Ask before changing it.\n\n```js\nconst value = 1;\n```\n";
+
+    test.beforeEach(async ({ page }) => {
+      const path = writeProjectFile(projectDir, "paste.md", source);
+      await openMarkdownFile(page, path);
+      // Keep the clipboard local to this page, even with parallel workers.
+      await page.evaluate(() => {
+        navigator.clipboard.readText = async () => "PASTED";
+      });
+    });
+
+    async function rightClickWord(page: Page, word: string) {
+      const { x, y } = await selectRichText(page, word);
+      await page.mouse.click(x, y, { button: "right" });
+    }
+
+    test("saves a replacement suggestion @smoke", async ({ page }) => {
+      await rightClickWord(page, "changing");
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste-markdown"),
+      ).toBeDisabled();
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      const read = () => readProjectFile(projectDir, "paste.md");
+      await expect.poll(read).toContain("PASTED");
+      logE2eEvent("paste.saved", {
+        replacement: read().includes("{~~changing~>PASTED~~}"),
+      });
+      expect(read()).toContain("Ask before {~~changing~>PASTED~~}");
+    });
+
+    test("explains why code cannot be suggested and keeps the fence intact @smoke", async ({
+      page,
+    }) => {
+      await rightClickWord(page, "value");
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      await expect(page.getByTestId("code-suggestion-hint")).toBeVisible();
+      await expect(richTextEditor(page)).toContainText("const value = 1;");
+      expect(readProjectFile(projectDir, "paste.md")).toBe(source);
+    });
+
+    test("replaces the word directly in Editing mode @smoke", async ({
+      page,
+    }) => {
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-editing").click();
+      await rightClickWord(page, "changing");
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste-markdown"),
+      ).toBeEnabled();
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      await expect
+        .poll(() => readProjectFile(projectDir, "paste.md"))
+        .toBe(source.replace("changing", "PASTED"));
+    });
+
+    test("pastes formatted Markdown inline in Editing mode", async ({
+      page,
+    }) => {
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-editing").click();
+      await page.evaluate(() => {
+        navigator.clipboard.readText = async () => "**editing**";
+      });
+      await rightClickWord(page, "changing");
+      await page
+        .getByTestId("editor-context-menu-action-paste-markdown")
+        .click();
+      await expect
+        .poll(() => readProjectFile(projectDir, "paste.md"))
+        .toBe(source.replace("changing", "**editing**"));
+    });
+
+    test("keeps the selection ready for keyboard paste if clipboard access is denied", async ({
+      page,
+    }) => {
+      await page.evaluate(() => {
+        navigator.clipboard.readText = async () => {
+          throw new DOMException("Clipboard access denied", "NotAllowedError");
+        };
+      });
+      await rightClickWord(page, "changing");
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      await expect(
+        page.getByTestId("editor-context-menu-paste-error"),
+      ).toBeVisible();
+      await expect(richTextEditor(page)).toBeFocused();
+      expect(await page.evaluate(() => getSelection()?.toString())).toBe(
+        "changing",
+      );
+      expect(readProjectFile(projectDir, "paste.md")).toBe(source);
+    });
+
+    test("disables both paste actions in Viewing mode @smoke", async ({
+      page,
+    }) => {
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-viewing").click();
+      await richTextEditor(page).click({ button: "right" });
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste"),
+      ).toBeDisabled();
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste-markdown"),
+      ).toBeDisabled();
+    });
+  });
+
+  test("dragging selected text suggests both ends of the move @smoke", async ({
+    page,
+  }) => {
+    const source = "Move this word.\n\nPut it here.\n";
+    const path = writeProjectFile(projectDir, "move.md", source);
+    await openMarkdownFile(page, path, "rich-text");
+    const to = await richTextPoint(page, "here");
+    const from = await selectRichText(page, "word");
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    // Chromium on macOS needs a hold to drag the selection.
+    await page.waitForTimeout(300);
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+    const read = () => readProjectFile(projectDir, "move.md");
+    await expect.poll(read).not.toBe(source);
+    logE2eEvent("drag.saved", {
+      deletion: read().includes("{--word--}"),
+      addition: read().includes("{++word++}"),
+    });
+    expect(read()).toContain("Move this {--word--}");
+    expect(read()).toContain("Put it he{++word++}");
+    const suggestions = extractRoughdraftReviewIndex(read()).items;
+    expect(suggestions).toHaveLength(2);
+    expect(suggestions[0].id).not.toBe(suggestions[1].id);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(read).toBe(source);
   });
 
   test("answers, resolves and reopens a whole-document comment in a narrow window @smoke", async ({
