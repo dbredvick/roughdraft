@@ -1,14 +1,16 @@
 import { Editor } from "@tiptap/core";
-import type { Mark as ProseMirrorMark } from "@tiptap/pm/model";
-import { TextSelection } from "@tiptap/pm/state";
+import {
+  type EditorState,
+  TextSelection,
+  type Transaction,
+} from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import {
-  createCriticChange,
   criticMarkdownToEditorState,
   editorStateToCriticMarkdown,
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
-import { suggestContent } from "./suggesting-mode";
+import { suggestContent, suggestDeletion } from "./suggesting-mode";
 
 /**
  * Helper: build a tiptap Editor in JSDOM with the standard Roughdraft
@@ -42,7 +44,6 @@ function suggestingType(editor: Editor, text: string) {
 function suggestingBackspace(editor: Editor) {
   const { state } = editor.view;
   const { selection } = state;
-  const criticMarkType = state.schema.marks.criticChange;
   let from = selection.from;
   const to = selection.to;
 
@@ -52,48 +53,7 @@ function suggestingBackspace(editor: Editor) {
 
   if (from === to) return;
 
-  const isAdditionKind = (m: ProseMirrorMark) =>
-    m.type === criticMarkType &&
-    (m.attrs.kind === "addition" || m.attrs.kind === "substitution-new");
-
-  type Segment = { from: number; to: number; isAddition: boolean };
-  const segments: Segment[] = [];
-  state.doc.nodesBetween(from, to, (node, pos) => {
-    if (!node.isText) return;
-    const segFrom = Math.max(pos, from);
-    const segTo = Math.min(pos + node.nodeSize, to);
-    if (segFrom >= segTo) return;
-    const isAdd = node.marks.some(isAdditionKind);
-    const prev = segments[segments.length - 1];
-    if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-      prev.to = segTo;
-    } else {
-      segments.push({ from: segFrom, to: segTo, isAddition: isAdd });
-    }
-  });
-
-  const tr = state.tr;
-
-  for (const seg of [...segments].reverse()) {
-    if (seg.isAddition) {
-      tr.delete(seg.from, seg.to);
-    } else {
-      const isReusableDeletion = (m: ProseMirrorMark) =>
-        m.type === criticMarkType && m.attrs.kind === "deletion";
-
-      const deletionMark =
-        state.doc
-          .resolve(seg.from)
-          .nodeBefore?.marks.find(isReusableDeletion) ??
-        state.doc.resolve(seg.to).nodeAfter?.marks.find(isReusableDeletion) ??
-        criticMarkType.create(
-          createCriticChange("deletion", undefined, { existingChanges: [] }),
-        );
-
-      tr.addMark(seg.from, seg.to, deletionMark);
-    }
-  }
-
+  const tr = suggestDeletion(state, from, to);
   const mappedPos = tr.mapping.map(from, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -109,7 +69,6 @@ function suggestingBackspace(editor: Editor) {
 function suggestingCtrlBackspace(editor: Editor) {
   const { state } = editor.view;
   const { selection } = state;
-  const criticMarkType = state.schema.marks.criticChange;
 
   const $pos = state.doc.resolve(selection.from);
   const blockStart = $pos.start($pos.depth);
@@ -123,46 +82,7 @@ function suggestingCtrlBackspace(editor: Editor) {
 
   if (from === to) return;
 
-  const isAdditionKind = (m: ProseMirrorMark) =>
-    m.type === criticMarkType &&
-    (m.attrs.kind === "addition" || m.attrs.kind === "substitution-new");
-
-  type Segment = { from: number; to: number; isAddition: boolean };
-  const segments: Segment[] = [];
-  state.doc.nodesBetween(from, to, (node, pos) => {
-    if (!node.isText) return;
-    const segFrom = Math.max(pos, from);
-    const segTo = Math.min(pos + node.nodeSize, to);
-    if (segFrom >= segTo) return;
-    const isAdd = node.marks.some(isAdditionKind);
-    const prev = segments[segments.length - 1];
-    if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-      prev.to = segTo;
-    } else {
-      segments.push({ from: segFrom, to: segTo, isAddition: isAdd });
-    }
-  });
-
-  const tr = state.tr;
-
-  for (const seg of [...segments].reverse()) {
-    if (seg.isAddition) {
-      tr.delete(seg.from, seg.to);
-    } else {
-      const isReusableDeletion = (m: ProseMirrorMark) =>
-        m.type === criticMarkType && m.attrs.kind === "deletion";
-      const deletionMark =
-        state.doc
-          .resolve(seg.from)
-          .nodeBefore?.marks.find(isReusableDeletion) ??
-        state.doc.resolve(seg.to).nodeAfter?.marks.find(isReusableDeletion) ??
-        criticMarkType.create(
-          createCriticChange("deletion", undefined, { existingChanges: [] }),
-        );
-      tr.addMark(seg.from, seg.to, deletionMark);
-    }
-  }
-
+  const tr = suggestDeletion(state, from, to);
   const mappedPos = tr.mapping.map(from, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -175,7 +95,6 @@ function suggestingCtrlBackspace(editor: Editor) {
 function suggestingCtrlDelete(editor: Editor) {
   const { state } = editor.view;
   const { selection } = state;
-  const criticMarkType = state.schema.marks.criticChange;
 
   const from = selection.from;
   const $pos = state.doc.resolve(selection.to);
@@ -189,46 +108,7 @@ function suggestingCtrlDelete(editor: Editor) {
 
   if (from === to) return;
 
-  const isAdditionKind = (m: ProseMirrorMark) =>
-    m.type === criticMarkType &&
-    (m.attrs.kind === "addition" || m.attrs.kind === "substitution-new");
-
-  type Segment = { from: number; to: number; isAddition: boolean };
-  const segments: Segment[] = [];
-  state.doc.nodesBetween(from, to, (node, pos) => {
-    if (!node.isText) return;
-    const segFrom = Math.max(pos, from);
-    const segTo = Math.min(pos + node.nodeSize, to);
-    if (segFrom >= segTo) return;
-    const isAdd = node.marks.some(isAdditionKind);
-    const prev = segments[segments.length - 1];
-    if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-      prev.to = segTo;
-    } else {
-      segments.push({ from: segFrom, to: segTo, isAddition: isAdd });
-    }
-  });
-
-  const tr = state.tr;
-
-  for (const seg of [...segments].reverse()) {
-    if (seg.isAddition) {
-      tr.delete(seg.from, seg.to);
-    } else {
-      const isReusableDeletion = (m: ProseMirrorMark) =>
-        m.type === criticMarkType && m.attrs.kind === "deletion";
-      const deletionMark =
-        state.doc
-          .resolve(seg.from)
-          .nodeBefore?.marks.find(isReusableDeletion) ??
-        state.doc.resolve(seg.to).nodeAfter?.marks.find(isReusableDeletion) ??
-        criticMarkType.create(
-          createCriticChange("deletion", undefined, { existingChanges: [] }),
-        );
-      tr.addMark(seg.from, seg.to, deletionMark);
-    }
-  }
-
+  const tr = suggestDeletion(state, from, to);
   const mappedPos = tr.mapping.map(to, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -247,48 +127,10 @@ function suggestingCut(editor: Editor) {
   const { selection } = state;
   if (selection.empty) return;
 
-  const criticMarkType = state.schema.marks.criticChange;
   const from = selection.from;
   const to = selection.to;
 
-  const isAdditionKind = (m: ProseMirrorMark) =>
-    m.type === criticMarkType &&
-    (m.attrs.kind === "addition" || m.attrs.kind === "substitution-new");
-
-  type Segment = { from: number; to: number; isAddition: boolean };
-  const segments: Segment[] = [];
-  state.doc.nodesBetween(from, to, (node, pos) => {
-    if (!node.isText) return;
-    const segFrom = Math.max(pos, from);
-    const segTo = Math.min(pos + node.nodeSize, to);
-    if (segFrom >= segTo) return;
-    const isAdd = node.marks.some(isAdditionKind);
-    const prev = segments[segments.length - 1];
-    if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-      prev.to = segTo;
-    } else {
-      segments.push({ from: segFrom, to: segTo, isAddition: isAdd });
-    }
-  });
-
-  const tr = state.tr;
-  for (const seg of [...segments].reverse()) {
-    if (seg.isAddition) {
-      tr.delete(seg.from, seg.to);
-    } else {
-      const isReusableDeletion = (m: ProseMirrorMark) =>
-        m.type === criticMarkType && m.attrs.kind === "deletion";
-      const deletionMark =
-        state.doc
-          .resolve(seg.from)
-          .nodeBefore?.marks.find(isReusableDeletion) ??
-        state.doc.resolve(seg.to).nodeAfter?.marks.find(isReusableDeletion) ??
-        criticMarkType.create(
-          createCriticChange("deletion", undefined, { existingChanges: [] }),
-        );
-      tr.addMark(seg.from, seg.to, deletionMark);
-    }
-  }
+  const tr = suggestDeletion(state, from, to);
   editor.view.dispatch(tr.scrollIntoView());
 }
 
@@ -653,8 +495,12 @@ describe("suggesting mode in commented text", () => {
       "{$1$2}",
     );
 
-  /** Types X over the text between the brackets, or at the caret in `[]`. */
-  function typeX(markdown: string, place: string) {
+  /** Saves an edit to the text between the brackets, or at a caret in `[]`. */
+  function edit(
+    markdown: string,
+    place: string,
+    run: (state: EditorState, from: number, to: number) => Transaction,
+  ) {
     const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
     const editor = new Editor({
       element: document.createElement("div"),
@@ -665,8 +511,7 @@ describe("suggesting mode in commented text", () => {
     const to = place.indexOf("]");
     expect(editor.state.doc.textContent).toBe(place.replace(/[[\]]/g, ""));
 
-    const content = [editor.schema.text("X")];
-    editor.view.dispatch(suggestContent(editor.state, from, to, content).tr);
+    editor.view.dispatch(run(editor.state, from, to));
     const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
     editor.destroy();
 
@@ -676,6 +521,14 @@ describe("suggesting mode in commented text", () => {
     );
     return shorten(saved);
   }
+
+  const typeX = (markdown: string, place: string) =>
+    edit(
+      markdown,
+      place,
+      (state, from, to) =>
+        suggestContent(state, from, to, [state.schema.text("X")]).tr,
+    );
 
   it.each([
     [
@@ -718,14 +571,45 @@ describe("suggesting mode in commented text", () => {
     );
   });
 
-  it("writes both comments once when a replacement runs from one to the other", () => {
-    expect(
-      typeX(
-        "{==one two==}{>>Why?<<}{c1} {==three four==}{>>How?<<}{c2}\n",
-        "one [two three] four",
-      ),
-    ).toBe(
-      "{==one {~~two three~>X~~}{s1}==}{>>Why?<<}{c1} {==four==}{>>How?<<}{c2}\n",
-    );
+  describe("from one comment into the next", () => {
+    const twoComments =
+      "{==one two==}{>>Why?<<}{c1} {==three four==}{>>How?<<}{c2}\n";
+    const deleted =
+      "{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={--three--}{s2} four==}{>>How?<<}{c2}\n";
+
+    it("splits a replacement so both comments keep their words", () => {
+      expect(typeX(twoComments, "one [two three] four")).toBe(
+        "{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={~~three~>X~~}{s2} four==}{>>How?<<}{c2}\n",
+      );
+    });
+
+    it("splits a deletion so both comments keep their words", () => {
+      expect(edit(twoComments, "one [two three] four", suggestDeletion)).toBe(
+        deleted,
+      );
+    });
+
+    it("starts a second deletion when deleting a character at a time", () => {
+      const deleteForward = (state: EditorState, from: number, to: number) => {
+        let next = state;
+        const all = state.tr;
+        for (let position = from; position < to; position += 1) {
+          const tr = suggestDeletion(next, position, position + 1);
+          for (const step of tr.steps) all.step(step);
+          next = next.apply(tr);
+        }
+        return all;
+      };
+
+      expect(edit(twoComments, "one [two three] four", deleteForward)).toBe(
+        deleted,
+      );
+    });
+
+    it("keeps one deletion when both comments are deleted whole", () => {
+      expect(edit(twoComments, "[one two three four]", suggestDeletion)).toBe(
+        "{--one two three four--}{s1}{>>Why?<<}{c1}{>>How?<<}{c2}\n",
+      );
+    });
   });
 });

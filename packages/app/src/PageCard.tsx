@@ -53,9 +53,11 @@ import {
 } from "./storage";
 import { createDraftRecovery, DraftRecoveryDialog } from "./DraftRecovery";
 import {
+  createRemovals,
   getDocumentCriticChanges,
   insertSuggestion,
   suggestContent,
+  suggestDeletion,
 } from "./suggesting-mode";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
@@ -318,29 +320,6 @@ function addCommentIdsToAnchor(
 
   editor.view.dispatch(tr);
   return true;
-}
-
-function getReusableSuggestionDeletionMark(
-  editor: Editor,
-  from: number,
-  to: number,
-): ProseMirrorMark | null {
-  const markType = editor.state.schema.marks.criticChange;
-  if (!markType) return null;
-
-  const isReusableDeletionMark = (mark: ProseMirrorMark) =>
-    mark.type === markType && mark.attrs.kind === "deletion";
-  const beforeRange = editor.state.doc
-    .resolve(from)
-    .nodeBefore?.marks.find(isReusableDeletionMark);
-
-  if (beforeRange) return beforeRange;
-
-  return (
-    editor.state.doc
-      .resolve(to)
-      .nodeAfter?.marks.find(isReusableDeletionMark) ?? null
-  );
 }
 
 function getDocumentCriticChangeRailItems(
@@ -758,8 +737,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             if (interactionModeRef.current !== "suggesting") return false;
 
             const { selection } = view.state;
-            const currentEditor = editorRef.current;
-            if (selection.empty || !currentEditor) return false;
+            if (selection.empty) return false;
 
             event.preventDefault();
             const { dom, text } = view.serializeForClipboard(
@@ -768,58 +746,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             event.clipboardData?.setData("text/html", dom.innerHTML);
             event.clipboardData?.setData("text/plain", text);
 
-            const { from, to } = selection;
-            const criticMarkType = view.state.schema.marks.criticChange;
-            const isAdditionKind = (m: ProseMirrorMark) =>
-              m.type === criticMarkType &&
-              (m.attrs.kind === "addition" ||
-                m.attrs.kind === "substitution-new");
-
-            type Segment = {
-              from: number;
-              to: number;
-              isAddition: boolean;
-            };
-            const segments: Segment[] = [];
-            view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!isReviewable(node)) return;
-              const segFrom = Math.max(pos, from);
-              const segTo = Math.min(pos + node.nodeSize, to);
-              if (segFrom >= segTo) return;
-              const isAdd = node.marks.some(isAdditionKind);
-              const prev = segments[segments.length - 1];
-              if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-                prev.to = segTo;
-              } else {
-                segments.push({
-                  from: segFrom,
-                  to: segTo,
-                  isAddition: isAdd,
-                });
-              }
-            });
-
-            const tr = view.state.tr;
-            for (const seg of [...segments].reverse()) {
-              if (seg.isAddition) {
-                tr.delete(seg.from, seg.to);
-              } else {
-                const deletionMark =
-                  getReusableSuggestionDeletionMark(
-                    currentEditor,
-                    seg.from,
-                    seg.to,
-                  ) ??
-                  view.state.schema.marks.criticChange.create(
-                    createCriticChange("deletion", undefined, {
-                      existingChanges: getDocumentCriticChanges(
-                        currentEditor.state.doc,
-                      ),
-                    }),
-                  );
-                tr.addMark(seg.from, seg.to, deletionMark);
-              }
-            }
+            const tr = suggestDeletion(
+              view.state,
+              selection.from,
+              selection.to,
+            );
             view.dispatch(tr.scrollIntoView());
             return true;
           },
@@ -911,9 +842,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
           if (event.key !== "Backspace" && event.key !== "Delete") return false;
 
-          const currentEditor = editorRef.current;
-          if (!currentEditor) return false;
-
           const { selection } = view.state;
           let from = selection.from;
           let to = selection.to;
@@ -963,59 +891,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
           event.preventDefault();
 
-          const criticMarkType = view.state.schema.marks.criticChange;
-          const isAdditionKind = (m: ProseMirrorMark) =>
-            m.type === criticMarkType &&
-            (m.attrs.kind === "addition" ||
-              m.attrs.kind === "substitution-new");
-
-          // Collect segments, distinguishing suggested-insertion text
-          // from original text so we can delete the former and mark the
-          // latter.
-          type Segment = {
-            from: number;
-            to: number;
-            isAddition: boolean;
-          };
-          const segments: Segment[] = [];
-          view.state.doc.nodesBetween(from, to, (node, pos) => {
-            if (!isReviewable(node)) return;
-            const segFrom = Math.max(pos, from);
-            const segTo = Math.min(pos + node.nodeSize, to);
-            if (segFrom >= segTo) return;
-            const isAdd = node.marks.some(isAdditionKind);
-            const prev = segments[segments.length - 1];
-            if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-              prev.to = segTo;
-            } else {
-              segments.push({ from: segFrom, to: segTo, isAddition: isAdd });
-            }
-          });
-
-          const tr = view.state.tr;
-
-          // Process right-to-left so earlier positions stay valid.
-          for (const seg of [...segments].reverse()) {
-            if (seg.isAddition) {
-              tr.delete(seg.from, seg.to);
-            } else {
-              const deletionMark =
-                getReusableSuggestionDeletionMark(
-                  currentEditor,
-                  seg.from,
-                  seg.to,
-                ) ??
-                view.state.schema.marks.criticChange.create(
-                  createCriticChange("deletion", undefined, {
-                    existingChanges: getDocumentCriticChanges(
-                      currentEditor.state.doc,
-                    ),
-                  }),
-                );
-              tr.addMark(seg.from, seg.to, deletionMark);
-            }
-          }
-
+          const tr = suggestDeletion(view.state, from, to);
           const basePos = event.key === "Backspace" ? from : to;
           const mappedPos = tr.mapping.map(basePos, -1);
           tr.setSelection(TextSelection.create(tr.doc, mappedPos));
@@ -1319,11 +1195,24 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     const currentEditor = editorRef.current;
     if (!currentEditor || currentEditor.state.selection.empty) return;
 
-    const change = createCriticChange("deletion", undefined, {
-      existingChanges: getDocumentCriticChanges(currentEditor.state.doc),
-    });
-
-    currentEditor.chain().focus().setCriticChange(change).run();
+    currentEditor
+      .chain()
+      .focus()
+      .command(({ tr, state }) => {
+        // Selected table cells are a range each.
+        for (const { $from, $to } of state.selection.ranges) {
+          const range = { from: $from.pos, to: $to.pos };
+          for (const removal of createRemovals(tr.doc, range, "deletion")) {
+            tr.addMark(
+              removal.from,
+              removal.to,
+              state.schema.marks.criticChange.create(removal.change),
+            );
+          }
+        }
+        return true;
+      })
+      .run();
     emitMarkdownChange();
     refreshCriticChanges();
   }, [emitMarkdownChange, refreshCriticChanges]);
@@ -1367,29 +1256,31 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     }
 
     const { from, to } = draftSuggestion;
-    const change = createCriticChange("substitution-old", undefined, {
-      existingChanges: getDocumentCriticChanges(currentEditor.state.doc),
-    });
+    const removals = createRemovals(
+      currentEditor.state.doc,
+      { from, to },
+      "substitution-old",
+    );
 
     currentEditor
       .chain()
       .focus()
-      .setTextSelection({ from, to })
-      .setCriticChange(change)
       .command(({ tr, state }) => {
-        insertSuggestion(
-          tr,
-          to,
-          [state.schema.text(nextText)],
-          state.schema.marks.criticChange.create({
-            ...change,
-            kind: "substitution-new",
-          }),
-        );
+        const { criticChange } = state.schema.marks;
+        for (const { change, ...range } of removals) {
+          tr.addMark(range.from, range.to, criticChange.create(change));
+          if (change.kind !== "substitution-old") continue;
+          insertSuggestion(
+            tr,
+            range.to,
+            [state.schema.text(nextText)],
+            criticChange.create({ ...change, kind: "substitution-new" }),
+          );
+        }
         return true;
       })
       .run();
-    setSelectedChangeId(change.changeId);
+    setSelectedChangeId(removals.at(-1)?.change.changeId ?? null);
     setDraftSuggestion(null);
     emitMarkdownChange();
     refreshCriticChanges();

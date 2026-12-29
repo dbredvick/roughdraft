@@ -585,6 +585,41 @@ test.describe("CriticMarkup review flows", () => {
       await expectHealthy(filePath);
     });
 
+    test("keeps two comments on their own words when a replacement crosses them @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `{==Use one two==}{>>Why?<<}{id="c1" ${by}} {==three four.==}{>>How?<<}{id="c2" ${by}}\n`,
+      );
+      await selectRichText(page, "Use one two");
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeVisible();
+      await page.keyboard.press("ArrowRight");
+      for (const _ of "two") await page.keyboard.press("ArrowLeft");
+      for (const _ of "two three")
+        await page.keyboard.press("Shift+ArrowRight");
+      await page.keyboard.type("23");
+
+      await expect.poll(read).toContain("~>23~~}");
+      expect(text()).toBe(
+        "{==Use one {--two--}{s1}==}{>>Why?<<}{c1} {=={~~three~>23~~}{s2} four.==}{>>How?<<}{c2}\n",
+      );
+      await expectHealthy(filePath);
+
+      await page.reload();
+      await expect(page.getByTestId("suggestion-thread-s1")).toContainText(
+        "two",
+      );
+      await expect(page.getByTestId("suggestion-thread-s2")).toContainText(
+        "Replace:",
+      );
+      const rail = page.getByTestId("document-review-rail");
+      await expect(rail.getByText("Why?")).toHaveCount(1);
+      await expect(rail.getByText("How?")).toHaveCount(1);
+    });
+
     test("writes the comment once when a suggestion in it gets a reply @smoke", async ({
       page,
     }) => {

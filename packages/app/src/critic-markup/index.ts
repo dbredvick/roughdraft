@@ -1681,17 +1681,10 @@ function nestSuggestionComments(
     content: pieces.flatMap(({ key, nodes, ids }, index) => {
       const before = pieces[index - 1]?.ids ?? [];
       const after = pieces[index + 1]?.ids ?? [];
-      let shared = ids;
-      let own: string[] = [];
-      if (key) {
-        own = ids.filter((id) => !before.includes(id) && !after.includes(id));
-        shared = ids.filter((id) => before.includes(id));
-        // Highlights can't overlap. Where one comment ends on a suggestion and
-        // another starts on it, the second starts after it instead.
-        if (shared.every((id) => after.includes(id))) {
-          shared = ids.filter((id) => !own.includes(id));
-        }
-      }
+      const own = key
+        ? ids.filter((id) => !before.includes(id) && !after.includes(id))
+        : [];
+      let shared = ids.filter((id) => !own.includes(id));
       // Neighbors with the same comments only join up if the order matches.
       if (
         shared.length === lastShared.length &&
