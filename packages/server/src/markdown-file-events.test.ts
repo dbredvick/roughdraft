@@ -197,6 +197,21 @@ describe("changes to an open Markdown file", () => {
     expect(await firstChanges(2)).toEqual([MISSING, await currentChange()]);
   });
 
+  it("reports an edit that keeps the size and modified time of the file", async () => {
+    // Once it has read the file, the watcher notices the next edit.
+    await interfereWithWatcherRead((read) => read());
+    const [before] = await firstChanges(1);
+
+    const { atime, mtime } = fs.statSync(planPath);
+    const replacement = path.join(projectDir, "replacement.md");
+    const content = fs.readFileSync(planPath, "utf8");
+    fs.writeFileSync(replacement, content.replace("Plan", "Nalp"));
+    fs.utimesSync(replacement, atime, mtime);
+    fs.renameSync(replacement, planPath);
+
+    expect(await firstChanges(2)).toEqual([before, await currentChange()]);
+  });
+
   it("keeps serving other documents after a file disappears during a read", async () => {
     await interfereWithWatcherRead(deleteAfter);
     await firstChanges(1);

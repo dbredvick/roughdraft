@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Express, Request, Response } from "express";
+import { watchFileVersion } from "./file-versions.js";
 import { artifactSourceSnapshot } from "./html-artifact-parts.js";
 import {
   addHtmlReviewReply,
@@ -22,6 +23,7 @@ import { servableProjectFile } from "./project-files.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bridgePath = path.resolve(__dirname, "../bridge/html-artifact-bridge.js");
 
+const HTML_ARTIFACT_POLL_MS = 300;
 const ARTIFACT_FRAME_ROUTE = "/api/html-artifact/frame";
 
 /**
@@ -125,17 +127,6 @@ function titleFromHtml(html: string, fallback: string): string {
   return title || fallback;
 }
 
-function versionOf(filePath: string): string {
-  try {
-    const content = fs.readFileSync(filePath);
-    const stats = fs.statSync(filePath);
-    const hash = crypto.createHash("sha256").update(content).digest("hex");
-    return `${stats.mtimeMs}:${stats.size}:${hash}`;
-  } catch {
-    return "missing";
-  }
-}
-
 function htmlArtifactPayload(target: ArtifactTarget): HtmlArtifactPayload {
   const review = readHtmlReview(target.absolutePath);
   const html = reviewedHtml(target.absolutePath, review);
@@ -220,38 +211,28 @@ export function registerHtmlArtifactRoutes(
     res.write("retry: 1000\n\n");
     res.write("event: connected\ndata: {}\n\n");
 
-    const reviewPath = htmlReviewPathFor(target.absolutePath);
-    const watched: Array<[string, "artifact" | "review"]> = [
-      [target.absolutePath, "artifact"],
-      [reviewPath, "review"],
-    ];
-    const listeners = watched.map(([filePath, kind]) => {
-      const listener = (current: fs.Stats, previous: fs.Stats) => {
-        if (
-          current.mtimeMs === previous.mtimeMs &&
-          current.size === previous.size &&
-          current.nlink === previous.nlink
-        ) {
-          return;
-        }
+    const watch = (filePath: string, kind: "artifact" | "review") =>
+      watchFileVersion(filePath, HTML_ARTIFACT_POLL_MS, (version) => {
         res.write(
           `event: change\ndata: ${JSON.stringify({
             kind,
-            exists: current.nlink > 0,
-            version: versionOf(filePath),
+            exists: version !== null,
+            version: version ?? "missing",
           })}\n\n`,
         );
-      };
-      fs.watchFile(filePath, { interval: 300 }, listener);
-      return [filePath, listener] as const;
-    });
+      });
+    const stopWatchingArtifact = watch(target.absolutePath, "artifact");
+    // Usually not there until the first comment.
+    const stopWatchingReview = watch(
+      htmlReviewPathFor(target.absolutePath),
+      "review",
+    );
     const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
 
     req.on("close", () => {
       clearInterval(keepAlive);
-      for (const [filePath, listener] of listeners) {
-        fs.unwatchFile(filePath, listener);
-      }
+      stopWatchingArtifact();
+      stopWatchingReview();
     });
   });
 
