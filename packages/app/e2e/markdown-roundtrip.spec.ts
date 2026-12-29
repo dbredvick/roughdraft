@@ -670,8 +670,12 @@ test.describe("markdown round-trips", () => {
     await page.keyboard.press("ControlOrMeta+x");
     await expect.poll(saved).toContain(`See {--${badge}--} today.`);
 
+    // The browser reports the click's new cursor position a moment later. The
+    // badge's link popover closes once the editor has it.
+    const popover = page.getByTestId("link-popover");
+    await expect(popover).toBeVisible();
     await editor.getByText("Moved:").click();
-    await page.keyboard.press("End");
+    await expect(popover).toBeHidden();
     await page.keyboard.press("ControlOrMeta+v");
     await expect
       .poll(saved)
