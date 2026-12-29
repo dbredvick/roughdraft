@@ -139,6 +139,21 @@ interface CodeEditorSurfaceProps {
   onMarkdownChange: (markdown: string) => void;
 }
 
+/** What a draft shows of the document: the text it replaces, or its place. */
+function getDraftSourceText(
+  doc: ProseMirrorNode,
+  { type, from, to }: Pick<DraftSuggestionState, "type" | "from" | "to">,
+) {
+  if (type === "replacement") return doc.textBetween(from, to, "\n");
+  const before = doc.textBetween(Math.max(1, from - 24), from, " ");
+  const after = doc.textBetween(
+    from,
+    Math.min(doc.content.size, from + 24),
+    " ",
+  );
+  return `${before}▮${after}`.trim();
+}
+
 /** Stands in for an image, so offsets in the text match the document's. */
 const IMAGE_CHARACTER = "\ufffc";
 
@@ -201,12 +216,7 @@ function getSelectionCriticChangeIds(editor: Editor | null): string[] {
   const changeIds = new Set<string>();
 
   if (empty) {
-    // Phones put the cursor at the nearest end of the word that was tapped, so
-    // touching either end of a suggestion counts.
-    const { nodeBefore, nodeAfter } = $from;
-    for (const mark of [nodeBefore, nodeAfter].flatMap(
-      (node) => node?.marks ?? [],
-    )) {
+    for (const mark of $from.marks()) {
       if (mark.type.name !== "criticChange") continue;
       if (typeof mark.attrs.changeId === "string") {
         changeIds.add(mark.attrs.changeId);
@@ -1298,15 +1308,16 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           return;
         }
         cursorMovedByEditRef.current = true;
-        // The document can be edited while a suggestion is being written.
-        const { mapping } = transaction;
+        // The document can be edited while a suggestion is being written. Keep
+        // showing what it will replace, or where it goes if that's deleted.
+        const { mapping, doc } = transaction;
         setDraftSuggestion((current) => {
           if (!current) return current;
           const from = mapping.map(current.from, 1);
           const to = Math.max(from, mapping.map(current.to, -1));
-          return from === current.from && to === current.to
-            ? current
-            : { ...current, from, to };
+          const type = from === to ? "insertion" : current.type;
+          const sourceText = getDraftSourceText(doc, { type, from, to });
+          return { ...current, type, from, to, sourceText };
         });
       },
       onUpdate: ({ transaction }) => {
@@ -1488,16 +1499,17 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     };
 
     // Moving the cursor into a highlight opens its thread by itself. This is
-    // for a tap that doesn't move it. Redrawing the highlight any sooner would
-    // put the cursor back before the editor had seen it move.
+    // for a tap that doesn't. Redrawing the highlight any sooner would put the
+    // cursor back before the editor had seen it move.
     const handleClick = (event: MouseEvent) => {
+      // Phones put the cursor at the nearest end of the word that was tapped,
+      // which is just outside a one-word suggestion.
       const nextChangeId = getChangeIdAt(event.target);
-      if (
-        nextChangeId &&
-        getSelectionCriticChangeIds(editor).includes(nextChangeId)
-      ) {
-        setSelectedChangeId(nextChangeId);
-        setDockedChangeId(nextChangeId);
+      if (nextChangeId) {
+        requestAnimationFrame(() => {
+          setSelectedChangeId(nextChangeId);
+          setDockedChangeId(nextChangeId);
+        });
       }
 
       const nextCommentId = getPreferredCommentId(
@@ -1606,12 +1618,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (!currentEditor || currentEditor.state.selection.empty) return;
 
     const { from, to } = currentEditor.state.selection;
+    const target = { type: "replacement", from, to } as const;
     setDraftSuggestion({
+      ...target,
       startedAt: Date.now(),
-      type: "replacement",
-      from,
-      to,
-      sourceText: currentEditor.state.doc.textBetween(from, to, "\n"),
+      sourceText: getDraftSourceText(currentEditor.state.doc, target),
       text: "",
     });
   }, []);
@@ -1635,11 +1646,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       return;
     }
 
-    // Also when the text to replace was deleted in the meantime.
-    if (
-      draftSuggestion.type === "insertion" ||
-      draftSuggestion.from === draftSuggestion.to
-    ) {
+    if (draftSuggestion.type === "insertion") {
       const change = createCriticChange("addition", undefined, {
         existingChanges: getDocumentCriticChanges(currentEditor),
       });
@@ -1694,23 +1701,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (!currentEditor) return;
 
     const { from } = currentEditor.state.selection;
-    const before = currentEditor.state.doc.textBetween(
-      Math.max(1, from - 24),
-      from,
-      " ",
-    );
-    const after = currentEditor.state.doc.textBetween(
-      from,
-      Math.min(currentEditor.state.doc.content.size, from + 24),
-      " ",
-    );
-
+    const target = { type: "insertion", from, to: from } as const;
     setDraftSuggestion({
+      ...target,
       startedAt: Date.now(),
-      type: "insertion",
-      from,
-      to: from,
-      sourceText: `${before}▮${after}`.trim(),
+      sourceText: getDraftSourceText(currentEditor.state.doc, target),
       text: "",
     });
   }, []);
@@ -2151,6 +2146,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             <CommentDock
               className={narrowOnlyClass}
               editor={editor}
+              activeThread={
+                dockedSuggestion?.changeId ?? activeStandaloneCommentIds[0]
+              }
               open={
                 Boolean(draftSuggestion || dockedSuggestion) ||
                 activeStandaloneCommentIds.length > 0

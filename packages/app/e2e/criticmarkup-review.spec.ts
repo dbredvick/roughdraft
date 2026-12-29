@@ -331,6 +331,83 @@ test.describe("CriticMarkup review flows", () => {
     );
   });
 
+  test("shows what a suggestion will replace as that text is edited and deleted @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "lunch.md",
+      "# Lunch\n\nOrder by ten.\n",
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+
+    const box = page.getByTestId("document-comment-fallback");
+    await selectRichText(page, "Order by");
+    await richTextEditor(page)
+      .getByText("Order by ten.")
+      .click({ button: "right", position: { x: 20, y: 10 } });
+    await page
+      .getByTestId("editor-context-menu-action-suggest-replacement")
+      .click();
+    await page.keyboard.type("Eat");
+    await expect(box).toContainText("Order by");
+
+    await selectRichText(page, "der");
+    await page.keyboard.type("ders");
+    await expect(box).toContainText("ReplacementOrders by");
+
+    // With nothing left to replace, it says where the words will go instead.
+    await selectRichText(page, "Orders by");
+    await page.keyboard.press("Backspace");
+    await expect(box).toContainText("InsertionLunch ▮ ten.");
+    await expect(box.getByTestId("draft-suggestion-editor")).toHaveValue("Eat");
+    await box.getByTestId("draft-suggestion-action-apply").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "lunch.md"))
+      .toContain("\n{++Eat++}");
+  });
+
+  test("moves a suggestion clear of a card that's already open in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-plan.md",
+      Array.from(
+        { length: 40 },
+        (_, index) => `Order {++lunch ${index + 1}.++}{#s${index + 1}}\n`,
+      ).join("\n"),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const box = page.getByTestId("document-comment-fallback");
+    const first = richTextEditor(page).getByText("lunch 11.");
+    const second = richTextEditor(page).getByText("lunch 21.");
+    await first.click();
+    await expect(box).toContainText("lunch 11.");
+    await expectAboveBox(first, box);
+    const boxTop = async () => (await box.boundingBox())?.y ?? Number.NaN;
+    const secondTop = async () => (await second.boundingBox())?.y ?? Number.NaN;
+    const openedAt = await boxTop();
+
+    // Only the tops of its letters show above the box.
+    const showing = 8;
+    await page.mouse.move(200, 100);
+    await page.mouse.wheel(0, (await secondTop()) - openedAt + showing);
+    await expect
+      .poll(async () => Math.abs((await secondTop()) + showing - openedAt))
+      .toBeLessThan(2);
+
+    await second.click({ position: { x: 20, y: 3 } });
+    await expect(box).toContainText("lunch 21.");
+    expect(await boxTop(), "both cards are as tall").toBe(openedAt);
+    await expectAboveBox(second, box);
+  });
+
   test("opens a suggestion typed in a narrow window only when you tap it @smoke", async ({
     page,
   }) => {
