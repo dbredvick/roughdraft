@@ -728,6 +728,19 @@ export function getCommentDescendantIds(
   return descendantIds;
 }
 
+/**
+ * Reads what is inside a marker. Marked leaves out a line break at the end, as
+ * at the end of a paragraph, but here the line goes on after the marker.
+ */
+function markerTokens(lexer: TokenizerThis["lexer"], text: string): Token[] {
+  const [lineBreak] = text.match(/(?: {2,}|(?<=(?<!\\)(?:\\\\)*)\\)\n$/) ?? [];
+  if (!lineBreak) return lexer.inlineTokens(text);
+  return [
+    ...lexer.inlineTokens(text.slice(0, -lineBreak.length)),
+    { type: "br", raw: lineBreak },
+  ];
+}
+
 function tokenizeCriticCommentAnchor(
   lexer: TokenizerThis["lexer"],
   src: string,
@@ -767,24 +780,10 @@ function tokenizeCriticCommentAnchor(
       type: "criticCommentAnchor",
       raw: highlight + references + blocks.raw,
       commentIds,
-      tokens: tokenizeHighlightedText(lexer, anchor),
+      tokens: markerTokens(lexer, anchor),
     },
     comments: blocks.comments,
   };
-}
-
-/** Marked drops a hard break at the end, but here the line goes on after it. */
-function tokenizeHighlightedText(
-  lexer: TokenizerThis["lexer"],
-  text: string,
-): Token[] {
-  const [raw] = text.match(/(?: {2,}|\\)\n$/) ?? [];
-  if (!raw) return lexer.inlineTokens(text);
-
-  return [
-    ...lexer.inlineTokens(text.slice(0, -raw.length)),
-    { type: "br", raw },
-  ];
 }
 
 function getTrailingAttributeMetadata(src: string, offset: number) {
@@ -921,7 +920,7 @@ function tokenizeCriticChange(
         raw: additionMatch[0] + metadata.raw + trailingComments.raw,
         change,
         commentIds: trailingComments.comments.map((comment) => comment.id),
-        tokens: lexer.inlineTokens(text),
+        tokens: markerTokens(lexer, text),
       },
       comments: trailingComments.comments,
     };
@@ -950,7 +949,7 @@ function tokenizeCriticChange(
         raw: deletionMatch[0] + metadata.raw + trailingComments.raw,
         change,
         commentIds: trailingComments.comments.map((comment) => comment.id),
-        tokens: lexer.inlineTokens(text),
+        tokens: markerTokens(lexer, text),
       },
       comments: trailingComments.comments,
     };
@@ -982,8 +981,8 @@ function tokenizeCriticChange(
         raw: substitutionMatch[0] + metadata.raw + trailingComments.raw,
         change,
         commentIds: trailingComments.comments.map((comment) => comment.id),
-        oldTokens: lexer.inlineTokens(oldText),
-        newTokens: lexer.inlineTokens(newText),
+        oldTokens: markerTokens(lexer, oldText),
+        newTokens: markerTokens(lexer, newText),
       },
       comments: trailingComments.comments,
     };
