@@ -925,13 +925,25 @@ const SourceTag = Extension.create({
   },
 });
 
-/** Comments and suggestions attach to text, not to a selected image or block. */
+/**
+ * Comments and suggestions attach to text, not to a selected image or block, or
+ * to a selection holding only the break between two paragraphs.
+ */
 export function selectsText(selection: Selection): boolean {
-  return (
-    !selection.empty &&
-    (!(selection instanceof NodeSelection) ||
-      selection.node.type.name === "rawInlineHtml")
-  );
+  if (selection.empty) return false;
+  // HTML in a line is part of its text, so it can be clicked and reviewed.
+  if (selection instanceof NodeSelection)
+    return selection.node.type.name === "rawInlineHtml";
+
+  // Selected table cells are one range each.
+  return selection.ranges.some(({ $from, $to }) => {
+    let found = false;
+    $from.doc.nodesBetween($from.pos, $to.pos, (node) => {
+      found ||= isReviewable(node);
+      return !found;
+    });
+    return found;
+  });
 }
 
 export function createEditorExtensions(placeholder: string) {
