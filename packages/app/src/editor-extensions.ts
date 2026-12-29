@@ -3,13 +3,12 @@ import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
+import { ListItem, TaskItem, TaskList } from "@tiptap/extension-list";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Table } from "@tiptap/extension-table";
 import { TableCell } from "@tiptap/extension-table-cell";
 import { TableHeader } from "@tiptap/extension-table-header";
 import { TableRow } from "@tiptap/extension-table-row";
-import TaskItem from "@tiptap/extension-task-item";
-import TaskList from "@tiptap/extension-task-list";
 import type {
   Mark as ProseMirrorMark,
   Node as ProseMirrorNode,
@@ -22,7 +21,16 @@ import {
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
-import { decodeRawMarkdownBlock, rawMarkdownBlockAttribute } from "./markdown";
+import { MarkdownEscape } from "./markdown-escapes";
+import {
+  decodeRawMarkdownBlock,
+  detailsAttribute,
+  detailsSourceAttribute,
+  rawInlineHtmlAttribute,
+  rawMarkdownBlockAttribute,
+  sourceElementAttribute,
+  sourceTagAttribute,
+} from "./markdown";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -37,6 +45,11 @@ declare module "@tiptap/core" {
       acceptCriticChange: (changeId: string) => ReturnType;
       rejectCriticChange: (changeId: string) => ReturnType;
     };
+  }
+
+  interface EditorEvents {
+    /** A details block opened or closed, which moves the text below it. */
+    detailsToggle: undefined;
   }
 }
 
@@ -58,9 +71,9 @@ export interface CriticChangeAttrs {
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
 
-/** Text and images are what a comment or suggestion can cover. */
+/** What a comment or suggestion can cover: text, images and HTML in a line. */
 export function isReviewable(node: ProseMirrorNode): boolean {
-  return node.isText || node.type.name === "image";
+  return node.isText || ["image", "rawInlineHtml"].includes(node.type.name);
 }
 
 const CommentRef = Mark.create({
@@ -772,7 +785,23 @@ const MarkdownCodeBlock = CodeBlock.extend({
   // Markup in a fence is literal, so a suggestion in code could not be saved
   // where agents read it. A comment is saved below the code instead.
   marks: "commentRef",
+
+  addKeyboardShortcuts() {
+    const shortcuts = this.parent?.();
+    return {
+      ...shortcuts,
+      // Keep triple Enter to exit, but insert a newline before the list
+      // shortcut gets a chance to split the item.
+      Enter: (props) =>
+        shortcuts?.Enter?.(props) || props.editor.commands.newlineInCode(),
+    };
+  },
 });
+
+// Markdown items can start with a fence. Requiring a paragraph first makes
+// ProseMirror lift the code (and the following items) out of their list.
+const MarkdownListItem = ListItem.extend({ content: "block+" });
+const MarkdownTaskItem = TaskItem.extend({ content: "block+" });
 
 const MarkdownImage = Image.extend({
   addAttributes() {
@@ -832,9 +861,239 @@ const RawMarkdownBlock = Node.create({
   },
 });
 
-/** Comments and suggestions attach to text, not to a selected image or block. */
+/** HTML in the middle of a line, such as a comment or `<kbd>`, as written. */
+const RawInlineHtml = Node.create({
+  name: "rawInlineHtml",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+
+  addAttributes() {
+    return {
+      rawHtml: {
+        default: "",
+        parseHTML: (element) =>
+          element.getAttribute(rawInlineHtmlAttribute) ?? "",
+        renderHTML: (attributes) => ({
+          [rawInlineHtmlAttribute]: attributes.rawHtml ?? "",
+        }),
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: `span[${rawInlineHtmlAttribute}]`, priority: 1000 }];
+  },
+
+  renderHTML({ node, HTMLAttributes }) {
+    return ["span", HTMLAttributes, decodeRawMarkdownBlock(node.attrs.rawHtml)];
+  },
+
+  renderText({ node }) {
+    return decodeRawMarkdownBlock(node.attrs.rawHtml);
+  },
+
+  extendNodeSchema(extension) {
+    if (extension.name !== "rawInlineHtml") return {};
+    return {
+      leafText: (node: ProseMirrorNode) =>
+        decodeRawMarkdownBlock(node.attrs.rawHtml),
+    };
+  },
+});
+
+/** Remembers the tags the author wrote behind formatting and text in HTML. */
+const SourceTag = Extension.create({
+  name: "sourceTag",
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: [
+          "bold",
+          "italic",
+          "strike",
+          "underline",
+          "code",
+          "link",
+          "hardBreak",
+          "image",
+        ],
+        attributes: {
+          sourceTag: {
+            default: null,
+            parseHTML: (element) => element.getAttribute(sourceTagAttribute),
+            renderHTML: (attributes) =>
+              attributes.sourceTag
+                ? { [sourceTagAttribute]: attributes.sourceTag }
+                : {},
+          },
+        },
+      },
+      {
+        types: ["paragraph", "heading"],
+        attributes: {
+          sourceElement: {
+            default: null,
+            parseHTML: (element) =>
+              element.getAttribute(sourceElementAttribute),
+            renderHTML: (attributes) =>
+              attributes.sourceElement
+                ? { [sourceElementAttribute]: attributes.sourceElement }
+                : {},
+          },
+        },
+      },
+    ];
+  },
+});
+
+const detailsRevealEvent = "details-reveal";
+
+/** Opens every closed details block around an element in the editor. */
+export function revealInDetails(element: Element) {
+  element.dispatchEvent(new Event(detailsRevealEvent, { bubbles: true }));
+}
+
+/** The heading of a details block, always its first child. */
+const DetailsSummary = Node.create({
+  name: "detailsSummary",
+  content: "inline*",
+  defining: true,
+
+  addAttributes() {
+    return {
+      source: {
+        default: null,
+        parseHTML: (element) => element.getAttribute(detailsSourceAttribute),
+        renderHTML: (attributes) => ({
+          [detailsSourceAttribute]: attributes.source ?? "",
+        }),
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: `[${detailsSourceAttribute}]`, priority: 1000 }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["div", HTMLAttributes, 0];
+  },
+});
+
+const chevronIcon =
+  '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+
+/**
+ * A disclosure that starts open. Whether it is open belongs to the page and not
+ * the document, so closing one never changes the file. It opens again when the
+ * selection moves inside or something in it is picked in the rail.
+ */
+const Details = Node.create({
+  name: "details",
+  group: "block",
+  content: "detailsSummary block+",
+  defining: true,
+  isolating: true,
+
+  parseHTML() {
+    return [{ tag: `[${detailsAttribute}]`, priority: 1000 }];
+  },
+
+  renderHTML() {
+    return ["div", { [detailsAttribute]: "" }, 0];
+  },
+
+  addNodeView() {
+    return ({ editor, getPos }) => {
+      const dom = document.createElement("div");
+      dom.setAttribute(detailsAttribute, "");
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.contentEditable = "false";
+      toggle.dataset.testid = "details-toggle";
+      toggle.innerHTML = chevronIcon;
+      const contentDOM = document.createElement("div");
+      dom.append(toggle, contentDOM);
+
+      const setOpen = (open: boolean) => {
+        dom.dataset.open = String(open);
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.setAttribute(
+          "aria-label",
+          open ? "Collapse section" : "Expand section",
+        );
+        // Sent while the editor is still being created too, when no one listens.
+        editor.emit("detailsToggle", undefined);
+      };
+      setOpen(true);
+
+      /** The end of the heading, if the selection reaches into the body. */
+      const headingEndBeforeSelection = () => {
+        const pos = getPos();
+        const node = pos === undefined ? null : editor.state.doc.nodeAt(pos);
+        if (pos === undefined || !node?.firstChild) return null;
+
+        const headingEnd = pos + 1 + node.firstChild.nodeSize - 1;
+        const { from, to } = editor.state.selection;
+        return to > headingEnd && from < pos + node.nodeSize
+          ? headingEnd
+          : null;
+      };
+
+      const handleClick = () => {
+        const open = dom.dataset.open !== "true";
+        // Typing into text that can't be seen would be a surprise.
+        const headingEnd = open ? null : headingEndBeforeSelection();
+        if (headingEnd !== null) editor.commands.setTextSelection(headingEnd);
+        setOpen(open);
+      };
+      const reveal = () => {
+        if (dom.dataset.open === "false") setOpen(true);
+      };
+      const handleSelectionUpdate = () => {
+        if (headingEndBeforeSelection() !== null) reveal();
+      };
+
+      toggle.addEventListener("mousedown", (event) => event.preventDefault());
+      toggle.addEventListener("click", handleClick);
+      contentDOM.addEventListener(detailsRevealEvent, reveal);
+      editor.on("selectionUpdate", handleSelectionUpdate);
+
+      return {
+        dom,
+        contentDOM,
+        stopEvent: (event) => toggle.contains(event.target as globalThis.Node),
+        ignoreMutation: (mutation) =>
+          mutation.type !== "selection" &&
+          !contentDOM.contains(mutation.target),
+        destroy: () => editor.off("selectionUpdate", handleSelectionUpdate),
+      };
+    };
+  },
+});
+
+/**
+ * Comments and suggestions attach to text, not to a selected image or block, or
+ * to a selection holding only the break between two paragraphs.
+ */
 export function selectsText(selection: Selection): boolean {
-  return !selection.empty && !(selection instanceof NodeSelection);
+  if (selection.empty) return false;
+  // HTML in a line is part of its text, so it can be clicked and reviewed.
+  if (selection instanceof NodeSelection)
+    return selection.node.type.name === "rawInlineHtml";
+
+  // Selected table cells are one range each.
+  return selection.ranges.some(({ $from, $to }) => {
+    let found = false;
+    $from.doc.nodesBetween($from.pos, $to.pos, (node) => {
+      found ||= isReviewable(node);
+      return !found;
+    });
+    return found;
+  });
 }
 
 /** Whether any of this range is in a code block, which can't hold suggestions. */
@@ -859,7 +1118,9 @@ export function createEditorExtensions(placeholder: string) {
       code: false,
       codeBlock: false,
       link: false,
+      listItem: false,
     }),
+    MarkdownListItem,
     Placeholder.configure({
       placeholder,
     }),
@@ -869,6 +1130,7 @@ export function createEditorExtensions(placeholder: string) {
       linkOnPaste: true,
     }),
     MarkdownCode,
+    MarkdownEscape,
     Table.configure({
       resizable: true,
     }),
@@ -876,12 +1138,16 @@ export function createEditorExtensions(placeholder: string) {
     TableHeader,
     TableCell,
     TaskList,
-    TaskItem.configure({
+    MarkdownTaskItem.configure({
       nested: true,
     }),
     CommentRef,
     CriticChange,
     RawMarkdownBlock,
+    Details,
+    DetailsSummary,
+    RawInlineHtml,
+    SourceTag,
     MarkdownCodeBlock,
     CommentHighlight,
     CriticChangeHighlight,

@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import { runCli } from "../../server/src/cli";
 import { callTool } from "../../server/src/mcp";
@@ -10,8 +10,24 @@ import {
   removeMarkdownProject,
   richTextEditor,
   selectRichText,
+  richTextPoint,
   writeProjectFile,
 } from "./helpers";
+
+const apiPort = Number(process.env.API_PORT ?? 4317);
+
+/** The whole of `text` can be read above the box docked in a narrow window. */
+function expectAboveBox(text: Locator, box: Locator) {
+  return expect(async () => {
+    const textBox = await text.boundingBox();
+    const dockBox = await box.boundingBox();
+    if (!textBox || !dockBox) throw new Error("Not on the page");
+    expect(textBox.y, "text top").toBeGreaterThanOrEqual(0);
+    expect(textBox.y + textBox.height, "text bottom").toBeLessThanOrEqual(
+      dockBox.y,
+    );
+  }).toPass({ timeout: 5_000 });
+}
 
 test.describe("CriticMarkup review flows", () => {
   let projectDir: string;
@@ -22,6 +38,220 @@ test.describe("CriticMarkup review flows", () => {
 
   test.afterEach(() => {
     removeMarkdownProject(projectDir);
+  });
+
+  test.describe("right-click Paste", () => {
+    const source = "Ask before changing it.\n\n```js\nconst value = 1;\n```\n";
+
+    test.beforeEach(async ({ page }) => {
+      const path = writeProjectFile(projectDir, "paste.md", source);
+      await openMarkdownFile(page, path);
+      // Keep the clipboard local to this page, even with parallel workers.
+      await page.evaluate(() => {
+        navigator.clipboard.readText = async () => "PASTED";
+      });
+    });
+
+    async function rightClickWord(page: Page, word: string) {
+      const { x, y } = await selectRichText(page, word);
+      await page.mouse.click(x, y, { button: "right" });
+    }
+
+    test("saves a replacement suggestion @smoke", async ({ page }) => {
+      await rightClickWord(page, "changing");
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste-markdown"),
+      ).toBeDisabled();
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      const read = () => readProjectFile(projectDir, "paste.md");
+      await expect.poll(read).toContain("PASTED");
+      logE2eEvent("paste.saved", {
+        replacement: read().includes("{~~changing~>PASTED~~}"),
+      });
+      expect(read()).toContain("Ask before {~~changing~>PASTED~~}");
+    });
+
+    test("explains why code cannot be suggested and keeps the fence intact @smoke", async ({
+      page,
+    }) => {
+      await rightClickWord(page, "value");
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      await expect(page.getByTestId("code-suggestion-hint")).toBeVisible();
+      await expect(richTextEditor(page)).toContainText("const value = 1;");
+      expect(readProjectFile(projectDir, "paste.md")).toBe(source);
+    });
+
+    test("replaces the word directly in Editing mode @smoke", async ({
+      page,
+    }) => {
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-option-editing").click();
+      await rightClickWord(page, "changing");
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste-markdown"),
+      ).toBeEnabled();
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      await expect
+        .poll(() => readProjectFile(projectDir, "paste.md"))
+        .toBe(source.replace("changing", "PASTED"));
+    });
+
+    test("pastes formatted Markdown inline in Editing mode", async ({
+      page,
+    }) => {
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-option-editing").click();
+      await page.evaluate(() => {
+        navigator.clipboard.readText = async () => "**editing**";
+      });
+      await rightClickWord(page, "changing");
+      await page
+        .getByTestId("editor-context-menu-action-paste-markdown")
+        .click();
+      await expect
+        .poll(() => readProjectFile(projectDir, "paste.md"))
+        .toBe(source.replace("changing", "**editing**"));
+    });
+
+    test("keeps the selection ready for keyboard paste if clipboard access is denied", async ({
+      page,
+    }) => {
+      await page.evaluate(() => {
+        navigator.clipboard.readText = async () => {
+          throw new DOMException("Clipboard access denied", "NotAllowedError");
+        };
+      });
+      await rightClickWord(page, "changing");
+      await page.getByTestId("editor-context-menu-action-paste").click();
+      await expect(
+        page.getByTestId("editor-context-menu-paste-error"),
+      ).toBeVisible();
+      await expect(richTextEditor(page)).toBeFocused();
+      expect(await page.evaluate(() => getSelection()?.toString())).toBe(
+        "changing",
+      );
+      expect(readProjectFile(projectDir, "paste.md")).toBe(source);
+    });
+
+    test("disables both paste actions in Viewing mode @smoke", async ({
+      page,
+    }) => {
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-option-viewing").click();
+      await richTextEditor(page).click({ button: "right" });
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste"),
+      ).toBeDisabled();
+      await expect(
+        page.getByTestId("editor-context-menu-action-paste-markdown"),
+      ).toBeDisabled();
+    });
+  });
+
+  for (const gesture of ["paste", "drop"] as const) {
+    test(`blocks attachment ${gesture} before upload in Suggesting @smoke`, async ({
+      page,
+    }) => {
+      const source = "Ask before changing it.\n";
+      const path = writeProjectFile(projectDir, "attachment.md", source);
+      await openMarkdownFile(page, path);
+      const point = await selectRichText(page, "changing");
+      const uploads: string[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/assets")
+          uploads.push(request.method());
+      });
+      await richTextEditor(page).evaluate(
+        (editor, { gesture, point }) => {
+          const data = new DataTransfer();
+          const options = { bubbles: true, cancelable: true };
+          data.items.add(
+            new File(["image"], "shot.png", { type: "image/png" }),
+          );
+          editor.dispatchEvent(
+            gesture === "paste"
+              ? new ClipboardEvent("paste", { ...options, clipboardData: data })
+              : new DragEvent("drop", {
+                  ...options,
+                  dataTransfer: data,
+                  clientX: point.x,
+                  clientY: point.y,
+                }),
+          );
+        },
+        { gesture, point },
+      );
+      const hint = page.getByTestId("attachment-suggestion-hint");
+      await expect(hint).toBeVisible();
+      await expect(hint).toContainText(/switch to editing/i);
+      expect(uploads).toEqual([]);
+      expect(await page.evaluate(() => getSelection()?.toString())).toBe(
+        "changing",
+      );
+      expect(readProjectFile(projectDir, "attachment.md")).toBe(source);
+    });
+  }
+
+  async function dragWord(page: Page, to: { x: number; y: number }) {
+    const from = await selectRichText(page, "word");
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    // Chromium on macOS needs a hold to drag the selection.
+    await page.waitForTimeout(300);
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+  }
+
+  test("dragging selected text suggests both ends of the move @smoke", async ({
+    page,
+  }) => {
+    const source = "Move this word.\n\nPut it here.\n";
+    const path = writeProjectFile(projectDir, "move.md", source);
+    await openMarkdownFile(page, path, "rich-text");
+    await dragWord(page, await richTextPoint(page, "here"));
+    const read = () => readProjectFile(projectDir, "move.md");
+    await expect.poll(read).not.toBe(source);
+    logE2eEvent("drag.saved", {
+      deletion: read().includes("{--word--}"),
+      addition: read().includes("{++word++}"),
+    });
+    expect(read()).toContain("Move this {--word--}");
+    expect(read()).toContain("Put it he{++word++}");
+    const suggestions = extractRoughdraftReviewIndex(read()).items;
+    expect(suggestions).toHaveLength(2);
+    expect(suggestions[0].id).not.toBe(suggestions[1].id);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(read).toBe(source);
+  });
+
+  test("dragging beside an addition keeps it independently reviewable @smoke", async ({
+    page,
+  }) => {
+    // Opening the review rail normally slides the drop target sideways.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const original = '{++key++}{id="s1" by="AI" at="2026-04-23T18:00:00.000Z"}';
+    const source = `Move this word.\n\nA ${original}\n`;
+    const path = writeProjectFile(projectDir, "move.md", source);
+    await openMarkdownFile(page, path, "rich-text");
+    await expect(
+      page.getByTestId("comment-rail-s1-action-reject"),
+    ).toBeVisible();
+    const to = await richTextEditor(page)
+      .locator('[data-critic-change-id="s1"]')
+      .evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { x: rect.right + 10, y: rect.top + rect.height / 2 };
+      });
+    await dragWord(page, to);
+    const read = () => readProjectFile(projectDir, "move.md");
+    await expect.poll(read).not.toBe(source);
+    expect(read()).toContain(`${original}{++word++}`);
+    const changes = extractRoughdraftReviewIndex(read()).items;
+    expect(changes).toHaveLength(3);
+    await page
+      .getByTestId(`comment-rail-${changes[2].id}-action-reject`)
+      .click();
+    await expect.poll(read).toContain(`A ${original}\n`);
   });
 
   test("answers, resolves and reopens a whole-document comment in a narrow window @smoke", async ({
@@ -180,6 +410,469 @@ test.describe("CriticMarkup review flows", () => {
     await expect(longThread).toHaveAttribute("aria-expanded", "false");
     expect(Math.abs((await top(heading)) - headingAt)).toBeLessThan(2);
   });
+
+  test("keeps the text you comment on in view in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-plan.md",
+      Array.from(
+        { length: 150 },
+        (_, index) => `## Section ${index + 1}\n\nParagraph ${index + 1}.\n`,
+      ).join("\n"),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const heading = richTextEditor(page).getByRole("heading", {
+      name: "Section 140",
+    });
+    const box = page.getByTestId("document-comment-fallback");
+    const commentEditor = page.getByTestId("comment-banner-c1-editor");
+    const expectHeadingAboveBox = () => expectAboveBox(heading, box);
+
+    // At the bottom edge, where the comment box could cover it.
+    await heading.evaluate((element) =>
+      element.scrollIntoView({ block: "end" }),
+    );
+    await selectRichText(page, "Section 140");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await expect(commentEditor).toBeFocused();
+    await expectHeadingAboveBox();
+    await expect(commentEditor).toBeInViewport({ ratio: 1 });
+
+    // Still there once the box has grown.
+    for (const line of ["Who owns this?", "By when?", "And then?", "Why?"]) {
+      await page.keyboard.type(line);
+      await page.keyboard.press("Enter");
+    }
+    await page.keyboard.type("Say so here.");
+    await expectHeadingAboveBox();
+    await expect(commentEditor).toBeInViewport({ ratio: 1 });
+
+    await page.getByTestId("comment-banner-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "long-plan.md"))
+      .toMatch(/## \{==Section 140==\}\{>>Who owns this\?/);
+    await expect(box.getByText("Who owns this?")).toBeInViewport();
+    await expectHeadingAboveBox();
+  });
+
+  test("keeps the text you suggest replacing in view in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-plan.md",
+      Array.from(
+        { length: 150 },
+        (_, index) => `## Section ${index + 1}\n\nParagraph ${index + 1}.\n`,
+      ).join("\n"),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const heading = richTextEditor(page).getByRole("heading", {
+      name: "Section 140",
+    });
+    // The hidden rail may hold a copy, so only look in the box.
+    const box = page.getByTestId("document-comment-fallback");
+    const suggestionEditor = box.getByTestId("draft-suggestion-editor");
+    const expectHeadingAboveBox = () => expectAboveBox(heading, box);
+
+    // At the bottom edge, where the box could cover it.
+    await heading.evaluate((element) =>
+      element.scrollIntoView({ block: "end" }),
+    );
+    await selectRichText(page, "Section 140");
+    // On the words themselves, so the right click keeps them selected.
+    await heading.click({ button: "right", position: { x: 20, y: 15 } });
+    // The menu has to fit above the bottom edge too.
+    const menu = page.getByTestId("editor-context-menu");
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await menu
+      .getByTestId("editor-context-menu-action-suggest-replacement")
+      .click();
+    await expect(menu).toBeHidden();
+    await expect(suggestionEditor).toBeFocused();
+    await expectHeadingAboveBox();
+    await expect(suggestionEditor).toBeInViewport({ ratio: 1 });
+
+    // Still there while typing something long enough to wrap.
+    const replacement =
+      "Who brings lunch, who pays for it, and what happens when nobody remembers to order before ten";
+    await page.keyboard.type(replacement);
+    await expect(suggestionEditor).toHaveValue(replacement);
+    await expectHeadingAboveBox();
+    await expect(suggestionEditor).toBeInViewport({ ratio: 1 });
+
+    await box.getByTestId("draft-suggestion-action-apply").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "long-plan.md"))
+      .toContain(`## {~~Section 140~>${replacement}~~}`);
+    await expect(box.getByText("Replace:")).toBeInViewport();
+    await expectHeadingAboveBox();
+  });
+
+  for (const width of [1300, 1100]) {
+    test(`makes room beside the document for its first suggestion at ${width} px @smoke`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        "plan.md",
+        "## Section 140\n\nParagraph 140.\n",
+      );
+      await page.setViewportSize({ width, height: 844 });
+      await openMarkdownFile(page, filePath);
+
+      const heading = richTextEditor(page).getByRole("heading");
+      const content = page.getByTestId("document-content-card");
+      const rail = page.getByTestId("document-review-rail");
+      const suggestionEditor = rail.getByTestId("draft-suggestion-editor");
+      const contentLeft = async () =>
+        (await content.boundingBox())?.x ?? Number.NaN;
+      const centeredAt = await contentLeft();
+      const startReplacement = async () => {
+        await selectRichText(page, "Section 140");
+        await heading.click({ button: "right", position: { x: 20, y: 15 } });
+        await page
+          .getByTestId("editor-context-menu-action-suggest-replacement")
+          .click();
+        await expect(suggestionEditor).toBeFocused();
+      };
+
+      await startReplacement();
+      const replacement = "Who brings lunch and who pays for it?";
+      await page.keyboard.type(replacement);
+      await expect
+        .poll(async () => (await suggestionEditor.boundingBox())?.width)
+        .toBeGreaterThan(200);
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(
+        rail.getByTestId("draft-suggestion-action-apply"),
+      ).toBeInViewport({ ratio: 1 });
+
+      // With nothing left beside it, the document goes back to the middle.
+      await rail.getByTestId("draft-suggestion-action-cancel").click();
+      await expect.poll(contentLeft).toBe(centeredAt);
+
+      await startReplacement();
+      await page.keyboard.type(replacement);
+      await rail.getByTestId("draft-suggestion-action-apply").click();
+      await expect
+        .poll(() => readProjectFile(projectDir, "plan.md"))
+        .toContain(`## {~~Section 140~>${replacement}~~}`);
+    });
+  }
+
+  test("puts a suggestion where it was started when the text before it changes @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "lunch.md",
+      "# Lunch\n\nOrder by ten.\n",
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const box = page.getByTestId("document-comment-fallback");
+    await selectRichText(page, "Order by");
+    await richTextEditor(page)
+      .getByText("Order by ten.")
+      .click({ button: "right", position: { x: 20, y: 10 } });
+    await page
+      .getByTestId("editor-context-menu-action-suggest-replacement")
+      .click();
+    await page.keyboard.type("Eat at");
+
+    // The document is still in reach while the box is open.
+    await selectRichText(page, "Lunch");
+    await page.keyboard.type("Team lunch on Friday");
+    await box.getByTestId("draft-suggestion-action-apply").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "lunch.md"))
+      .toContain("\n{~~Order by~>Eat at~~}");
+    expect(readProjectFile(projectDir, "lunch.md")).toContain(
+      "{~~Lunch~>Team lunch on Friday~~}",
+    );
+  });
+
+  test("shows what a suggestion will replace as that text is edited and deleted @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "lunch.md",
+      "# Lunch\n\nOrder by ten.\n",
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+
+    const box = page.getByTestId("document-comment-fallback");
+    await selectRichText(page, "Order by");
+    await richTextEditor(page)
+      .getByText("Order by ten.")
+      .click({ button: "right", position: { x: 20, y: 10 } });
+    await page
+      .getByTestId("editor-context-menu-action-suggest-replacement")
+      .click();
+    await page.keyboard.type("Eat");
+    await expect(box).toContainText("Order by");
+
+    await selectRichText(page, "der");
+    await page.keyboard.type("ders");
+    await expect(box).toContainText("ReplacementOrders by");
+
+    // With nothing left to replace, it says where the words will go instead.
+    await selectRichText(page, "Orders by");
+    await page.keyboard.press("Backspace");
+    await expect(box).toContainText("InsertionLunch ▮ ten.");
+    await expect(box.getByTestId("draft-suggestion-editor")).toHaveValue("Eat");
+    await box.getByTestId("draft-suggestion-action-apply").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "lunch.md"))
+      .toContain("\n{++Eat++}");
+  });
+
+  test("moves a suggestion clear of a card that's already open in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-plan.md",
+      Array.from(
+        { length: 40 },
+        (_, index) => `Order {++lunch ${index + 1}.++}{#s${index + 1}}\n`,
+      ).join("\n"),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const box = page.getByTestId("document-comment-fallback");
+    const first = richTextEditor(page).getByText("lunch 11.");
+    const second = richTextEditor(page).getByText("lunch 21.");
+    await first.click();
+    await expect(box).toContainText("lunch 11.");
+    await expectAboveBox(first, box);
+    const boxTop = async () => (await box.boundingBox())?.y ?? Number.NaN;
+    const secondTop = async () => (await second.boundingBox())?.y ?? Number.NaN;
+    const openedAt = await boxTop();
+
+    // Only the tops of its letters show above the box.
+    const showing = 8;
+    await page.mouse.move(200, 100);
+    await page.mouse.wheel(0, (await secondTop()) - openedAt + showing);
+    await expect
+      .poll(async () => Math.abs((await secondTop()) + showing - openedAt))
+      .toBeLessThan(2);
+
+    await second.click({ position: { x: 20, y: 3 } });
+    await expect(box).toContainText("lunch 21.");
+    expect(await boxTop(), "both cards are as tall").toBe(openedAt);
+    await expectAboveBox(second, box);
+  });
+
+  test("opens a suggestion typed in a narrow window only when you tap it @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "lunch.md",
+      "# Lunch\n\nOrder by ten.\n",
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-suggesting").click();
+
+    // Its card would cover the page while you're still typing.
+    await selectRichText(page, "ten");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type("noon or ");
+    await expect
+      .poll(() => readProjectFile(projectDir, "lunch.md"))
+      .toContain("Order by {++noon or++}");
+    const box = page.getByTestId("document-comment-fallback");
+    await expect(box).toBeHidden();
+
+    const suggested = richTextEditor(page).getByText("noon or");
+    await suggested.click();
+    await expect(box).toContainText("noon or");
+    await page.getByTestId("document-comment-close").click();
+    await expect(box).toBeHidden();
+
+    // The cursor is still in it, so only the tap can reopen it.
+    await suggested.click();
+    await expect(box).toContainText("noon or");
+
+    // A phone puts the cursor at whichever end of the word is nearest the tap.
+    const width = (await suggested.boundingBox())?.width ?? Number.NaN;
+    for (const x of [1, width - 1]) {
+      await richTextEditor(page).getByRole("heading").click();
+      await expect(box).toBeHidden();
+      await suggested.click({ position: { x, y: 8 } });
+      await expect(box).toContainText("noon or");
+    }
+  });
+
+  test("replies to and accepts a suggestion you tap in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "lunch.md",
+      [
+        "Order by {~~ten~>noon~~}{#s1}.",
+        "",
+        "---",
+        "suggestions:",
+        '  s1: { by: AI, at: "2026-12-28T10:00:00.000Z" }',
+        "",
+      ].join("\n"),
+    );
+    const read = () => readProjectFile(projectDir, "lunch.md");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const box = page.getByTestId("document-comment-fallback");
+    await richTextEditor(page).getByText("noon").click();
+    await expect(box).toBeInViewport({ ratio: 1 });
+    await expect(box).toContainText("noon");
+
+    await box.getByTestId("comment-banner-s1-action-reply").click();
+    const replyEditor = box.getByTestId("comment-banner-c1-editor");
+    await expect(replyEditor).toBeFocused();
+    await page.keyboard.type("Is the kitchen open?");
+    await box.getByTestId("comment-banner-c1-action-save").click();
+    await expect.poll(read).toContain("Is the kitchen open?");
+    expect(read()).toContain("re: s1");
+    expect(read()).toContain("Order by {~~ten~>noon~~}{#s1}.");
+
+    await box.getByTestId("comment-banner-s1-action-accept").click();
+    await expect
+      .poll(() => read().split("\n---\n")[0].trim())
+      .toBe("Order by noon.");
+  });
+
+  test("keeps a half-written comment when you tap away in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "lunch.md",
+      "# Team lunch\n\nOrder by ten.\n",
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const heading = richTextEditor(page).getByRole("heading");
+    const box = page.getByTestId("document-comment-fallback");
+    const commentEditor = page.getByTestId("comment-banner-c1-editor");
+    await selectRichText(page, "Team lunch");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await commentEditor.fill("Who pays?");
+
+    // Playwright presses and releases at once, as a touch tap does.
+    await richTextEditor(page).getByText("Order by ten.").click();
+    await expect(box).toBeHidden();
+    await heading.click();
+    await expect(commentEditor).toHaveValue("Who pays?");
+    await page.getByTestId("comment-banner-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "lunch.md"))
+      .toContain("# {==Team lunch==}{>>Who pays?<<}");
+
+    // The cursor is still in the heading, so only the tap can reopen it.
+    await page.getByTestId("document-comment-close").click();
+    await expect(box).toBeHidden();
+    await heading.click();
+    await expect(box).toContainText("Who pays?");
+  });
+
+  for (const { place, text } of [
+    { place: "mid-document", text: "Section 20" },
+    { place: "on the last line", text: "The last words." },
+  ]) {
+    test(`keeps the comment box and its text above a phone's keyboard ${place} @smoke`, async ({
+      page,
+    }) => {
+      // No desktop browser shows a keyboard, so stand in for what a phone reports.
+      await page.addInitScript(() => {
+        const viewport = Object.assign(new EventTarget(), {
+          height: 844,
+          offsetTop: 0,
+          scale: 1,
+        });
+        Object.defineProperty(window, "visualViewport", { value: viewport });
+      });
+      const sections = Array.from(
+        { length: 40 },
+        (_, index) => `## Section ${index + 1}\n`,
+      );
+      const filePath = writeProjectFile(
+        projectDir,
+        "long-plan.md",
+        [...sections, "The last words.\n"].join("\n"),
+      );
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openMarkdownFile(page, filePath);
+
+      const target = richTextEditor(page).getByText(text, { exact: true });
+      const lastLine = richTextEditor(page).getByText("The last words.");
+      const box = page.getByTestId("document-comment-fallback");
+      const visibleHeight = 420;
+      const expectAboveBox = (locator: Locator) =>
+        expect(async () => {
+          const textBox = await locator.boundingBox();
+          const commentBox = await box.boundingBox();
+          if (!textBox || !commentBox) throw new Error("Not on the page");
+          expect(textBox.y, "text top").toBeGreaterThanOrEqual(0);
+          expect(textBox.y + textBox.height, "text bottom").toBeLessThanOrEqual(
+            commentBox.y,
+          );
+          expect(
+            commentBox.y + commentBox.height,
+            "comment box bottom",
+          ).toBeLessThanOrEqual(visibleHeight);
+        }).toPass({ timeout: 5_000 });
+
+      await target.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await selectRichText(page, text);
+      await page.getByTestId("selection-menu-action-comment").click();
+      await expect(page.getByTestId("comment-banner-c1-editor")).toBeFocused();
+
+      await page.evaluate((height) => {
+        const viewport = window.visualViewport;
+        if (!viewport) throw new Error("No visual viewport");
+        Object.assign(viewport, { height });
+        viewport.dispatchEvent(new Event("resize"));
+      }, visibleHeight);
+      await expectAboveBox(target);
+
+      // Long enough that the box reaches its full height.
+      for (let line = 1; line <= 15; line += 1) {
+        await page.keyboard.type(`Line ${line}`);
+        await page.keyboard.press("Enter");
+      }
+      await expectAboveBox(target);
+      await expect(
+        page.getByTestId("comment-banner-c1-action-save"),
+      ).toBeInViewport({ ratio: 1 });
+
+      // The rest of the document can still be read while writing.
+      await page.mouse.move(200, 60);
+      await page.mouse.wheel(0, 100_000);
+      await expectAboveBox(lastLine);
+    });
+  }
 
   test("renders a comment thread and saves a reply @smoke", async ({
     page,
@@ -436,49 +1129,6 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 
-  test("keeps the whole sentence when a comment covers it and a suggestion in it @smoke", async ({
-    page,
-  }) => {
-    const filePath = writeProjectFile(
-      projectDir,
-      "comment-over-suggestion.md",
-      "Use one three.\n",
-    );
-    const read = () =>
-      readProjectFile(projectDir, "comment-over-suggestion.md");
-
-    await openMarkdownFile(page, filePath, "rich-text");
-    const editor = richTextEditor(page);
-    const commentButton = page.getByTestId("selection-menu-action-comment");
-    // The menu shows once the editor has the selection, so the caret that
-    // follows it is in the right place.
-    await selectRichText(page, "one ");
-    await expect(commentButton).toBeVisible();
-    await page.keyboard.press("ArrowRight");
-    await expect(commentButton).toBeHidden();
-    // Documents open in suggesting mode, so typing lands as an insertion.
-    await page.keyboard.type("two ");
-    await expect.poll(read).toContain("{++two++}");
-
-    await page.keyboard.press("Home");
-    await page.keyboard.press("Shift+End");
-    await commentButton.click();
-    await page.getByTestId("comment-rail-c1-editor").fill("Why these?");
-    await page.getByTestId("comment-rail-c1-action-save").click();
-    await expect.poll(read).toContain("{>>Why these?<<}");
-
-    const metadata = /\{id="(?:s1|c1)" by="user" at="[^"]+"\}/g;
-    expect(read().replace(metadata, "")).toBe(
-      "{==Use one {++two++} three.==}{>>Why these?<<}\n",
-    );
-
-    await page.reload();
-    await expect(editor).toHaveText("Use one two three.");
-    await expect(page.getByTestId("document-review-rail")).toContainText(
-      "Why these?",
-    );
-  });
-
   test("tells the agent about a comment on a word in a code block and leaves the code alone @smoke", async ({
     page,
   }) => {
@@ -543,6 +1193,32 @@ test.describe("CriticMarkup review flows", () => {
         ],
       });
 
+    // The command an agent waits on prints it when the review is sent.
+    const stateFile = writeProjectFile(
+      projectDir,
+      "server.json",
+      JSON.stringify({
+        port: apiPort,
+        pid: process.pid,
+        startedAt: at,
+        url: `http://127.0.0.1:${apiPort}`,
+      }),
+    );
+    const printed: string[] = [];
+    const waiting = runCli(["watch", filePath, "--timeout", "15"], {
+      env: { ...process.env, ROUGHDRAFT_STATE_FILE: stateFile },
+      log: (message) => printed.push(message),
+      spawnServerProcess: () => Promise.reject(new Error("No server to reuse")),
+    });
+    await expect(page.getByTestId("review-handoff-button")).toBeVisible();
+    await page.getByTestId("review-handoff-button").click();
+    expect(await waiting).toBe(0);
+    expect(printed.join("\n")).toContain(
+      'Open feedback:\nc1  "const" (line 4)\n    user: Why const?',
+    );
+    expect(printed.join("\n")).not.toContain("example");
+    expect(readProjectFile(projectDir, "code-comment.md")).toBe(saved);
+
     // The agent's answer shows up on the code without a reload.
     await runCli(["reply", filePath, "c1", "It never changes."]);
     const thread = page.getByTestId("comment-thread-c1");
@@ -602,14 +1278,9 @@ test.describe("CriticMarkup review flows", () => {
     await page.keyboard.press("Enter");
     await expect(hint).toBeVisible();
 
-    await selectRichText(page, "retries");
     // On the word itself: a right click elsewhere would drop the selection,
     // and deletion and replacement are always disabled without one.
-    const word = await page.evaluate(() => {
-      const box = getSelection()?.getRangeAt(0).getBoundingClientRect();
-      if (!box) throw new Error("Nothing is selected");
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    });
+    const word = await selectRichText(page, "retries");
     await page.mouse.click(word.x, word.y, { button: "right" });
     await expect(page.getByTestId("editor-context-menu")).toBeVisible();
     for (const change of ["insertion", "deletion", "replacement"]) {
@@ -665,22 +1336,13 @@ test.describe("CriticMarkup review flows", () => {
     await openMarkdownFile(page, filePath, "rich-text");
     const editor = richTextEditor(page);
     const hint = page.getByTestId("code-suggestion-hint");
-    const middleOf = async (word: string) => {
-      await selectRichText(page, word);
-      return page.evaluate(() => {
-        const box = getSelection()?.getRangeAt(0).getBoundingClientRect();
-        if (!box) throw new Error("Nothing is selected");
-        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      });
-    };
-
     // Downwards, since the selection menu covers what is above the word.
     for (const [word, target] of [
       ["changing", "delay"],
       ["500", "That"],
     ] as const) {
-      const to = await middleOf(target);
-      const from = await middleOf(word);
+      const from = await selectRichText(page, word);
+      const to = await richTextPoint(page, target);
       await expect(hint).toBeHidden();
       await page.mouse.move(from.x, from.y);
       // Chrome on a Mac only drags text once the button has been held.
@@ -708,7 +1370,9 @@ test.describe("CriticMarkup review flows", () => {
   }) => {
     const oldComment = `{==const==}{>>Why const?<<}{id="c1" by="user" at="${at}"}`;
     const example = `\`\`\`text\n{==word==}{>>Your comment<<}{id="c2" by="user" at="${at}"}\n\`\`\``;
-    const source = `# Guide\n\n\`\`\`ts\n${oldComment} limit = 5;\n\`\`\`\n\nWrite comments like this:\n\n${example}\n`;
+    // Markdown examples are never offered, even one that shares an id.
+    const sameId = `\`\`\`markdown\n{==example==}{>>Example only<<}{id="c1" by="user" at="${at}"}\n\`\`\``;
+    const source = `# Guide\n\n${sameId}\n\n\`\`\`ts\n${oldComment} limit = 5;\n\`\`\`\n\nWrite comments like this:\n\n${example}\n`;
     const filePath = writeProjectFile(projectDir, "guide.md", source);
     const read = () => readProjectFile(projectDir, "guide.md");
 
@@ -716,6 +1380,7 @@ test.describe("CriticMarkup review flows", () => {
     const notice = page.getByTestId("comments-in-code");
     await expect(notice).toContainText("Why const?");
     await expect(notice).toContainText("Your comment");
+    await expect(notice).not.toContainText("Example only");
     await expect(page.getByTestId("document-review-rail")).toBeHidden();
 
     // Moving reloads the document, so it waits for a comment being written.
@@ -741,6 +1406,7 @@ test.describe("CriticMarkup review flows", () => {
     );
     await expect.poll(read).toContain("```ts\nconst limit = 5;\n```");
     expect(read()).toContain(example);
+    expect(read()).toContain(sameId);
     expect(read()).toContain("# Guide {++to comments++}");
     expect(extractRoughdraftReviewIndex(read()).items).toMatchObject([
       { id: "s1", kind: "suggestion" },
@@ -751,6 +1417,206 @@ test.describe("CriticMarkup review flows", () => {
     await page.getByTestId("comments-in-code-dismiss").click();
     await expect(notice).toBeHidden();
     expect(read()).toContain(example);
+  });
+
+  // Each way in leaves the pointer or focus ready, then returns the last step.
+  const comment = {
+    source: "# Release plan\n\nShip it on Friday.\n",
+    saved: "# {==Release plan==}{>>Whose?<<}\n\nShip it on Friday.\n",
+  };
+  const commentOnCode = {
+    source: "```text\nRelease plan\n```\n\nShip it on Friday.\n",
+    saved: "```text\nRelease plan\n```\n\n{>>Whose?<<}\n\nShip it on Friday.\n",
+  };
+  const reply = {
+    source: `# Release plan\n\n{==Ship it==}{>>When?<<}{id="c1" by="AI" at="2026-12-28T10:00:00.000Z"} on Friday.\n`,
+    saved:
+      "# Release plan\n\n{==Ship it==}{>>When?<<}{>>Whose?<<} on Friday.\n",
+  };
+  const commentOnSuggestion = {
+    source: `# {++Release plan++}{id="s1" by="AI" at="2026-12-28T10:00:00.000Z"}\n\nShip it on Friday.\n`,
+    saved: "# {++Release plan++}{>>Whose?<<}\n\nShip it on Friday.\n",
+  };
+  const suggestionReply = {
+    source: `# Release plan\n\nShip it {++early++}{id="s1" by="AI" at="2026-12-28T10:00:00.000Z"} on Friday.\n`,
+    saved: "# Release plan\n\nShip it {++early++}{>>Whose?<<} on Friday.\n",
+  };
+  const pointAt = async (page: Page, target: Locator) => {
+    // Hovering waits for the target to stop moving.
+    await target.hover();
+    return () => [page.mouse.down(), page.mouse.up()];
+  };
+  const selectPlan = async (page: Page) => {
+    await selectRichText(page, "Release plan");
+    const button = page.getByTestId("selection-menu-action-comment");
+    await expect(button).toBeVisible();
+    return button;
+  };
+  const waysToComment: {
+    name: string;
+    doc: { source: string; saved: string };
+    width?: number;
+    prepare: (page: Page) => Promise<() => Promise<void>[]>;
+  }[] = [
+    {
+      name: "the Comment button",
+      doc: comment,
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
+    },
+    {
+      name: "the Comment button in a narrow window",
+      doc: comment,
+      width: 390,
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
+    },
+    {
+      name: "the Comment button on a suggestion",
+      doc: commentOnSuggestion,
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
+    },
+    {
+      name: "the Comment button on code",
+      doc: commentOnCode,
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
+    },
+    {
+      name: "the comment keyboard shortcut",
+      doc: comment,
+      prepare: async (page) => {
+        await selectPlan(page);
+        const modifier = await page.evaluate(() => {
+          const { userAgentData } = navigator as Navigator & {
+            userAgentData?: { platform: string };
+          };
+          const platform = userAgentData?.platform ?? navigator.platform;
+          return /mac/i.test(platform) ? "Meta" : "Control";
+        });
+        // Held down already, so each step below is a single event.
+        await page.keyboard.down(modifier);
+        await page.keyboard.down("Alt");
+        return () => [
+          page.keyboard.down("KeyM"),
+          page.keyboard.up("KeyM"),
+          page.keyboard.up("Alt"),
+          page.keyboard.up(modifier),
+        ];
+      },
+    },
+    {
+      name: "the right-click menu",
+      doc: comment,
+      prepare: async (page) => {
+        await selectPlan(page);
+        await richTextEditor(page)
+          .getByRole("heading")
+          .click({ button: "right", position: { x: 20, y: 15 } });
+        return pointAt(
+          page,
+          page.getByTestId("editor-context-menu-action-add-comment"),
+        );
+      },
+    },
+    {
+      name: "Reply",
+      doc: reply,
+      prepare: async (page) => {
+        await richTextEditor(page).getByText("Ship it").click();
+        return pointAt(page, page.getByTestId("comment-rail-c1-action-reply"));
+      },
+    },
+    {
+      name: "the reply keyboard shortcut",
+      doc: reply,
+      prepare: async (page) => {
+        await richTextEditor(page).getByText("Ship it").click();
+        const thread = page.getByTestId("comment-rail-c1");
+        await thread.getByText("When?").click();
+        await expect(thread).toBeFocused();
+        return () => [page.keyboard.press("r")];
+      },
+    },
+    {
+      name: "Reply on a suggestion",
+      doc: suggestionReply,
+      prepare: async (page) => {
+        await richTextEditor(page).getByText("early").click();
+        return pointAt(page, page.getByTestId("comment-rail-s1-action-reply"));
+      },
+    },
+  ];
+
+  for (const { name, doc, width, prepare } of waysToComment) {
+    test(`puts words typed straight after ${name} in the comment @smoke`, async ({
+      page,
+    }) => {
+      if (width) await page.setViewportSize({ width, height: 844 });
+      const file = writeProjectFile(projectDir, "plan.md", doc.source);
+      await openMarkdownFile(page, file, "rich-text");
+      const choose = await prepare(page);
+
+      const devtools = await page.context().newCDPSession(page);
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+      // Queued together, so the keys arrive while the click is still being handled.
+      await Promise.all([
+        ...choose(),
+        ...[..."Whose?"].map((key) => page.keyboard.press(key)),
+      ]);
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+
+      const commentBox = page
+        .getByTestId(/^comment-(rail|banner)-c\d+-editor$/)
+        .filter({ visible: true });
+      await expect(commentBox).toHaveValue("Whose?");
+      await commentBox.press("ControlOrMeta+Enter");
+      await expect
+        .poll(() =>
+          readProjectFile(projectDir, "plan.md").replace(/\{id="[^}]*\}/g, ""),
+        )
+        .toBe(doc.saved);
+    });
+  }
+
+  test("keeps the whole sentence when a comment covers it and a suggestion in it @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "comment-over-suggestion.md",
+      "Use one three.\n",
+    );
+    const read = () =>
+      readProjectFile(projectDir, "comment-over-suggestion.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    const commentButton = page.getByTestId("selection-menu-action-comment");
+    // The menu shows once the editor has the selection, so the caret that
+    // follows it is in the right place.
+    await selectRichText(page, "one ");
+    await expect(commentButton).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(commentButton).toBeHidden();
+    // Documents open in suggesting mode, so typing lands as an insertion.
+    await page.keyboard.type("two ");
+    await expect.poll(read).toContain("{++two++}");
+
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Shift+End");
+    await commentButton.click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why these?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect.poll(read).toContain("{>>Why these?<<}");
+
+    const metadata = /\{id="(?:s1|c1)" by="user" at="[^"]+"\}/g;
+    expect(read().replace(metadata, "")).toBe(
+      "{==Use one {++two++} three.==}{>>Why these?<<}\n",
+    );
+
+    await page.reload();
+    await expect(editor).toHaveText("Use one two three.");
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Why these?",
+    );
   });
 
   test("animates the document layout when the review rail appears and disappears @smoke", async ({
@@ -958,6 +1824,179 @@ test.describe("CriticMarkup review flows", () => {
 
     logE2eEvent("criticmarkup.suggestions-applied", {
       file: "suggestions.md",
+    });
+  });
+
+  test.describe("details blocks", () => {
+    const source = [
+      "# Offsite",
+      "",
+      "Before.",
+      "",
+      "<details><summary><b>Budget notes</b></summary>",
+      "",
+      "Lunch costs **forty** dollars.",
+      "",
+      "* Room",
+      "* Van",
+      "",
+      "</details>",
+      "",
+      "After.",
+      "",
+    ].join("\n");
+
+    test("takes a comment on a word inside, and keeps it after a reload @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(projectDir, "details.md", source);
+      const read = () => readProjectFile(projectDir, "details.md");
+      const rail = page.getByTestId("document-review-rail");
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor.getByText("Budget notes")).toBeVisible();
+      await expect(editor.getByRole("listitem")).toHaveCount(2);
+      await expect(editor).not.toContainText("<");
+      await expect(editor).not.toContainText("*");
+
+      await selectRichText(page, "dollars");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await page.getByTestId("comment-rail-c1-editor").fill("Per person?");
+      await page.getByTestId("comment-rail-c1-action-save").click();
+
+      await expect
+        .poll(read)
+        .toMatch(/\{==dollars==\}\{>>Per person\?<<\}\{id="c1"[^}]*\}/);
+      // Taking the comment out again gives back the file as it was.
+      expect(read().replace(/\{==(.*?)==\}\{>>.*?<<\}\{[^}]*\}/, "$1")).toBe(
+        source,
+      );
+
+      await page.reload();
+      await expect(rail).toContainText("Per person?");
+      await expect(
+        editor.locator(".comment-anchor[data-comment-ids]"),
+      ).toHaveText("dollars");
+      logE2eEvent("criticmarkup-review.details-comment", {
+        file: "details.md",
+      });
+    });
+
+    test("folds without changing the file, and opens for a comment picked in the rail @smoke", async ({
+      page,
+    }) => {
+      const commented = source.replace(
+        "Van",
+        '{==Van==}{>>Whose?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}',
+      );
+      const filePath = writeProjectFile(projectDir, "fold.md", commented);
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      const van = editor.getByText("Van");
+      const thread = page.getByTestId("comment-thread-c1");
+      const toggle = page.getByTestId("details-toggle");
+      await expect(van).toBeVisible();
+      await expect(thread).toBeVisible();
+      const heading = editor.getByText("Budget notes");
+      const gapTo = async (text: Locator) =>
+        Math.round(
+          ((await thread.boundingBox())?.y ?? 0) -
+            ((await text.boundingBox())?.y ?? 0),
+        );
+      // Cards slide into place.
+      await page.waitForTimeout(500);
+      const gapWhenOpen = await gapTo(van);
+
+      await toggle.click();
+      await expect(van).toBeHidden();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      // The comment waits beside the closed block, not at the top of the page.
+      await page.waitForTimeout(500);
+      await expect
+        .poll(async () => Math.abs((await gapTo(heading)) - gapWhenOpen))
+        .toBeLessThan(20);
+
+      await thread.click();
+      await expect(van).toBeVisible();
+      await page.waitForTimeout(1_500);
+      expect(readProjectFile(projectDir, "fold.md")).toBe(commented);
+    });
+
+    test("takes comments and replies around a badge in the heading @smoke", async ({
+      page,
+    }) => {
+      const badge = '<img src="https://a.test/ci.svg" alt="CI">';
+      const badged = source.replace(
+        "<b>Budget notes</b>",
+        `Budget ${badge} notes`,
+      );
+      const filePath = writeProjectFile(projectDir, "badge.md", badged);
+      const read = () => readProjectFile(projectDir, "badge.md");
+      const withoutComments = () =>
+        read().replace(/\{==(.*?)==\}(?:\{>>.*?<<\}\{[^}]*\})+/g, "$1");
+      const rail = page.getByTestId("document-review-rail");
+      const write = async (id: string, text: string) => {
+        await page.getByTestId(`comment-rail-${id}-editor`).fill(text);
+        await page.getByTestId(`comment-rail-${id}-action-save`).click();
+        await expect.poll(read).toContain(`{>>${text}<<}`);
+      };
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor.getByRole("img", { name: "CI" })).toBeVisible();
+      await expect(editor.getByRole("listitem")).toHaveCount(2);
+
+      await selectRichText(page, "dollars");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await write("c1", "Per person?");
+      await editor
+        .getByText("Budget")
+        .click({ clickCount: 3, position: { x: 20, y: 8 } });
+      await page.getByTestId("selection-menu-action-comment").click();
+      await write("c2", "Whose?");
+      await page.getByTestId("comment-rail-c2-action-reply").click();
+      await write("c3", "Ours.");
+
+      // One anchor around the badge, not one on each side of it.
+      expect(read()).toContain(`<summary>{==Budget ${badge} notes==}{>>Whose?`);
+      expect(read().match(/>>Whose\?</g)).toHaveLength(1);
+      expect(withoutComments()).toBe(badged);
+
+      await page.reload();
+      await expect(rail).toContainText("Per person?");
+      await expect(rail).toContainText("Ours.");
+      await page.getByTestId("comment-thread-c2").click();
+      await page.getByTestId("comment-rail-c2-action-delete-thread").click();
+      await expect.poll(read).not.toContain("Whose?");
+      expect(withoutComments()).toBe(badged);
+    });
+
+    test("takes suggestions in the heading and the body @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(projectDir, "suggest.md", source);
+      const read = () => readProjectFile(projectDir, "suggest.md");
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await editor.getByText("Budget notes").click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" (draft)");
+      await expect
+        .poll(read)
+        .toMatch(
+          /<b>Budget notes \{\+\+\(draft\)\+\+\}\{[^}]*\}<\/b><\/summary>\n\nLunch/,
+        );
+
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("Ask Sam.");
+      await expect
+        .poll(read)
+        .toMatch(
+          /<\/summary>\n\n\{\+\+\W*Ask Sam\.\+\+\}\{[^}]*\}\n\nLunch costs/,
+        );
     });
   });
 });

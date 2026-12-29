@@ -26,7 +26,7 @@ Roughdraft uses these CriticMarkup-compatible markers:
 
 An implementation MUST treat the opening and closing marker pairs as review delimiters outside inline code and fenced code blocks.
 
-Implementations MUST treat review markers inside inline code spans and fenced code blocks as literal example text. They MUST NOT create comments, suggestions, or highlights from those code contexts. [Comments on code](#comments-on-code) says where feedback on the code itself goes.
+Implementations MUST treat review markers inside inline code spans and fenced code blocks as literal example text. They MUST NOT create comments, suggestions, or highlights from those code contexts. [Comments on code](#comments-on-code) says where feedback on the code itself goes. An HTML `<details>` block is not a code context, so review markers in its summary and body are live.
 
 ## Comments
 
@@ -72,6 +72,18 @@ comments:
 ```
 
 The highlighted text is the visible anchor. Implementations SHOULD attach all immediately following comment blocks to the same anchor until another token interrupts the sequence.
+
+When a selection crosses an HTML tag boundary, keep the tag intact. Write the comment once and follow each subsequent highlight with a reference to the same thread. The spaces inside the highlights belong to the selection. Here the anchor for `c1` is `two now`.
+
+```markdown
+Ship <b id="tag">one {==two==}{>>Why?<<}{#c1}</b>{== now==}{#c1}.
+
+---
+comments:
+  c1:
+    by: user
+    at: "2026-04-28T12:00:00.000Z"
+```
 
 Highlighted text MAY contain suggestions, each with its own metadata:
 

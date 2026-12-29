@@ -186,6 +186,34 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("keeps literal tags, stars and encoded spaces through a rich-text edit and reopen", async ({
+    page,
+  }) => {
+    const source = "Ship \\<kbd> &lt;b&gt; &#32; \\*now\\*&#x20;\n";
+    const filePath = writeProjectFile(projectDir, "escapes.md", source);
+    const editor = richTextEditor(page);
+    await openMarkdownFile(page, filePath, "rich-text");
+    // toHaveText normalizes the spaces we want to check.
+    await expect(editor).toHaveJSProperty(
+      "textContent",
+      "Ship <kbd> <b>   *now* ",
+    );
+    await selectRichText(page, "Ship");
+    await page.keyboard.type("Send");
+    await page.getByTestId("comment-rail-s1-action-accept").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "escapes.md"))
+      .toBe(source.replace("Ship", "Send"));
+    await page.reload();
+    await expect(editor).toHaveJSProperty(
+      "textContent",
+      "Send <kbd> <b>   *now* ",
+    );
+
+    logE2eEvent("markdown-roundtrip.escapes-preserved");
+  });
+
   test("manual save shortcut flushes rich-text edits to disk", async ({
     page,
   }) => {
@@ -508,24 +536,15 @@ test.describe("markdown round-trips", () => {
     });
   }
 
-  test("shows details, HTML comments and indented text after a list without writing them @smoke", async ({
+  test("shows HTML comments and indented text after a list without writing them @smoke", async ({
     page,
   }) => {
     const content = [
       "Before.",
       "",
-      "<details>",
-      "<summary>Budget notes</summary>",
-      "",
-      "Lunch costs forty dollars.",
-      "",
-      "</details>",
-      "",
-      "Between one.",
-      "",
       "<!-- Ask Sam about parking -->",
       "",
-      "Between two.",
+      "Between.",
       "",
       "- Book the room",
       "",
@@ -543,8 +562,6 @@ test.describe("markdown round-trips", () => {
     await expect(editor.getByText("After.")).toBeVisible();
     // The whole document renders at once, so report every missing part.
     for (const text of [
-      "Budget notes",
-      "Lunch costs forty dollars.",
       "Ask Sam about parking",
       "Book the room",
       "Bring the projector.",
@@ -554,16 +571,16 @@ test.describe("markdown round-trips", () => {
         .soft(editor.getByText(text), text)
         .toBeVisible({ timeout: 2_000 });
     }
-    const details = editor.getByText("Budget notes");
-    expect(await details.innerText()).toBe(
-      "<details>\n<summary>Budget notes</summary>\n\nLunch costs forty dollars.\n\n</details>",
+    const htmlComment = editor.getByText("Ask Sam about parking");
+    expect(await htmlComment.innerText()).toBe(
+      "<!-- Ask Sam about parking -->",
     );
 
     // Comments attach to text, so a selected block must not offer one.
-    await selectRichText(page, "Between one.");
+    await selectRichText(page, "Between.");
     const commentAction = page.getByTestId("selection-menu-action-comment");
     await expect(commentAction).toBeVisible();
-    await details.click();
+    await htmlComment.click();
     await expect(commentAction).toBeHidden();
     await page.waitForTimeout(autosaveSettledMs);
 
@@ -573,6 +590,282 @@ test.describe("markdown round-trips", () => {
     logE2eEvent("markdown-roundtrip.raw-blocks-shown", {
       file: "raw-blocks.md",
     });
+  });
+
+  test("keeps an HTML comment and tags in the middle of a line when another word is edited @smoke", async ({
+    page,
+  }) => {
+    const content =
+      'Before.\n\nShip it <!-- ask Sam --> on <kbd>Friday</kbd> <b class="keep">**noon**</b>.\n\nAfter.\n';
+    const filePath = writeProjectFile(projectDir, "inline-html.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await expect(editor.getByText("Ship it")).toBeVisible();
+    // Soft, so a hidden comment does not mask what the save does to the file.
+    await expect
+      .soft(editor.getByText("<!-- ask Sam -->"), "comment in the editor")
+      .toBeVisible({ timeout: 2_000 });
+
+    // Editing mode saves the plain word, so the whole file can be compared.
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+    await selectRichText(page, "Ship");
+    await page.keyboard.type("Send");
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-html.md"))
+      .toContain("Send it");
+    expect(readProjectFile(projectDir, "inline-html.md"), "file on disk").toBe(
+      content.replace("Ship it", "Send it"),
+    );
+
+    logE2eEvent("markdown-roundtrip.inline-html-preserved", {
+      file: "inline-html.md",
+    });
+  });
+
+  test("takes a comment and a suggested deletion on an HTML comment in a line @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "inline-feedback.md",
+      "Ship it <!-- ask Sam --> on Friday.\n\nLast line <!-- remove me -->\n",
+    );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await editor.getByText("<!-- ask Sam -->").click();
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Did Sam answer?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-feedback.md"))
+      .toContain("Ship it {==<!-- ask Sam -->==}{>>Did Sam answer?<<}");
+
+    await editor.getByText("<!-- remove me -->").click();
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-feedback.md"))
+      .toContain("Last line {--<!-- remove me -->--}");
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "<!-- remove me -->",
+    );
+
+    logE2eEvent("markdown-roundtrip.inline-html-feedback", {
+      file: "inline-feedback.md",
+    });
+  });
+
+  for (const element of [
+    '<b id="tag">one <!-- ask Sam --> two</b>',
+    '<a href="my file.md">one <!-- ask Sam --> two</a>',
+  ]) {
+    test(`keeps one element when reviewing part of ${element} @smoke`, async ({
+      page,
+    }) => {
+      const original = `Ship ${element}.\n`;
+      const file = writeProjectFile(projectDir, "review.md", original);
+      const read = () => readProjectFile(projectDir, "review.md");
+      const editor = richTextEditor(page);
+      const html = "<!-- ask Sam -->";
+
+      await openMarkdownFile(page, file, "rich-text");
+      await editor.getByText(html).click();
+      await page.keyboard.press("Backspace");
+      await expect.poll(read).toContain("{--");
+      logE2eEvent("markdown-roundtrip.html-deletion", { saved: read() });
+      expect(read().replace(/\{id="s1"[^}]*\}/, "")).toBe(
+        original.replace(html, `{--${html}--}`),
+      );
+
+      await page.reload();
+      await expect(editor).toHaveText(`Ship one ${html} two.`);
+      await page.getByTestId("comment-rail-s1-action-reject").click();
+      await expect.poll(read).toBe(original);
+
+      await selectRichText(page, "one");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await page.getByTestId("comment-rail-c1-editor").fill("Why?");
+      await page.getByTestId("comment-rail-c1-action-save").click();
+      await expect.poll(read).toContain("{>>Why?<<}");
+      expect(read().replace(/\{id="c1"[^}]*\}/, "")).toBe(
+        original.replace("one", "{==one==}{>>Why?<<}"),
+      );
+
+      await page.reload();
+      await page.getByTestId("comment-thread-c1").click();
+      await page.getByTestId("comment-rail-c1-action-delete").click();
+      await expect.poll(read).toBe(original);
+      logE2eEvent("markdown-roundtrip.html-restored", { element });
+    });
+  }
+
+  test("keeps one thread across the end of an HTML tag @smoke", async ({
+    page,
+  }) => {
+    const original =
+      'Ship <b id="tag">one two</b> now. <code>x ~&gt; y</code>\n';
+    const file = writeProjectFile(projectDir, "review.md", original);
+    const read = () => readProjectFile(projectDir, "review.md");
+    const editor = richTextEditor(page);
+    await openMarkdownFile(page, file, "rich-text");
+    await expect(editor).toHaveText("Ship one two now. x ~> y");
+    await selectRichText(page, "two now");
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+      "two now",
+    );
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect.poll(read).toContain("{>>Why?<<}");
+    logE2eEvent("markdown-roundtrip.crossing-saved", { saved: read() });
+    expect(read().replace(/\{id="c1"[^}]*\}/, "")).toBe(
+      original.replace("two</b> now", "{==two==}{>>Why?<<}</b>{== now==}{#c1}"),
+    );
+    await page.reload();
+    await expect(editor).toHaveText("Ship one two now. x ~> y");
+    await expect(page.getByTestId("comment-thread-c1")).toHaveCount(1);
+    await page.getByTestId("comment-thread-c1").click();
+    await page.getByTestId("comment-rail-c1-action-delete").click();
+    await expect.poll(read).not.toContain("{>>Why?<<}");
+    logE2eEvent("markdown-roundtrip.crossing-deleted", { saved: read() });
+    expect(read()).toBe(original);
+  });
+
+  for (const method of ["typed", "pasted", "right-click Paste"]) {
+    test(`keeps a ${method} replacement inside its HTML link`, async ({
+      page,
+    }) => {
+      const original = 'Ship <a href="my file.md">one more day</a>.\n';
+      const file = writeProjectFile(projectDir, "replace.md", original);
+      const read = () => readProjectFile(projectDir, "replace.md");
+      await openMarkdownFile(page, file, "rich-text");
+      await expect(richTextEditor(page)).toContainText("one more day");
+      const { x, y } = await selectRichText(page, "day");
+      if (method === "typed") {
+        await page.keyboard.type("week");
+      } else if (method === "right-click Paste") {
+        await page.evaluate(() => {
+          navigator.clipboard.readText = async () => "week";
+        });
+        await page.mouse.click(x, y, { button: "right" });
+        await page.getByTestId("editor-context-menu-action-paste").click();
+      } else {
+        await richTextEditor(page).evaluate((editor) => {
+          const clipboardData = new DataTransfer();
+          clipboardData.setData("text/plain", "week");
+          editor.dispatchEvent(
+            new ClipboardEvent("paste", {
+              clipboardData,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        });
+      }
+      await expect.poll(read).toContain("week");
+      expect(read().replace(/\{id="s1"[^}]*\}/, "")).toBe(
+        original.replace("day", "{~~day~>week~~}"),
+      );
+      await page.reload();
+      await page.getByTestId("comment-rail-s1-action-accept").click();
+      await expect.poll(read).toBe(original.replace("day", "week"));
+    });
+  }
+
+  for (const [name, link] of [
+    ["an HTML link", '<a href="my file.md">one <!-- ask Sam --> two</a>'],
+    ["a Markdown link", "[one <!-- ask Sam --> two](my.md)"],
+  ]) {
+    test(`selects an HTML comment inside ${name} with either mouse button`, async ({
+      page,
+    }) => {
+      const content = `Before.\n\nShip ${link}.\n\nAfter.\n`;
+      const filePath = writeProjectFile(projectDir, "linked.md", content);
+
+      await openMarkdownFile(page, filePath, "rich-text");
+      const editor = richTextEditor(page);
+      const comment = editor.getByText("<!-- ask Sam -->");
+      const linkInput = page.getByTestId("link-url-input");
+
+      await comment.click({ button: "right" });
+      const addComment = page.getByTestId(
+        "editor-context-menu-action-add-comment",
+      );
+      await expect(addComment).toBeEnabled();
+      await expect(linkInput).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(addComment).toHaveCount(0);
+
+      // The link's own text still opens it, and the comment then takes over.
+      await editor.getByText("one").click({ position: { x: 4, y: 8 } });
+      await expect(linkInput).toBeVisible();
+      await comment.click();
+      await expect(linkInput).toHaveCount(0);
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeVisible();
+
+      await page.keyboard.press("Backspace");
+      await expect
+        .poll(() => readProjectFile(projectDir, "linked.md"))
+        .toMatch(/\{--(?:<a [^>]*>|\[)?<!-- ask Sam -->[^}]*--\}/);
+      await expect(page.getByTestId("document-review-rail")).toContainText(
+        'Delete: "<!-- ask Sam -->"',
+      );
+
+      logE2eEvent("markdown-roundtrip.linked-html-comment", { link });
+    });
+  }
+
+  test("comments on and edits a centered README header without losing its HTML @smoke", async ({
+    page,
+  }) => {
+    const content = `<div align="center">
+  <h1>Rocket</h1>
+  <p>Ship it on <a href="friday.md">Friday</a></p>
+</div>
+
+After.
+`;
+    const filePath = writeProjectFile(projectDir, "header.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await selectRichText(page, "Rocket");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Is this the name?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "header.md"))
+      .toContain("<h1>{==Rocket==}{>>Is this the name?<<}");
+
+    await page.reload();
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Is this the name?",
+    );
+    await expect(
+      richTextEditor(page).getByRole("heading", {
+        name: "Rocket",
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+    await selectRichText(page, "Ship");
+    await page.keyboard.type("Send");
+    await expect
+      .poll(() => readProjectFile(projectDir, "header.md"))
+      .toContain("Send it");
+    const saved = readProjectFile(projectDir, "header.md");
+    expect(
+      saved.replace(/\{==(.*?)==\}\{>>.*?<<\}\{[^}]*\}/, "$1"),
+      "file on disk without the comment",
+    ).toBe(content.replace("Ship it", "Send it"));
+
+    logE2eEvent("markdown-roundtrip.html-header-review", { file: "header.md" });
   });
 
   test("keeps an escaped tag on screen after its line is edited @smoke", async ({
@@ -602,6 +895,39 @@ test.describe("markdown round-trips", () => {
 
     logE2eEvent("markdown-roundtrip.escaped-tag-kept", {
       file: "escaped-tag.md",
+    });
+  });
+
+  test("shows bold after a bare < and comments on a later word without touching the line @smoke", async ({
+    page,
+  }) => {
+    const content = "# Limits\n\nKeep a < b __x__ and \\*\\*y\\*\\* word\n";
+    const filePath = writeProjectFile(projectDir, "bare-less-than.md", content);
+    const editor = richTextEditor(page);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await expect(editor.getByRole("strong")).toHaveText("x");
+    await expect(editor).toContainText("Keep a < b x and **y** word");
+
+    await selectRichText(page, "word");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Which one?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect
+      .poll(() =>
+        readProjectFile(projectDir, "bare-less-than.md").replace(
+          /\{==word==\}\{>>Which one\?<<\}\{[^}]*\}/,
+          "[commented]",
+        ),
+      )
+      .toBe(content.replace("word", "[commented]"));
+
+    await page.reload();
+    await expect(editor.getByRole("strong")).toHaveText("x");
+    await expect(editor).toContainText("Keep a < b x and **y** word");
+
+    logE2eEvent("markdown-roundtrip.bare-less-than", {
+      file: "bare-less-than.md",
     });
   });
 

@@ -99,7 +99,16 @@ describe("comments on code", () => {
       "a nested bullet",
       "- One\n  - Two\n\n    ```ts\n    open(a);\n    ```\n\nDone.\n",
     ],
+    ["a task", "- [ ] ```ts\n  open(a);\n  ```\n- [x] Done.\n"],
     ["a quote", "> Run:\n>\n> ```ts\n> open(a);\n> ```\n\nDone.\n"],
+    [
+      "a details block",
+      "<details>\n<summary>Setup</summary>\n\n```ts\nopen(a);\n```\n\n</details>\n\nDone.\n",
+    ],
+    [
+      "an HTML element",
+      '<div align="center">\n\n```ts\nopen(a);\n```\n\n</div>\n\n<p align="center">\n  Done.\n</p>\n',
+    ],
     [
       "Windows line breaks",
       "Run:\r\n\r\n```ts\r\nopen(a);\r\n```\r\n\r\nDone.\r\n",
@@ -136,6 +145,36 @@ describe("comments on code", () => {
     ).toBe(
       `\`\`\`ts\nconst a = 1;\nconst b = 2;\n\`\`\`\n\n{>>Why?<<}{${details("c1")} quote="const" occurrence="2"}\n`,
     );
+  });
+
+  it("tells agents where code that spans lines in a quote starts", () => {
+    const source =
+      "# Example\n\n> ```ts\n> const a = 1;\n> const b = 2;\n> ```\n\nDone.\n";
+
+    const saved = commentOnCode(source, "1;\nconst b");
+
+    expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
+      { id: "c1", anchorText: "1; const b", anchorLine: 4 },
+    ]);
+    expect(highlights(saved)).toMatchObject([
+      { ids: ["c1"], text: "1;\nconst b" },
+    ]);
+    expect(withoutCommentLines(saved)).toBe(source);
+  });
+
+  it.each([
+    "<details>",
+    "</details>",
+  ])("keeps a details block whole when the code commented on is %s", (tag) => {
+    const source = `<details>\n<summary>Setup</summary>\n\n\`\`\`html\n${tag}\n\`\`\`\n\nDone.\n\n</details>\n`;
+
+    const saved = commentOnCode(source, tag);
+
+    expect(withoutCommentLines(saved)).toBe(source);
+    expect(highlights(saved)).toMatchObject([{ ids: ["c1"], text: tag }]);
+    expect(
+      criticMarkdownToEditorState(saved).doc.content?.map(({ type }) => type),
+    ).toEqual(["details"]);
   });
 
   it("puts a comment back on the same one of several matches", () => {
@@ -257,7 +296,7 @@ describe("comments on code", () => {
         });
         const item = extractRoughdraftReviewIndex(markdown).items[0];
         expect(item).toMatchObject({ id: "c1", anchorText: "open" });
-        expect(item?.anchorLine).toBeUndefined();
+        expect(item?.anchorLine).toBeNull();
       }
     });
   });
@@ -281,7 +320,7 @@ describe("comments on code", () => {
 
   describe("in a longer document, which is saved block by block", () => {
     const source =
-      "Plan\n====\n\nRun *this*:\n\n```ts\nopen(a);\nclose(a);\n```\n\n* One\n* Two\n\n```sh\nopen a\n```\n\nLast __words__.\n";
+      "Plan\n====\n\nRun *this*:\n\n```ts\nopen(a);\nclose(a);\n```\n\n* One\n* Two\n\n```sh\nopen a\n```\n\nLast __words__ of \\*this\\* &lt;Plan&gt;,<br>on <kbd>K</kbd> <!-- soon -->.\n";
     const footer = `\n---\ncomments:\n  d1:\n    body: Nice plan.\n    by: user\n    at: "${at}"\n`;
 
     /** Changes the first place `from` appears in the document's text. */
@@ -387,7 +426,7 @@ describe("comments on code", () => {
         `\`\`\`ts\nopen(a);\nclose(a);\n\`\`\`\n\n{>>Why?<<}{${details("c1")} quote="open"}`,
         "* One\n* Two",
         "```sh\nopen a\n```",
-        "Last __words__.",
+        "Last __words__ of \\*this\\* &lt;Plan&gt;,<br>on <kbd>K</kbd> <!-- soon -->.",
       ]);
     });
   });

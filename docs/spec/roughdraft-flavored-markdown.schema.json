@@ -79,9 +79,9 @@
           "description": "The highlighted anchor content before inline Markdown rendering, when available."
         },
         "line": {
-          "type": "integer",
+          "type": ["integer", "null"],
           "minimum": 1,
-          "description": "For a comment on code, the line of the file where the quoted code starts. Absent when the code can't be found."
+          "description": "The line of the file where the anchor text starts. Null when the code a comment quotes can't be found."
         }
       }
     },

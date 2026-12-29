@@ -1,10 +1,13 @@
-import type { JSONContent } from "@tiptap/core";
+import { getSchema, type JSONContent } from "@tiptap/core";
+import { Transform } from "@tiptap/pm/transform";
 import { describe, expect, it } from "vitest";
 import {
   createCriticChange,
   createCriticComment,
   criticMarkdownToEditorState,
+  editorStateToCriticMarkdown,
 } from "./critic-markup";
+import { createEditorExtensions } from "./editor-extensions";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 
 /** Opens `source`, lets `edit` change the editor's document, and saves it. */
@@ -27,49 +30,52 @@ function replaceText(from: string, to: string) {
 }
 
 /** Selects `text` and comments on it, or suggests replacing it. */
-function saveWithFeedback(
+function saveWithFeedbackAndMetadata(
   source: string,
   text: string,
   replacement?: string,
 ): string {
   const original = criticMarkdownToEditorState(source);
-  const doc = structuredClone(original.doc);
-  const marked = (value: string, type: string, attrs: object) => ({
-    type: "text",
-    text: value,
-    marks: [{ type, attrs }],
+  // A selection can cross several escape marks within a single word.
+  const schema = getSchema(createEditorExtensions(""));
+  const edit = new Transform(schema.nodeFromJSON(original.doc));
+  edit.doc.descendants((node, pos) => {
+    if (!node.isTextblock) return;
+    // Count an image as one character, as positions in the document do.
+    const index = node
+      .textBetween(0, node.content.size, "", "\ufffc")
+      .indexOf(text);
+    if (index < 0) return;
+    const from = pos + 1 + index;
+    const to = from + text.length;
+    if (replacement) {
+      const change = createCriticChange("substitution-old");
+      edit.addMark(from, to, schema.mark("criticChange", change));
+      edit.insert(
+        to,
+        schema.text(replacement, [
+          schema.mark("criticChange", { ...change, kind: "substitution-new" }),
+        ]),
+      );
+    } else {
+      edit.addMark(from, to, schema.mark("commentRef", { commentIds: ["c1"] }));
+    }
   });
-  const { kind: _kind, ...change } = createCriticChange("addition");
-  const feedback = replacement
-    ? [
-        marked(text, "criticChange", { ...change, kind: "substitution-old" }),
-        marked(replacement, "criticChange", {
-          ...change,
-          kind: "substitution-new",
-        }),
-      ]
-    : [marked(text, "commentRef", { commentIds: ["c1"] })];
-  const visit = (node: JSONContent) => {
-    node.content = node.content?.flatMap((child) => {
-      const [before, after] = child.text?.split(text) ?? [];
-      if (after === undefined) {
-        visit(child);
-        return [child];
-      }
-      return [
-        { ...child, text: before },
-        ...feedback,
-        { ...child, text: after },
-      ].filter((part) => part.text);
-    });
-  };
-  visit(doc);
+  const doc = edit.doc.toJSON();
   const comment = createCriticComment({ id: "c1", content: "Why?" });
-  const saved = createSourcePreservingSerializer(source, original)(
+  return createSourcePreservingSerializer(source, original)(
     doc,
-    replacement ? original.comments : new Map([["c1", comment]]),
+    replacement
+      ? original.comments
+      : new Map([...original.comments, ["c1", comment]]),
   );
-  return saved.replace(/\{id="[^}]*\}/, "");
+}
+
+function saveWithFeedback(source: string, text: string, replacement?: string) {
+  return saveWithFeedbackAndMetadata(source, text, replacement).replace(
+    /\{id="[cs]1"[^}]*\}/,
+    "",
+  );
 }
 
 const textOf = (node: JSONContent): string =>
@@ -120,13 +126,47 @@ describe("saving rich text over the author's Markdown", () => {
       "Hi.\n\n- One\n\n    More on one.\n\n- Two\n\n        code\n\nBye.\n",
     ],
     [
-      "HTML shown as written",
+      "HTML comments and details blocks",
       "Hi.\n<!-- note -->\n<details>\n<summary>S</summary>\n\n**x**\n</details>\n\n- One\n  <!-- in a list -->\n\nBye.\n",
     ],
   ])("keeps %s while the reader edits elsewhere", (_name, source) => {
     expect(save(source)).toBe(source);
     expect(save(source, replaceText("Bye.", "Done."))).toBe(
       source.replace("Bye.", "Done."),
+    );
+  });
+
+  it.each([
+    [
+      "with its tags on one line",
+      "<details><summary>S</summary>\n\n* One\n* Two\n\nLunch\n</details>\n",
+    ],
+    [
+      "without blank lines",
+      "<details>\n<summary>S</summary>\nLunch\n</details>\n",
+    ],
+    [
+      "with indented tags",
+      "  <details>\n    <summary>\n      <b>S</b>\n    </summary>\n\n## Lunch\n\n__Last.__\n\n  </details>\n",
+    ],
+  ])("changes only the edited line in a details block %s", (_name, block) => {
+    const source = `Hi.\n\n${block}\nBye.\n`;
+
+    expect(save(source)).toBe(source);
+    expect(save(source, replaceText("Lunch", "Dinner"))).toBe(
+      source.replace("Lunch", "Dinner"),
+    );
+    expect(save(source, replaceText("Bye.", "Done."))).toBe(
+      source.replace("Bye.", "Done."),
+    );
+  });
+
+  it("keeps the author's tags when the heading of a details block is edited", () => {
+    const source =
+      "<details open>\n<summary><b>Costs</b> in <code>&lt;USD&gt;</code></summary>\n\n* One\n\n</details>\n";
+
+    expect(save(source, replaceText("Costs", "Prices"))).toBe(
+      source.replace("Costs", "Prices"),
     );
   });
 
@@ -144,6 +184,68 @@ describe("saving rich text over the author's Markdown", () => {
   ])("changes only the edited line: %s", (from, to) => {
     expect(save(authored, replaceText(from, to))).toBe(
       authored.replace(from, to),
+    );
+  });
+
+  it("preserves backslash escapes and HTML entities on the edited line", () => {
+    const source = "Ship \\<kbd> &lt;b&gt; 2 \\* 3 \\* 4\n";
+
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it("preserves existing escapes beside newly typed Markdown", () => {
+    const source = "Ship \\<kbd> &lt;b&gt; \\*now\\*&#32;\n";
+    expect(save(source, replaceText("Ship", "Send **x**"))).toBe(
+      source.replace("Ship", "Send **x**"),
+    );
+  });
+
+  it("keeps repeated escapes and entity spellings inside formatting", () => {
+    const source = "Ship **\\*\\*now\\*\\* &amp; &#60;b&#x3E;**&nbsp;today\n";
+    expect(save(source, replaceText("now", "soon"))).toBe(
+      source.replace("now", "soon"),
+    );
+  });
+
+  it("keeps escaped brackets in a link label and an extra encoded space", () => {
+    const source = "Ship &#32;[\\[draft\\]](https://example.com)\n";
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it.each([
+    ["Ship now&#32;", "Send now "],
+    ["Ship now&#x20;", "Send now "],
+    ["Ship &#32; now", "Send   now"],
+    ["&#32;Ship&#32;&#32;", " Send  "],
+  ])("keeps encoded spaces and adjacent plain spaces when editing %s", (line, visible) => {
+    const source = `${line}\n`;
+    const saved = save(source, replaceText("Ship", "Send"));
+    expect(saved).toBe(source.replace("Ship", "Send"));
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toBe(visible);
+  });
+
+  it("does not restore a literal the reader replaced", () => {
+    const source = "Ship &lt; or \\* today\n";
+    expect(save(source, replaceText("<", "less than"))).toBe(
+      "Ship less than or \\* today\n",
+    );
+  });
+
+  it("does not substitute arbitrary source from an inline HTML attribute", () => {
+    const source = 'Ship <span data-markdown-escape="other">visible</span>\n';
+    const saved = save(source, replaceText("Ship", "Send"));
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toBe("Send visible");
+    expect(saved).toBe(source.replace("Ship", "Send"));
+  });
+
+  it("leaves newly typed Markdown and ordinary punctuation unescaped", () => {
+    const source = "Ship A & B, 2 * 3, foo_bar and 1 < 2.\n";
+    expect(save(source, replaceText("Ship", "Send **x**"))).toBe(
+      source.replace("Ship", "Send **x**"),
     );
   });
 
@@ -256,7 +358,7 @@ comments:
   it.each([
     ["another word", "here", "Use &lt;Button&gt; {==here==}{>>Why?<<}.\n"],
     ["the tag", "<Button>", "Use {==&lt;Button&gt;==}{>>Why?<<} here.\n"],
-    ["part of the tag", "<But", "Use {==\\<But==}{>>Why?<<}ton> here.\n"],
+    ["part of the tag", "<But", "Use {==&lt;But==}{>>Why?<<}ton&gt; here.\n"],
   ])("keeps an escaped tag when commenting on %s", (_name, text, expected) => {
     const saved = saveWithFeedback("Use &lt;Button&gt; here.\n", text);
 
@@ -303,11 +405,109 @@ suggestions:
     );
   });
 
+  it.each([
+    ["bold", "a < b **x** y > z", ["a < b ", "bold: x", " y > z"]],
+    ["italic", "a < b _x_ y > z", ["a < b ", "italic: x", " y > z"]],
+    ["no spaces", "5<6 **x** > 3", ["5<6 ", "bold: x", " > 3"]],
+    [
+      "a later comment",
+      'a < b **x** {==y==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}',
+      ["a < b ", "bold: x", " ", "commentRef: y"],
+    ],
+  ])("shows formatting between a bare < and a later >: %s", (_name, line, shown) => {
+    const { doc } = criticMarkdownToEditorState(line);
+    const pieces = doc.content?.[0].content?.map((node) =>
+      [...(node.marks ?? []).map((mark) => mark.type), node.text].join(": "),
+    );
+
+    expect(pieces).toEqual(shown);
+  });
+
+  it.each([
+    ["bold", "a < b __x__ word\n"],
+    ["bold and escaped asterisks", "a < b __x__ \\*\\*y\\*\\* word\n"],
+    ["only escaped asterisks", "a < b \\*\\*x\\*\\* word\n"],
+    ["italic in a list item", "* a < b _x_ word\n* Two\n"],
+    [
+      "bold after an existing comment",
+      'a < b {==here==}{>>When?<<}{id="c9" by="user" at="2026-12-28T10:00:00.000Z"} __x__ word\n',
+    ],
+  ])("changes only the reviewed word on a line with a bare < and %s", (_name, source) => {
+    expect
+      .soft(saveWithFeedback(source, "word"))
+      .toBe(source.replace("word", "{==word==}{>>Why?<<}"));
+    expect
+      .soft(saveWithFeedback(source, "word", "term"))
+      .toBe(source.replace("word", "{~~word~>term~~}"));
+  });
+
+  it("shows a checkbox for a task that has no text yet", () => {
+    const source = "* [x] Ship\n* [ ] \n* [ ] Rest\n";
+    const tasks = criticMarkdownToEditorState(source).doc.content?.[0];
+
+    expect(tasks?.content?.map((task) => task.attrs?.checked)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(tasks?.content?.map(textOf)).toEqual(["Ship", "", "Rest"]);
+    expect(save(source, replaceText("Rest", "Sleep"))).toBe(
+      source.replace("Rest", "Sleep"),
+    );
+  });
+
+  it.each([
+    ["indented code right above text", "    open();\nThen rest.\n", "open();"],
+    ["fenced code", "```\nopen();\n```\n", "open();"],
+    [
+      "fenced code ending in a blank line",
+      "```\nopen();\n\n```\n",
+      "open();\n",
+    ],
+  ])("shows no extra line at the end of %s", (_name, source, code) => {
+    const [block] = criticMarkdownToEditorState(source).doc.content ?? [];
+
+    expect(block?.type).toBe("codeBlock");
+    expect(textOf(block ?? {})).toBe(code);
+  });
+
   it("keeps hand-wrapped lines in an edited paragraph under a heading", () => {
     const source = "## `c` \\*\n\nOne &lt;B&gt; two\nthree four.\n\nEnd.\n";
 
     expect(save(source, replaceText("three", "3"))).toBe(
       source.replace("three", "3"),
+    );
+  });
+
+  it.each([
+    [
+      "its heading",
+      "Costs",
+      "a <Button> or </summary>",
+      "a &lt;Button> or &lt;/summary>",
+    ],
+    [
+      "its body",
+      "Lunch",
+      "a <Button> or </details>",
+      "a \\<Button> or \\</details>",
+    ],
+  ])("keeps a tag typed into a details block in %s", (_name, from, typed, written) => {
+    const source =
+      "<details>\n<summary><b>Costs</b> in <code>a</code></summary>\n\nLunch\n\nMore.\n\n</details>\n\nBye.\n";
+    const saved = save(source, replaceText(from, typed));
+
+    // Raw HTML has no backslash escapes, and a summary is raw HTML on GitHub.
+    expect(saved).toBe(source.replace(from, written));
+    const shown = (markdown: string) => {
+      const [details, after] =
+        criticMarkdownToEditorState(markdown).doc.content ?? [];
+      return [...(details?.content ?? []), after].map((node) =>
+        textOf(node ?? {}),
+      );
+    };
+    expect(shown(saved)).toEqual(
+      shown(source).map((text) => text.replace(from, typed)),
     );
   });
 
@@ -394,6 +594,448 @@ suggestions:
     );
   });
 
+  it.each([
+    ["a comment", "Ship it <!-- ask Sam --> on Friday."],
+    ["a comment before the text", "<!-- ask Sam --> Ship it on **Friday**."],
+    ["a comment before a task", "- [ ] <!-- id: 4 --> Ship it"],
+    ["a comment in a heading", "# Ship it <!-- ask Sam -->"],
+    ["a comment over two lines", "Ship it <!-- ask\nSam --> on Friday."],
+    [
+      "a comment with a pipe in a table",
+      "| Do | By |\n| --- | --- |\n| Ship it <!-- a \\| b --> | Friday |",
+    ],
+    [
+      "tags with no formatting",
+      "Ship it on <kbd>Friday</kbd> in H<sub>2</sub>O.",
+    ],
+    ["tags inside emphasis", "Ship it **on <kbd>Friday</kbd>** now."],
+    ["line breaks", "Ship it<br>on<br/>\nFriday."],
+    [
+      "formatting tags",
+      '<b class="x">Ship it</b> <u>on</u> <i>Friday</i> <code>at_noon</code>.',
+    ],
+    [
+      "a link",
+      '<a href="https://a.b/?c=1&amp;d=2" target="_blank">Ship it</a> on Friday.',
+    ],
+    ["a line break with > in an attribute", 'Ship it<br title="a > b">now.'],
+    [
+      "a comment holding a closing tag",
+      "<b>Ship <!-- </b> --> it</b> on Friday.",
+    ],
+    [
+      "an attribute holding a closing tag",
+      '<b>Ship <kbd title="</b>">it</kbd></b> on Friday.',
+    ],
+    [
+      "a tag around the same formatting in Markdown",
+      'Ship it on <b class="x">**Friday**</b>, <i class="x">_noon_</i>, <s class="x">~~now~~</s>.',
+    ],
+    [
+      "a tag inside the same formatting",
+      'Ship it **on <b class="x">Friday</b> at** noon.',
+    ],
+    [
+      "tags nested the other way round",
+      'Ship it <i class="x">on <b class="y">Friday</b> at</i> noon.',
+    ],
+    [
+      "a tag inside the same tag",
+      '<b class="x">Ship it <b class="y">on Friday</b> at</b> noon.',
+    ],
+    [
+      "a tag around a link",
+      'Ship it <b class="x">on [Friday](https://a.b) at</b> noon.',
+    ],
+    ["a tag around code", 'Ship it <b class="x">on `Friday` at</b> noon.'],
+    [
+      "identical tags side by side",
+      'Ship it <b class="x">Fri</b><b class="x">day</b>.',
+    ],
+    [
+      "an empty tag and outer spaces",
+      'Ship it <b class="x"></b>on<b class="x"> Friday </b>.',
+    ],
+    ["spaces around line breaks", 'Ship it <br title="a"> on <br> Friday.'],
+    [
+      "escaped tags in code",
+      "Ship it in a <code>&lt;div&gt;</code> or <code>&amp;lt;</code> & go.",
+    ],
+    [
+      "a tag around a suggestion",
+      'Ship it <b class="x">on {--Friday--}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} at</b> noon.',
+    ],
+    ["an empty anchor", 'Ship it <a name="when"></a>on Friday.'],
+    [
+      "a tag around an image",
+      'Ship it <a href="ci.md"><img src="./badge.svg" width="90"></a> on Friday.',
+    ],
+    [
+      "tags around code and escapes",
+      'Ship it <b class="x">`on` \\*Friday\\*</b> at <a href="a.md"><code class="y">noon</code> &amp; go</a>.',
+    ],
+    ["a tag with no end", "Ship it to List<string> on Friday."],
+  ])("keeps %s when a word on the line is edited", (_, line) => {
+    const source = `Before.\n\n${line}\n\nAfter.\n`;
+
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it.each([
+    [
+      "a nested tag of the same name",
+      '<b class="outer">one <b class="inner">two</b> three</b>',
+      ['<b class="outer">', "one", "*two*", "three", "</b>"],
+    ],
+    [
+      "a nested tag with no end",
+      "<b>one <b>two</b> three",
+      ["<b>", "one", "*two*", "three"],
+    ],
+    [
+      "a closing tag in code",
+      "<b>one `</b>` two</b>",
+      ["*one*", "*</b>*", "*two*"],
+    ],
+    [
+      "an escaped closing tag",
+      "<b>one \\</b> two</b>",
+      ["*one*", "*<*", "*/b> two*"],
+    ],
+    [
+      "a closing tag in a suggestion",
+      '<b>one {--</b>--}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} two',
+      ["<b>", "one", "</b>", "two"],
+    ],
+    [
+      "a closing tag in a review comment",
+      '<b>one {==two==}{>>use </b> here<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} three</b>',
+      ["*one*", "*two*", "*three*"],
+    ],
+  ])("ends an element at its own closing tag around %s", (_, line, shown) => {
+    const { doc } = criticMarkdownToEditorState(line);
+    const pieces = doc.content?.[0].content?.map((node) => {
+      const text = (
+        node.text ?? decodeURIComponent(node.attrs?.rawHtml)
+      ).trim();
+      const bold = node.marks?.some((mark) => mark.type === "bold");
+      return bold ? `*${text}*` : text;
+    });
+
+    expect(pieces).toEqual(shown);
+  });
+
+  it("shows the characters an author escaped in a <code> tag", () => {
+    const { doc } = criticMarkdownToEditorState("<code>a &lt; b</code>");
+
+    expect(textOf(doc)).toBe("a < b");
+  });
+
+  it("shows an image in an <a> tag as a linked image", () => {
+    const { doc } = criticMarkdownToEditorState(
+      '<a href="ci.md"><img src="./badge.svg"></a>',
+    );
+
+    expect(doc.content?.[0].content).toMatchObject([
+      { type: "image", marks: [{ type: "link" }] },
+    ]);
+  });
+
+  it.each([
+    ['<a href="file.md">a <b id="tag">small change</b> here</a>', "small"],
+    ['<b id="tag">a *small* change here</b>', "small change", "*small* change"],
+    ["<code>one &lt; two</code>", "two"],
+    ["<code>one * two</code>", "two"],
+  ])("keeps a comment inside %s", (element, text, selection = text) => {
+    const source = `Ship ${element}.\n`;
+    const saved = saveWithFeedback(source, text);
+    expect(saved).toBe(
+      source.replace(selection, `{==${selection}==}{>>Why?<<}`),
+    );
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(reopened.comments.size).toBe(1);
+    expect(
+      reopened.doc.content?.[0].content?.map((node) => node.type),
+    ).not.toContain("rawInlineHtml");
+  });
+
+  it("keeps one comment when the selection spans a whole element and plain text", () => {
+    const source = 'Ship <b id="tag">one</b> now.\n';
+    expect(saveWithFeedback(source, "one now")).toBe(
+      'Ship {==<b id="tag">one</b> now==}{>>Why?<<}.\n',
+    );
+  });
+
+  it.each([
+    "x ~&gt; y",
+    'x {~~a ~&gt; b~>c ~&gt; d~~}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} y',
+  ])("preserves literal arrows in HTML code containing %s", (code) => {
+    const source = `Ship <code>${code}</code> now.\n`;
+    const { doc, comments } = criticMarkdownToEditorState(source);
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
+  });
+
+  it("keeps a substitution inside indented code in an HTML paragraph", () => {
+    const source =
+      '<p align="center"><code id="formula">\n  x * {~~a ~&gt; b~>c ~&gt; d~~}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"}\n</code></p>\n';
+    const { doc, comments } = criticMarkdownToEditorState(source);
+    expect(textOf(doc)).toBe("x * a ~> bc ~> d");
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
+  });
+
+  it.each([
+    'Ship <b id="tag">one two</b> now.\n',
+    '<p align="center">Ship <b id="tag">one two</b> now.</p>\n',
+    'Ship <b id="tag">one two</b> {++now++}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"}.\n',
+    'Ship two <a href="my file.md">now please</a>.\n',
+    'Ship <b id="tag">one two</b> <i id="time">now please</i>.\n',
+  ])("keeps one thread across HTML boundaries in %s", (source) => {
+    const saved = saveWithFeedbackAndMetadata(source, "two now");
+    expect(saved.match(/<[^<>]+>/g)).toEqual(source.match(/<[^<>]+>/g));
+    expect(saved.match(/\{>>Why\?<<\}/g)).toHaveLength(1);
+
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(reopened.comments.size).toBe(1);
+    const schema = getSchema(createEditorExtensions(""));
+    const edit = new Transform(schema.nodeFromJSON(reopened.doc));
+    let highlighted = "";
+    edit.doc.descendants((node) => {
+      if (schema.marks.commentRef.isInSet(node.marks)) highlighted += node.text;
+    });
+    expect(highlighted).toBe("two now");
+    edit.removeMark(0, edit.doc.content.size, schema.marks.commentRef);
+    expect(
+      createSourcePreservingSerializer(saved, reopened)(
+        edit.doc.toJSON(),
+        new Map(),
+      ),
+    ).toBe(source);
+  });
+
+  describe.each([
+    ['<b id="tag">', "</b>"],
+    ['<a href="my file.md">', "</a>"],
+  ])("feedback inside %s", (open, close) => {
+    const html = "<!-- ask Sam -->";
+    const source = `Ship ${open}one ${html} two${close}.\n`;
+
+    it("keeps the element intact when commenting on one word", () => {
+      expect(saveWithFeedback(source, "one")).toBe(
+        source.replace("one", "{==one==}{>>Why?<<}"),
+      );
+    });
+
+    it("keeps one element through suggesting a deletion, reopening and rejecting", () => {
+      const original = criticMarkdownToEditorState(source);
+      const schema = getSchema(createEditorExtensions(""));
+      const edit = new Transform(schema.nodeFromJSON(original.doc));
+      const change = createCriticChange("deletion", {
+        changeId: "s1",
+        createdAt: "2026-12-28T10:00:00.000Z",
+      });
+      edit.doc.descendants((node, pos) => {
+        if (node.type.name === "rawInlineHtml") {
+          edit.addMark(
+            pos,
+            pos + node.nodeSize,
+            schema.mark("criticChange", change),
+          );
+        }
+      });
+      const saved = createSourcePreservingSerializer(source, original)(
+        edit.doc.toJSON(),
+        original.comments,
+      );
+      expect(saved).toBe(
+        source.replace(
+          html,
+          `{--${html}--}{id="s1" by="user" at="${change.createdAt}"}`,
+        ),
+      );
+
+      const reopened = criticMarkdownToEditorState(saved);
+      const reject = new Transform(schema.nodeFromJSON(reopened.doc));
+      reject.removeMark(0, reject.doc.content.size, schema.marks.criticChange);
+      expect(
+        createSourcePreservingSerializer(saved, reopened)(
+          reject.doc.toJSON(),
+          reopened.comments,
+        ),
+      ).toBe(source);
+    });
+  });
+
+  it("keeps the text between two comments editable", () => {
+    const source = "<!-- a --> One.\n\nTwo.\n\n<!-- b -->\n";
+
+    expect(save(source, replaceText("Two", "2"))).toBe(
+      source.replace("Two", "2"),
+    );
+  });
+
+  describe.each([
+    ["text and formatting", '<p align="center">Ship <b>x</b></p>'],
+    ["a heading", '<h1 align="center">Ship it</h1>'],
+    ["a heading the editor has no level for", '<h4 id="a">Ship it</h4>'],
+    ["text on its own lines", '<p align="center">\n  Ship it\n</p>'],
+    [
+      "linked badges",
+      '<p align="center">\n  <a href="ci.md">\n    <img src="ci.svg">\n  </a>\n  <a href="b.md"><img src="b.svg" width="90"></a>\n  <br>\n  Ship it <sub>now</sub>\n</p>',
+    ],
+    [
+      "a logo for each color scheme",
+      '<div align="center">\n  <picture>\n    <source media="(prefers-color-scheme: dark)" srcset="d.svg">\n    <img src="a.svg" width="90">\n  </picture>\n  <h1>Ship</h1>\n  <p>Two <a href="b.md">links</a></p>\n</div>',
+    ],
+    [
+      "links",
+      '<p align="center"><a href="ci.md">Ship</a> | <a href="b">B</a></p>',
+    ],
+    [
+      "text beside other elements",
+      '<div align="center">\n  Ship it\n  <p>Two</p>\n</div>',
+    ],
+    [
+      "characters that mean something in Markdown",
+      '<div align="center">Ship **it** `now` &lt;b&gt; \\*</div>',
+    ],
+    ["elements on one line", "<div><h2>Two</h2><p>Ship</p></div>"],
+    [
+      "line breaks and other elements around it",
+      '<br>\n<br>\n<p align="center">\n  <a href="a">A</a>\n  ·\n  <a href="b">B</a>\n</p>\n<p align="center">\n  Ship <a href="c">C</a>\n  ·\n  <a href="d">D</a>\n</p>',
+    ],
+    [
+      "text in a details block",
+      '<details>\n<summary>S</summary>\n\n<p align="center">\n  Ship <b>x</b>\n</p>\n\n## Two\n\n</details>',
+    ],
+    [
+      "text right below a summary",
+      '<details>\n<summary>S</summary>\n<div align="center"><h2>Ship</h2><p>Two</p></div>\n</details>',
+    ],
+    ["an element that is never closed", '<div align="center">Ship it'],
+    ["an HTML comment", "<div>\n  Ship it\n  <!-- ask </div> Sam -->\n</div>"],
+  ])("HTML on its own line holding %s", (_, element) => {
+    const source = `Before.\n\n${element}\n\nAfter.\n`;
+
+    it("is kept when a word in it is edited", () => {
+      expect(save(source, replaceText("Ship", "Send"))).toBe(
+        source.replace("Ship", "Send"),
+      );
+    });
+
+    it("is kept around a comment, which is still there on reload", () => {
+      const saved = saveWithFeedback(source, "Ship");
+
+      expect(saved.replace(/\{==(.*?)==\}\{>>Why\?<<\}/, "$1")).toBe(source);
+      expect(criticMarkdownToEditorState(saved).comments.size).toBe(1);
+    });
+
+    it("is kept around a suggestion", () => {
+      const saved = saveWithFeedback(source, "Ship", "Send");
+
+      expect(saved.replace(/\{~~(.*?)~>Send~~\}/, "$1")).toBe(source);
+    });
+  });
+
+  it("writes new formatting in an HTML element as HTML", () => {
+    const source = '<p align="center">Ship it now</p>\n';
+
+    expect(
+      save(source, (doc) => {
+        const [paragraph] = doc.content ?? [];
+        paragraph.content = [
+          { type: "text", marks: [{ type: "bold" }], text: "Ship" },
+          { type: "text", text: " <it> " },
+          {
+            type: "text",
+            marks: [{ type: "link", attrs: { href: "https://a.b" } }],
+            text: "now",
+          },
+          { type: "hardBreak" },
+          { type: "text", marks: [{ type: "code" }], text: "a<b" },
+        ];
+      }),
+    ).toBe(
+      '<p align="center"><strong>Ship</strong> &lt;it> <a href="https://a.b">now</a><br><code>a&lt;b</code></p>\n',
+    );
+  });
+
+  it("keeps an element's attributes when its heading level changes", () => {
+    const source = '<h1 align="center">Ship it</h1>\n';
+
+    expect(
+      save(source, (doc) => {
+        const [heading] = doc.content ?? [];
+        heading.attrs = { ...heading.attrs, level: 2 };
+      }),
+    ).toBe('<h2 align="center">Ship it</h2>\n');
+  });
+
+  it.each([
+    [
+      "the last text",
+      "Two",
+      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p>\n</div>',
+      '<div align="center">\n  <h1>Ship</h1>\n</div>',
+    ],
+    [
+      "the last text on a line shared with the closing tag",
+      "Two",
+      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p></div>',
+      '<div align="center">\n  <h1>Ship</h1>\n</div>',
+    ],
+    [
+      "the last text when everything is on one line",
+      "Two",
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"><p>Ship</p></div>',
+    ],
+    [
+      "the first text when everything is on one line",
+      "Ship",
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"><p>Two</p></div>',
+    ],
+    [
+      "the last text of an inner element",
+      "Two",
+      '<div title="a>b"><div><p>Ship</p><p>Two</p></div><p>Three</p></div>',
+      '<div title="a>b"><div><p>Ship</p></div><p>Three</p></div>',
+    ],
+    [
+      "the text beside loose text",
+      "Two",
+      '<div align="center">\n  <p>Two</p>\n  Ship\n</div>',
+      '<div align="center">\n  Ship\n</div>',
+    ],
+    [
+      "loose text",
+      "Two",
+      '<div align="center">\n  <p>Ship</p>\n  Two\n</div>',
+      '<div align="center">\n  <p>Ship</p>\n</div>',
+    ],
+    [
+      "one of three like texts",
+      "Two",
+      '<div><p id="a">Ship</p><p id="a">Two</p><p id="a">Three</p></div>',
+      '<div><p id="a">Ship</p><p id="a">Three</p></div>',
+    ],
+    [
+      "everything",
+      /Ship|Two/,
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"></div>',
+    ],
+  ])("keeps the element around %s when it is deleted", (_, text, html, left) => {
+    const rest = "\n\nAfter.\n\nLast.\n";
+    const deleteText = (doc: JSONContent) => {
+      doc.content = doc.content?.filter((node) => !textOf(node).match(text));
+    };
+
+    expect(save(html + rest, deleteText)).toBe(left + rest);
+  });
+
   it("saves repeated blocks by position and preserves an undo on the next save", () => {
     const section = "## Review\nCheck this.\n\n* Alpha\n* Beta\n";
     const source = `${section}\n${section}`;
@@ -416,9 +1058,9 @@ suggestions:
     );
   });
 
-  it("saves a changed comment even when its anchor is untouched", () => {
+  it("saves a changed comment without rewriting its anchor or attribute spacing", () => {
     const source =
-      '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';
+      '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1"  by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';
     const original = criticMarkdownToEditorState(source);
     const comments = new Map(original.comments);
     const comment = comments.get("c1");
@@ -435,6 +1077,38 @@ suggestions:
     revised.set("c1", { ...comment, content: "Which day?" });
     expect(serialize(doc, revised)).toBe(edited.replace("Why?", "Which day?"));
     expect(serialize(doc, original.comments)).toBe(edited);
+  });
+
+  it.each([
+    ["trailing", "Why?", "Ship it {++early ++}", "on Friday."],
+    ["leading", "Why?", "Ship it{++ early++}", " on Friday."],
+    ["trailing", "Why so early?", "Ship it {++early ++}", "on Friday."],
+  ])("preserves a suggestion's %s space when replying %s", (_, content, start, end) => {
+    const suggestion = `${start}{id="s1" by="AI" at="2026-12-28T10:00:00.000Z"}`;
+    const source = `${suggestion}${end}\n`;
+    const original = criticMarkdownToEditorState(source);
+    const reply = createCriticComment({
+      id: "c1",
+      content,
+      parentCommentId: "s1",
+      createdAt: "2026-12-28T10:05:00.000Z",
+    });
+    const schema = getSchema(createEditorExtensions(""));
+    const edit = new Transform(schema.nodeFromJSON(original.doc));
+    edit.doc.descendants((node, pos) => {
+      if (node.marks.some((mark) => mark.attrs.changeId === "s1")) {
+        edit.addMark(
+          pos,
+          pos + node.nodeSize,
+          schema.mark("commentRef", { commentIds: [reply.id] }),
+        );
+      }
+    });
+
+    const serialize = createSourcePreservingSerializer(source, original);
+    expect(serialize(edit.doc.toJSON(), new Map([[reply.id, reply]]))).toBe(
+      `${suggestion}{>>${content}<<}{id="c1" by="user" at="${reply.createdAt}" re="s1"}${end}\n`,
+    );
   });
 
   it("keeps Windows line endings", () => {

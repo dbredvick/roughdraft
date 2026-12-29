@@ -1,13 +1,16 @@
 import { diffArrays } from "diff";
 import type { JSONContent } from "@tiptap/core";
 import {
+  attributeMetadataBlock,
   type CriticComment,
+  criticCommentText,
   criticMarkdownToEditorState,
   editorStateToCriticBody,
   editorStateToCriticMarkdown,
   hasCommentAcrossCode,
   serializeReviewEndmatter,
 } from "./critic-markup";
+import { textElementTag } from "./markdown";
 
 type EditorState = ReturnType<typeof criticMarkdownToEditorState>;
 
@@ -74,7 +77,8 @@ function keysByWords(lines: string[]): string[] {
       .replace(/[^\p{L}\p{N}]+/gu, "");
     // The end of the text is the same however the author wrapped it.
     above = words.slice(-8);
-    return words || "-";
+    // A line of only tags has no words to tell it apart from other such lines.
+    return words || (/^\s*<.*>\s*$/.test(line) ? line.trim() : "-");
   });
 }
 
@@ -103,6 +107,23 @@ function mergeLines(
   const separators = new Map<number, string[]>();
   const hunks = [...edits];
   for (const hunk of kept) {
+    // Within a line, indentation goes before anything the edit puts there.
+    const previous = base[hunk.start - 1] ?? "\n";
+    if (
+      previous === "\n" &&
+      hunk.start === hunk.end &&
+      /^[^\S\n]+$/.test(hunk.lines.join(""))
+    ) {
+      // It goes with its line when that is deleted.
+      const isDeleted = edits.some(
+        (edit) =>
+          edit.start === hunk.start &&
+          edit.lines.length === 0 &&
+          (base[edit.end - 1] === "\n" || base[edit.end] === "\n"),
+      );
+      if (!isDeleted) hunks.unshift(hunk);
+      continue;
+    }
     const touchesEdit = edits.some(
       (edit) => hunk.start === edit.start || hunk.start === edit.end,
     );
@@ -146,12 +167,70 @@ function mergeLines(
 
 const overlaps = (a: Hunk, b: Hunk) => a.start < b.end && a.end > b.start;
 
-/** Line breaks, other whitespace, words, and single punctuation marks. */
+// Match comment text and attributes as separate units so a reply's internal
+// spaces can't match document spaces, and editing its text leaves metadata alone.
+// A tag such as `</div>` is one unit too, so it is kept or removed as a whole.
+const wordPattern = new RegExp(
+  String.raw`${criticCommentText.source}|${attributeMetadataBlock.source}|${textElementTag}|\n|[^\S\n]+|[\p{L}\p{N}]+|.`,
+  "giu",
+);
+
 const toWords = (lines: string[]) =>
   lines
     .map((line) => `${line}\n`)
     .join("")
-    .match(/\n|[^\S\n]+|[\p{L}\p{N}]+|./gu) ?? [];
+    .match(wordPattern) ?? [];
+
+const isTextElementTag = (word: string) =>
+  new RegExp(`^${textElementTag}$`, "i").test(word);
+
+/**
+ * Of two like paragraphs, a diff can take out `B</p><p>` for `<p>B</p>`. Starts
+ * such a deletion at the tag, so that nothing is put between a tag and its text.
+ */
+function startAtTag(words: string[], edit: Hunk): Hunk {
+  const last = words[edit.end - 1] ?? "";
+  const canMove =
+    edit.lines.length === 0 &&
+    words[edit.start - 1] === last &&
+    isTextElementTag(last) &&
+    !last.startsWith("</");
+  return canMove
+    ? { start: edit.start - 1, end: edit.end - 1, lines: [] }
+    : edit;
+}
+
+/**
+ * Formatting that a deletion covers goes with it, except the tags of elements
+ * around the deleted text. Without the `</div>` after the last text in a
+ * `<div>`, the rest of the file would end up in it.
+ */
+function keepSurroundingTags(
+  words: string[],
+  formatting: Hunk[],
+  edits: Hunk[],
+): Hunk[] {
+  return formatting.map((hunk) => {
+    const edit = edits.find((candidate) => overlaps(hunk, candidate));
+    if (!edit) return hunk;
+    const own = words.slice(hunk.start, hunk.end);
+    const tags: string[] = [];
+    for (const word of hunk.lines.filter(isTextElementTag)) {
+      const index = own.indexOf(word);
+      if (index >= 0) {
+        own.splice(index, 1);
+      } else if (word.startsWith("</") && /^<[^/]/.test(tags.at(-1) ?? "")) {
+        // Opened and closed around deleted text only.
+        tags.pop();
+      } else {
+        tags.push(word);
+      }
+    }
+    return tags.length > 0
+      ? { start: edit.end, end: edit.end, lines: tags }
+      : hunk;
+  });
+}
 
 /**
  * Where the reader edited a line the author had formatted, applies the edit to
@@ -193,13 +272,22 @@ function editWithinLines(
       return toWords([...lines, ...base.slice(position, region.end)]);
     };
     const words = wordsWith([]);
-    const merged = mergeLines(
+    const formatted = wordsWith(formatting);
+    const wordEdits = diffLines(words, wordsWith(edits)).map((edit) =>
+      startAtTag(words, edit),
+    );
+    const wordFormatting = keepSurroundingTags(
       words,
-      diffLines(words, wordsWith(formatting)),
-      diffLines(words, wordsWith(edits)),
-      0,
-    ).join("");
-    region.lines = merged ? merged.replace(/\n$/, "").split("\n") : [];
+      diffLines(words, formatted),
+      wordEdits,
+    );
+    let text = mergeLines(words, wordFormatting, wordEdits, 0).join("");
+    // Deleting the last text can take the author's blank line with it, but
+    // Markdown right below a tag would be read as HTML.
+    if (text && /\n\n$/.test(formatted.join("")) && !/\n\n$/.test(text)) {
+      text = text.replace(/\n*$/, "\n\n");
+    }
+    region.lines = text ? text.replace(/\n$/, "").split("\n") : [];
     result.push(region);
   }
 
@@ -237,6 +325,17 @@ function outline(node: JSONContent): string {
   visit(node);
   return result;
 }
+
+/**
+ * Markdown without the tags of text elements. Which text they belong to depends
+ * on its neighbors: once the `<p>` beside it is deleted, loose text in a `<div>`
+ * is all that the `<div>` holds.
+ */
+const withoutTextElements = (markdown: string) =>
+  markdown
+    .replace(new RegExp(`\\s*${textElementTag}\\s*`, "gi"), "\n\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 
 const withoutTimestamps = (markdown: string) =>
   markdown.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, "");
@@ -450,7 +549,8 @@ function createLineSerializer(
       const { markdown, file } = merge(wordEdits, 0);
       const actual = reread(markdown);
       if (
-        actual.markdown === expected &&
+        withoutTextElements(actual.markdown) ===
+          withoutTextElements(expected) &&
         outline(actual.doc) === outline(doc)
       ) {
         return file;
