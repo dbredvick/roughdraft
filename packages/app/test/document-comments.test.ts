@@ -103,6 +103,31 @@ describe("document comment layout helpers", () => {
     ]);
   });
 
+  it("gives a comment one card when another comment is inside its text", () => {
+    const comment = (id: string): CriticComment => ({
+      id,
+      content: id,
+      createdAt: "2026-04-23T18:00:00.000Z",
+    });
+    const items = buildCommentThreadRailItems(
+      [
+        { key: "wide", commentIds: ["wide"], anchorTop: 20, anchorBottom: 60 },
+        {
+          key: "inner::wide",
+          commentIds: ["wide", "inner"],
+          anchorTop: 40,
+          anchorBottom: 80,
+        },
+      ],
+      createCommentsMap([comment("wide"), comment("inner")]),
+    );
+
+    expect(items).toMatchObject([
+      { key: "wide", anchorTop: 20, anchorBottom: 80 },
+      { key: "inner", anchorTop: 40, anchorBottom: 80 },
+    ]);
+  });
+
   it("pushes overlapping cards down the rail while keeping later gaps intact", () => {
     const layouts = resolveCommentRailLayouts(
       [
