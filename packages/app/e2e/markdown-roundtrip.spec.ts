@@ -480,6 +480,75 @@ test.describe("markdown round-trips", () => {
       );
   });
 
+  test("cutting and pasting a linked badge moves it with both addresses @smoke", async ({
+    page,
+  }) => {
+    const badge = "[![Badge](./badge.svg)](https://example.com/badge)";
+    writeProjectFile(
+      projectDir,
+      "badge.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20"/></svg>',
+    );
+    const filePath = writeProjectFile(
+      projectDir,
+      "cut.md",
+      `See ${badge} today.\n\nMoved: \n`,
+    );
+    const saved = () =>
+      readProjectFile(projectDir, "cut.md").replace(
+        /\{id="s\d" by="user" at="[^"]+"\}/g,
+        "",
+      );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await editor.getByRole("img", { name: "Badge" }).click();
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect.poll(saved).toContain(`See {--${badge}--} today.`);
+
+    await editor.getByText("Moved:").click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect
+      .poll(saved)
+      .toBe(`See {--${badge}--} today.\n\nMoved:{++${badge}++}\n`);
+  });
+
+  for (const { name, anchor, selected } of [
+    { name: "text", anchor: "the words", selected: "the words" },
+    { name: "an image", anchor: "![Logo](./l.svg)", selected: "[Logo]" },
+    {
+      name: "an image and text",
+      anchor: "![Logo](./l.svg) and words",
+      selected: "[Logo] and words",
+    },
+  ]) {
+    test(`opening a comment on ${name} selects all it covers`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        "focus.md",
+        `See {==${anchor}==}{>>Which one?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} here.\n`,
+      );
+
+      await openMarkdownFile(page, filePath, "rich-text");
+      await page.getByTestId("comment-thread-c1").click();
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const range = window.getSelection()?.getRangeAt(0);
+            const content = document.createElement("div");
+            if (range) content.append(range.cloneContents());
+            content.querySelector('img[alt="Logo"]')?.replaceWith("[Logo]");
+            return content.textContent;
+          }),
+        )
+        .toBe(selected);
+    });
+  }
+
   test("comments on linked code and removes them again @smoke", async ({
     page,
   }) => {

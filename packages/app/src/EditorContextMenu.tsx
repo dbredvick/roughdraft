@@ -398,6 +398,8 @@ export function EditorContextMenu({
             // A linked image has no text to put the cursor in.
             editor.commands.setNodeSelection(position);
           }
+          // The click was intercepted, so keys would otherwise go nowhere.
+          editor.view.focus();
         } catch {
           // Fall back to the current editor selection if the DOM mapping changed.
         }
