@@ -115,6 +115,33 @@ suggestions:
     status: resolved
     resolved: Kept, matches the invite copy.
 ```
+### Whole-Document Comments
+```markdown
+# Meeting room limits
+
+Cap bookings at {==five people==}{>>Why five? The big room fits eight.<<}{#a1} per room.
+
+---
+comments:
+  a1:
+    by: user
+    at: "2026-12-28T10:00:00.000Z"
+  c1:
+    body: Good shape overall. Can you make the first paragraph shorter?
+    by: user
+    at: "2026-12-28T10:01:00.000Z"
+  c2:
+    body: Cut it from four sentences to one.
+    by: AI
+    at: "2026-12-28T10:05:00.000Z"
+    re: c1
+  c3:
+    body: Say who to ask about exceptions.
+    by: user
+    at: "2026-12-28T10:02:00.000Z"
+    status: resolved
+    resolved: Added the front desk as the contact.
+```
 ### Fenced CriticMarkup Document
 ```markdown
 # Fenced examples This page should not show a review rail just because examples appear inside code fences. ```text {==example==}{>>comment<<}{#c1} {++inserted++} {--deleted--} {~~old~>new~~} ```
@@ -166,6 +193,8 @@ suggestions:
 | Review rail | Suggestions | Open review fixture in rich mode | `suggestion-thread-s1`, `suggestion-thread-s2`, `suggestion-thread-s3` | Thread containers use `data-suggestion-thread-container="true"`. |
 | Review rail | Resolved threads | Open the resolved fixture in rich mode, then again with the same details written inline | `comment-rail-done-resolved`, `comment-rail-s1-resolved`, `comment-thread-open` | Each resolved thread stays beside its text as a muted check, the first line of the comment and `Resolved: <summary>`. Its highlight becomes a dotted underline, while the open comment keeps its yellow one. Capture in light and dark. |
 | Review rail | Resolved thread opened | Click a resolved thread, then choose Reopen | `comment-resolution-done`, `comment-rail-done-action-reopen` | The full thread ends with the summary and Reopen, with no Reply or Edit. A resolved suggestion also keeps Accept and Reject. Reopening brings back the yellow highlight and the usual actions. Capture at 390 px too, where the thread opens above the document after tapping its text. |
+| Review rail | Whole-document comments | Open the whole-document fixture in rich mode, then click the open thread and choose Reply | `comment-thread-c1`, `comment-rail-c3-resolved`, `comment-rail-c1-action-reply` | These threads sit at the top of the rail under a `Whole document` label, above the comments on the text. The agent's reply is under the comment it answers, and the resolved thread is folded. Selecting one highlights nothing in the document. |
+| Review rail | Whole-document comments, narrow window | Open the same fixture at 390 px | `document-threads`, `comment-banner-c1`, `comment-banner-c3-resolved` | The same threads sit above the document, always visible, with the same actions. Capture a selected thread in dark mode too. |
 | Review rail | Draft suggestion | Select text and choose a suggestion action | `draft-suggestion-thread`, `draft-suggestion-editor` | Capture dismiss/cancel/apply actions. |
 | Comment editor | New root comment draft | Select text and choose Add comment | `comment-rail-c1-editor`, `comment-rail-c1-action-save` | Save uses the popover-style button; footer Cancel is absent because the thread trash action dismisses the draft. |
 | Comment editor | Root comment editing | Use a comment card edit action | `comment-rail-root-editor` | Comment test IDs follow `comment-${variant}-${id}-...`. |

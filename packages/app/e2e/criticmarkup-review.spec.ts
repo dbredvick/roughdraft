@@ -22,6 +22,75 @@ test.describe("CriticMarkup review flows", () => {
     removeMarkdownProject(projectDir);
   });
 
+  test("answers, resolves and reopens a whole-document comment in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "whole-document.md",
+      [
+        "# Team lunch",
+        "",
+        "Order by {==ten==}{>>Is that early enough?<<}{#c1}.",
+        "",
+        "---",
+        "comments:",
+        "  c1:",
+        "    by: user",
+        '    at: "2026-12-28T10:00:00.000Z"',
+        "  c2:",
+        "    body: Say who pays.",
+        "    by: user",
+        '    at: "2026-12-28T10:01:00.000Z"',
+        "",
+      ].join("\n"),
+    );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const threads = page.getByTestId("document-threads");
+    await expect(page.getByTestId("document-review-rail")).toBeHidden();
+    await expect(threads).toContainText("Whole document");
+    await expect(threads).toContainText("Say who pays.");
+    await expect(threads).not.toContainText("Is that early enough?");
+
+    await page.getByTestId("comment-banner-c2-action-reply").click();
+    await expect(page.getByTestId("comment-banner-c3-editor")).toBeFocused();
+    await page.getByTestId("comment-banner-c3-editor").fill("The team budget.");
+    await page.getByTestId("comment-banner-c3-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "whole-document.md"))
+      .toContain("The team budget.");
+
+    await page.getByTestId("comment-banner-c2-action-resolve").click();
+    await richTextEditor(page)
+      .getByRole("heading", { name: "Team lunch" })
+      .click();
+    await expect(page.getByTestId("comment-banner-c2-resolved")).toBeVisible();
+    await expect(threads).not.toContainText("The team budget.");
+
+    await page.getByTestId("comment-banner-c2-resolved").click();
+    await expect(threads).toContainText("The team budget.");
+    await page.getByTestId("comment-banner-c2-action-reopen").click();
+
+    await expect
+      .poll(
+        () =>
+          extractRoughdraftReviewIndex(
+            readProjectFile(projectDir, "whole-document.md"),
+          ).items,
+      )
+      .toMatchObject([
+        { id: "c1", status: null },
+        { id: "c2", status: null, text: "Say who pays." },
+        { id: "c3", status: null, parentId: "c2", text: "The team budget." },
+      ]);
+    expect(readProjectFile(projectDir, "whole-document.md")).toContain(
+      "Order by {==ten==}{>>Is that early enough?<<}{#c1}.\n\n---",
+    );
+  });
+
   test("renders a comment thread and saves a reply @smoke", async ({
     page,
   }) => {

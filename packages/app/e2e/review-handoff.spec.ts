@@ -1,10 +1,15 @@
 import { type APIResponse, expect, type Page, test } from "@playwright/test";
 import {
+  appendRoughdraftReply,
+  extractRoughdraftReviewIndex,
+} from "../../rfm/src/index";
+import {
   createMarkdownProject,
   logE2eEvent,
   openMarkdownFile,
   readProjectFile,
   removeMarkdownProject,
+  richTextEditor,
   selectRichText,
   writeProjectFile,
 } from "./helpers";
@@ -119,6 +124,73 @@ test.describe("review handoff", () => {
         comments: 1,
       },
     });
+  });
+
+  test("shows an overall handoff comment as a whole-document thread that can be answered and resolved @smoke", async ({
+    page,
+    request,
+  }) => {
+    const relativePath = "whole-document.md";
+    const filePath = writeProjectFile(
+      projectDir,
+      relativePath,
+      ["# Whole Document", "", "Review this document.", ""].join("\n"),
+    );
+    const overallComment = "Please prioritize the CLI contract.";
+    const agentReply = "Moved the CLI contract to the top.";
+
+    pendingWatch = request.post("/api/review-events/watch", {
+      data: {
+        projectPath: projectDir,
+        path: relativePath,
+        timeoutSeconds: 10,
+      },
+    });
+
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("review-handoff-comment-trigger").click();
+    await page
+      .getByTestId("review-handoff-overall-comment")
+      .fill(overallComment);
+    await page.getByTestId("review-handoff-button").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, relativePath))
+      .toContain(`body: ${overallComment}`);
+
+    await page.reload();
+
+    const thread = page.getByTestId("comment-thread-c1");
+    await expect(thread).toBeVisible();
+    await expect(thread).toContainText("Whole document");
+    await expect(thread).toContainText(overallComment);
+
+    writeProjectFile(
+      projectDir,
+      relativePath,
+      appendRoughdraftReply(readProjectFile(projectDir, relativePath), {
+        parentId: "c1",
+        message: agentReply,
+      }),
+    );
+    await expect(thread).toContainText(agentReply);
+
+    await thread.click();
+    await page.getByTestId("comment-rail-c1-action-resolve").click();
+    await richTextEditor(page)
+      .getByRole("heading", { name: "Whole Document" })
+      .click();
+    await expect(page.getByTestId("comment-rail-c1-resolved")).toBeVisible();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, relativePath))
+      .toContain("status: resolved");
+    expect(
+      extractRoughdraftReviewIndex(readProjectFile(projectDir, relativePath))
+        .items,
+    ).toMatchObject([
+      { id: "c1", status: "resolved" },
+      { parentId: "c1", text: agentReply },
+    ]);
   });
 
   test("reopens the sent handoff status from the muted primary button", async ({

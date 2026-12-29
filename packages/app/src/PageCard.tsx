@@ -14,6 +14,7 @@ import {
   criticMarkdownHasReviewRail,
   criticMarkdownToEditorState,
   editorStateToCriticMarkdown,
+  flattenCommentThreads,
   getCommentDescendantIds,
   withResolved,
 } from "./critic-markup";
@@ -22,8 +23,10 @@ import {
   DocumentReviewRail,
 } from "./DocumentReviewRail";
 import {
+  getDocumentThreads,
   getPreferredCommentId,
   getResolvedThreadCommentIds,
+  isInDocumentThread,
   parseCommentIds,
 } from "./document-comments";
 import { EditorContextMenu } from "./EditorContextMenu";
@@ -1700,16 +1703,18 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           existingComments: commentsRef.current.values(),
         },
       );
-      suppressNextMarkdownUpdateRef.current = true;
-      const nextAnchorCommentIds = addCommentIdsToAnchor(
-        currentEditor,
-        commentId,
-        [comment.id],
-      );
-      if (suppressNextMarkdownUpdateRef.current) {
-        suppressNextMarkdownUpdateRef.current = false;
+      if (!isInDocumentThread(commentId, commentsRef.current)) {
+        suppressNextMarkdownUpdateRef.current = true;
+        const nextAnchorCommentIds = addCommentIdsToAnchor(
+          currentEditor,
+          commentId,
+          [comment.id],
+        );
+        if (suppressNextMarkdownUpdateRef.current) {
+          suppressNextMarkdownUpdateRef.current = false;
+        }
+        if (!nextAnchorCommentIds) return;
       }
-      if (!nextAnchorCommentIds) return;
 
       const nextComments = new Map(commentsRef.current);
       nextComments.set(comment.id, comment);
@@ -1840,6 +1845,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       );
       const commentIdsToDelete = [commentId, ...descendantIds];
       const deletedIds = new Set(commentIdsToDelete);
+      const inDocumentThread = isInDocumentThread(
+        commentId,
+        commentsRef.current,
+      );
       const nextComments = new Map(commentsRef.current);
       for (const id of commentIdsToDelete) {
         nextComments.delete(id);
@@ -1847,11 +1856,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       commentsRef.current = nextComments;
       setComments(nextComments);
 
-      const chain = currentEditor.chain().focus();
-      for (const id of commentIdsToDelete) {
-        chain.removeCommentId(id);
+      // Nothing in the text to clear, so leave the reader's place alone.
+      if (!inDocumentThread) {
+        const chain = currentEditor.chain().focus();
+        for (const id of commentIdsToDelete) {
+          chain.removeCommentId(id);
+        }
+        chain.run();
       }
-      chain.run();
       setSelectedCommentId((current) =>
         current && deletedIds.has(current) ? null : current,
       );
@@ -1886,6 +1898,12 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (!currentEditor) return;
 
     setSelectedCommentId(commentId);
+
+    if (isInDocumentThread(commentId, commentsRef.current)) {
+      // The cursor stays put, so a suggestion under it has to be let go here.
+      setSelectedChangeId(null);
+      return;
+    }
 
     const range = findCommentRange(currentEditor, commentId);
     if (range) {
@@ -1925,8 +1943,35 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   const documentShellRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(hasReviewRail);
   const activeComments = activeCommentIds
+    .filter((commentId) => !isInDocumentThread(commentId, comments))
     .map((commentId) => comments.get(commentId))
     .filter((comment): comment is CriticComment => Boolean(comment));
+  const documentThreads = useMemo(
+    () => getDocumentThreads(comments),
+    [comments],
+  );
+  const bannerCommentProps = {
+    selectedCommentId,
+    hoveredCommentId,
+    onDeleteComment: deleteComment,
+    onUpdateComment: (commentId: string, nextContent: string) => {
+      updateComment(commentId, (current) => ({
+        ...current,
+        content: nextContent,
+      }));
+    },
+    onReplyComment: replyToComment,
+    onSetCommentResolved: setCommentResolved,
+    onSelectComment: selectComment,
+    onHoverComment: setHoveredCommentId,
+    pendingFocusCommentId,
+    newCommentDraftIds,
+    onAutoFocusComment: (commentId: string) => {
+      setPendingFocusCommentId((current) =>
+        current === commentId ? null : current,
+      );
+    },
+  };
   const contentCardClass =
     "rounded-[0.75rem] border border-[#E9E9E8] dark:border-slate-800 bg-white dark:bg-card shadow-[0_18px_44px_rgba(57,47,38,0.08)] dark:shadow-[0_18px_44px_rgba(0,0,0,0.35)]";
   const documentShellClass = cn(
@@ -1968,31 +2013,40 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         className={documentShellClass}
       >
         <div className={documentMainClass}>
+          {documentThreads.length > 0 ? (
+            <div
+              className={cn(fallbackClass, "space-y-2")}
+              data-testid="document-threads"
+            >
+              {documentThreads.map((thread) => {
+                const threadComments = flattenCommentThreads([thread]);
+                const isSelected = threadComments.some(
+                  (comment) => comment.id === selectedCommentId,
+                );
+                return (
+                  <div
+                    key={thread.comment.id}
+                    onClick={() => {
+                      if (!isSelected) focusComment(thread.comment.id);
+                    }}
+                  >
+                    <CommentEditorList
+                      {...bannerCommentProps}
+                      comments={threadComments}
+                      wholeDocument
+                      collapseResolved={!isSelected}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
           {activeComments.length > 0 ? (
             <CommentEditorList
+              {...bannerCommentProps}
               comments={activeComments}
               className={fallbackClass}
               testId="document-comment-fallback"
-              selectedCommentId={selectedCommentId}
-              hoveredCommentId={hoveredCommentId}
-              onDeleteComment={deleteComment}
-              onUpdateComment={(commentId, nextContent) => {
-                updateComment(commentId, (current) => ({
-                  ...current,
-                  content: nextContent,
-                }));
-              }}
-              onReplyComment={replyToComment}
-              onSetCommentResolved={setCommentResolved}
-              onSelectComment={selectComment}
-              onHoverComment={setHoveredCommentId}
-              pendingFocusCommentId={pendingFocusCommentId}
-              newCommentDraftIds={newCommentDraftIds}
-              onAutoFocusComment={(commentId) => {
-                setPendingFocusCommentId((current) =>
-                  current === commentId ? null : current,
-                );
-              }}
             />
           ) : null}
           <div className={contentInsetClass}>

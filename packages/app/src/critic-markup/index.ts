@@ -1101,8 +1101,8 @@ function addCriticCommentRule(
         comments,
         useEndmatter,
       );
-      if (!commentBlocks) return content;
       if (content === unanchoredCommentSentinel) return commentBlocks;
+      if (!commentBlocks) return content;
 
       return `{==${content}==}${commentBlocks}`;
     },

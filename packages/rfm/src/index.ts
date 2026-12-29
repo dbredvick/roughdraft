@@ -1341,6 +1341,8 @@ function writeRoughdraftEndmatter(
 }
 
 function isEndmatterBackedItem(markdown: string, item: RfmReviewItem): boolean {
+  // An item written only in the YAML takes up no room in the text.
+  if (item.offset === item.endOffset) return true;
   return markdown.slice(item.offset, item.endOffset).includes(`{#${item.id}}`);
 }
 
