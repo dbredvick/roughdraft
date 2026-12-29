@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 
-function getScrollParent(element: Element): Element | null {
+export function getScrollParent(element: Element): Element | null {
   let parent = element.parentElement;
   while (parent) {
     if (/auto|scroll/.test(getComputedStyle(parent).overflowY)) return parent;
