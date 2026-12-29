@@ -1145,6 +1145,41 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 
+  test("keeps a comment with a blank line after a reload @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(projectDir, "blank-line.md", "Ship it");
+    const editor = richTextEditor(page);
+    const thread = page.getByTestId("comment-thread-c1");
+
+    await openMarkdownFile(page, filePath);
+    await selectRichText(page, "Ship");
+    await page.getByTestId("selection-menu-action-comment").click();
+    const commentBox = page.getByTestId("comment-rail-c1-editor");
+    await commentBox.click();
+    await page.keyboard.type("one");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("two");
+    await expect(commentBox).toHaveValue("one\n\ntwo");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "blank-line.md"))
+      .toContain("{==Ship==}{>>one");
+    logE2eEvent("criticmarkup.blank-line-comment-saved", {
+      file: "blank-line.md",
+      saved: readProjectFile(projectDir, "blank-line.md"),
+    });
+
+    await page.reload();
+    await expect(editor).toContainText("Ship");
+    // Both paragraphs, still apart, and none of the markup in the document.
+    await expect(thread).toBeVisible();
+    await expect.poll(() => thread.innerText()).toMatch(/^one\n\ntwo$/m);
+    await expect(editor).toHaveText("Ship it");
+  });
+
   test("tells the agent about a comment on a word in a code block and leaves the code alone @smoke", async ({
     page,
   }) => {

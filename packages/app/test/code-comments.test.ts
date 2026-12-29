@@ -214,6 +214,32 @@ describe("comments on code", () => {
     expect(highlights(saved)).toMatchObject([{ text: "open" }]);
   });
 
+  it.each([
+    ["at the top level", "", ""],
+    ["in a list item", "- Run:\n\n", "  "],
+    ["in a quote", "", "> "],
+  ])("reads and saves a comment on code %s that was written over several lines", (_, intro, prefix) => {
+    const comment = `{>>One.\n\nTwo.<<}{${details("c1")} quote="open"}`;
+    const source = `${intro}${`\`\`\`ts\nopen();\n\`\`\`\n\n${comment}`.replace(/^/gm, prefix)}\n\nDone.\n\nLast.\n`;
+
+    // Text after the comment is edited, so a wrong offset would cut into it.
+    const saved = edit(source, (editor) => {
+      editor.commands.insertContentAt(
+        editor.state.doc.content.size - 1,
+        " Now.",
+      );
+    });
+
+    expect(saved).toBe(source.replace("Last.", "Last. Now."));
+    expect(highlights(source)).toMatchObject([{ ids: ["c1"], text: "open" }]);
+    expect(
+      criticMarkdownToEditorState(source).comments.get("c1")?.content,
+    ).toBe("One.\n\nTwo.");
+    expect(extractRoughdraftReviewIndex(source).items).toMatchObject([
+      { id: "c1", text: "One.\n\nTwo.", anchorText: "open" },
+    ]);
+  });
+
   it("keeps overlapping comments and the ones in the text apart", () => {
     let saved = `Say {==hi==}{>>Hm.<<}{${details("c1")}}.\n\n\`\`\`ts\nopen(file, mode);\nclose();\n\`\`\`\n`;
     saved = commentOnCode(saved, "close", { id: "c2" });
