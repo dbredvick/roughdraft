@@ -4,7 +4,7 @@ import {
   type Node as ProseMirrorNode,
   type Slice,
 } from "@tiptap/pm/model";
-import { TextSelection } from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -34,6 +34,7 @@ import {
   getDocumentThreads,
   getPreferredCommentId,
   getResolvedThreadCommentIds,
+  getVisibleAnchorRect,
   isInDocumentThread,
   parseCommentIds,
 } from "./document-comments";
@@ -45,7 +46,9 @@ import {
   criticChangeHighlightPluginKey,
   isReviewable,
   SUGGESTED_PARAGRAPH_SENTINEL,
+  revealInDetails,
   selectsText,
+  touchesCode,
 } from "./editor-extensions";
 import { keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
@@ -53,6 +56,7 @@ import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
 import { CommentsInCodeNotice } from "./CommentsInCodeNotice";
+import { SuggestionHint, type SuggestionHintTarget } from "./SuggestionHint";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
   MarkdownFileConflictError,
@@ -294,6 +298,18 @@ function findCommentAnchorElement(editor: Editor | null, commentId: string) {
   );
 }
 
+function findCriticChangeElement(editor: Editor | null, changeId: string) {
+  const elements = editor?.view.dom.querySelectorAll<HTMLElement>(
+    ".critic-change[data-critic-change-id]",
+  );
+
+  return (
+    [...(elements ?? [])].find(
+      (element) => element.dataset.criticChangeId === changeId,
+    ) ?? null
+  );
+}
+
 function getAnchorCommentIds(
   editor: Editor | null,
   commentId: string,
@@ -351,11 +367,11 @@ function addCommentIdsToAnchor(
 }
 
 function getDocumentCriticChanges(
-  editor: Editor,
+  doc: ProseMirrorNode,
 ): Array<Pick<CriticChangeAttrs, "changeId">> {
   const changes = new Map<string, Pick<CriticChangeAttrs, "changeId">>();
 
-  editor.state.doc.descendants((node) => {
+  doc.descendants((node) => {
     if (!isReviewable(node)) return;
 
     for (const mark of node.marks) {
@@ -370,16 +386,16 @@ function getDocumentCriticChanges(
 }
 
 function getReusableSuggestionInputMark(
-  editor: Editor,
+  doc: ProseMirrorNode,
   position: number,
 ): ProseMirrorMark | null {
-  const markType = editor.state.schema.marks.criticChange;
+  const markType = doc.type.schema.marks.criticChange;
   if (!markType) return null;
 
   const isReusableSuggestionMark = (mark: ProseMirrorMark) =>
     mark.type === markType &&
     (mark.attrs.kind === "addition" || mark.attrs.kind === "substitution-new");
-  const $position = editor.state.doc.resolve(position);
+  const $position = doc.resolve(position);
   const previousMark = $position.nodeBefore?.marks.find(
     isReusableSuggestionMark,
   );
@@ -390,26 +406,126 @@ function getReusableSuggestionInputMark(
 }
 
 function getReusableSuggestionDeletionMark(
-  editor: Editor,
+  doc: ProseMirrorNode,
   from: number,
   to: number,
 ): ProseMirrorMark | null {
-  const markType = editor.state.schema.marks.criticChange;
+  const markType = doc.type.schema.marks.criticChange;
   if (!markType) return null;
 
   const isReusableDeletionMark = (mark: ProseMirrorMark) =>
     mark.type === markType && mark.attrs.kind === "deletion";
-  const beforeRange = editor.state.doc
+  const beforeRange = doc
     .resolve(from)
     .nodeBefore?.marks.find(isReusableDeletionMark);
 
   if (beforeRange) return beforeRange;
 
-  return (
-    editor.state.doc
-      .resolve(to)
-      .nodeAfter?.marks.find(isReusableDeletionMark) ?? null
+  return doc.resolve(to).nodeAfter?.marks.find(isReusableDeletionMark) ?? null;
+}
+
+// Suggested additions can be removed outright. The author's words stay in
+// the document, marked as a deletion or as the old side of a replacement.
+function suggestionSegments(doc: ProseMirrorNode, from: number, to: number) {
+  const segments: { from: number; to: number; isAddition: boolean }[] = [];
+  const criticMark = doc.type.schema.marks.criticChange;
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!isReviewable(node)) return;
+    const start = Math.max(pos, from);
+    const end = Math.min(pos + node.nodeSize, to);
+    if (start >= end) return;
+    const isAddition = node.marks.some(
+      (mark) =>
+        mark.type === criticMark &&
+        (mark.attrs.kind === "addition" ||
+          mark.attrs.kind === "substitution-new"),
+    );
+    const prev = segments.at(-1);
+    if (prev && prev.isAddition === isAddition && prev.to === start) {
+      prev.to = end;
+    } else {
+      segments.push({ from: start, to: end, isAddition });
+    }
+  });
+  return segments;
+}
+
+function suggestDeletion(tr: Transaction, from: number, to: number) {
+  const segments = suggestionSegments(tr.doc, from, to);
+  // Work backwards so deleting an addition doesn't shift the next range.
+  for (const segment of segments.reverse()) {
+    if (segment.isAddition) {
+      tr.delete(segment.from, segment.to);
+    } else {
+      const mark =
+        getReusableSuggestionDeletionMark(tr.doc, segment.from, segment.to) ??
+        tr.doc.type.schema.marks.criticChange.create(
+          createCriticChange("deletion", undefined, {
+            existingChanges: getDocumentCriticChanges(tr.doc),
+          }),
+        );
+      tr.addMark(segment.from, segment.to, mark);
+    }
+  }
+}
+
+function suggestInput(
+  tr: Transaction,
+  from: number,
+  to: number,
+  nodes: ProseMirrorNode[],
+) {
+  const { doc } = tr;
+  const criticMark = doc.type.schema.marks.criticChange;
+  let position = from;
+  let mark: ProseMirrorMark | null = null;
+  if (from !== to) {
+    const segments = suggestionSegments(doc, from, to);
+    const replacement = segments.some((segment) => !segment.isAddition)
+      ? createCriticChange("substitution-old", undefined, {
+          existingChanges: getDocumentCriticChanges(doc),
+        })
+      : null;
+    for (const segment of segments.reverse()) {
+      if (segment.isAddition) {
+        tr.delete(segment.from, segment.to);
+      } else if (replacement) {
+        tr.addMark(segment.from, segment.to, criticMark.create(replacement));
+      }
+    }
+    if (replacement) {
+      position = tr.mapping.map(to, -1);
+      mark = criticMark.create({ ...replacement, kind: "substitution-new" });
+    }
+  }
+
+  insertSuggestedContent(
+    tr,
+    position,
+    nodes,
+    mark ?? getReusableSuggestionInputMark(doc, position),
   );
+}
+
+function insertSuggestedContent(
+  tr: Transaction,
+  position: number,
+  nodes: ProseMirrorNode[],
+  mark?: ProseMirrorMark | null,
+) {
+  const { doc } = tr;
+  const inputMark =
+    mark ??
+    doc.type.schema.marks.criticChange.create(
+      createCriticChange("addition", undefined, {
+        existingChanges: getDocumentCriticChanges(doc),
+      }),
+    );
+  const content = Fragment.from(
+    nodes.map((node) => node.mark(inputMark.addToSet(node.marks))),
+  );
+  tr.insert(position, content);
+  tr.setSelection(TextSelection.create(tr.doc, position + content.size));
 }
 
 function getDocumentCriticChangeRailItems(
@@ -443,7 +559,7 @@ function getDocumentCriticChangeRailItems(
     const changeId = element.dataset.criticChangeId;
     if (!changeId) continue;
 
-    const rect = element.getBoundingClientRect();
+    const rect = getVisibleAnchorRect(element);
     const existing = anchors.get(changeId);
     const anchorTop = rect.top - editorRect.top;
     const anchorBottom = rect.bottom - editorRect.top;
@@ -698,6 +814,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   >(null);
   const [newCommentDraftIds, setNewCommentDraftIds] = useState<string[]>([]);
   const [commentDockDismissed, setCommentDockDismissed] = useState(false);
+  const [suggestionHint, setSuggestionHint] =
+    useState<SuggestionHintTarget | null>(null);
+  const hideSuggestionHint = useCallback(() => setSuggestionHint(null), []);
 
   const resolveFileUrl = useCallback(
     (path: string) => backend.resolveFileUrl(path),
@@ -735,6 +854,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
   useEffect(() => {
     interactionModeRef.current = interactionMode;
+    setSuggestionHint(null);
   }, [interactionMode]);
 
   useEffect(() => {
@@ -771,6 +891,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const assets = await Promise.all(
         files.map((file) => backend.saveAsset(file)),
       );
+      if (currentEditor.isDestroyed || interactionModeRef.current !== "editing")
+        return;
       const markdown = assets
         .map((asset, index) => {
           const file = files[index];
@@ -794,6 +916,16 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     },
     [backend, resolveFileUrl, resolveLinkUrl],
   );
+
+  function handleAttachments(files: FileList | undefined, position?: number) {
+    if (!files?.length) return false;
+    if (interactionModeRef.current === "suggesting") {
+      setSuggestionHint({ kind: "attachment", position });
+    } else if (interactionModeRef.current === "editing") {
+      void insertFiles(Array.from(files));
+    }
+    return true;
+  }
 
   const refreshCriticChangesNow = useCallback(() => {
     if (criticChangeFrameRef.current != null) {
@@ -839,8 +971,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             if (interactionModeRef.current !== "suggesting") return false;
 
             const { selection } = view.state;
-            const currentEditor = editorRef.current;
-            if (selection.empty || !currentEditor) return false;
+            if (selection.empty) return false;
 
             event.preventDefault();
             const { dom, text } = view.serializeForClipboard(
@@ -849,200 +980,73 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             event.clipboardData?.setData("text/html", dom.innerHTML);
             event.clipboardData?.setData("text/plain", text);
 
-            const { from, to } = selection;
-            const criticMarkType = view.state.schema.marks.criticChange;
-            const isAdditionKind = (m: ProseMirrorMark) =>
-              m.type === criticMarkType &&
-              (m.attrs.kind === "addition" ||
-                m.attrs.kind === "substitution-new");
-
-            type Segment = {
-              from: number;
-              to: number;
-              isAddition: boolean;
-            };
-            const segments: Segment[] = [];
-            view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!isReviewable(node)) return;
-              const segFrom = Math.max(pos, from);
-              const segTo = Math.min(pos + node.nodeSize, to);
-              if (segFrom >= segTo) return;
-              const isAdd = node.marks.some(isAdditionKind);
-              const prev = segments[segments.length - 1];
-              if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-                prev.to = segTo;
-              } else {
-                segments.push({
-                  from: segFrom,
-                  to: segTo,
-                  isAddition: isAdd,
-                });
-              }
-            });
-
             const tr = view.state.tr;
-            for (const seg of [...segments].reverse()) {
-              if (seg.isAddition) {
-                tr.delete(seg.from, seg.to);
-              } else {
-                const deletionMark =
-                  getReusableSuggestionDeletionMark(
-                    currentEditor,
-                    seg.from,
-                    seg.to,
-                  ) ??
-                  view.state.schema.marks.criticChange.create(
-                    createCriticChange("deletion", undefined, {
-                      existingChanges: getDocumentCriticChanges(currentEditor),
-                    }),
-                  );
-                tr.addMark(seg.from, seg.to, deletionMark);
-              }
-            }
+            suggestDeletion(tr, selection.from, selection.to);
             view.dispatch(tr.scrollIntoView());
             return true;
           },
         },
-        handleDrop: (_view, event) => {
-          const files = Array.from(event.dataTransfer?.files ?? []);
-          if (files.length === 0) return false;
-          event.preventDefault();
-          void insertFiles(files);
-          return true;
-        },
-        handlePaste: (view, event, slice) => {
-          const files = Array.from(event.clipboardData?.files ?? []);
-          if (files.length > 0) {
+        handleDrop: (view, event, slice, moved) => {
+          const target = view.posAtCoords({
+            left: event.clientX,
+            top: event.clientY,
+          })?.pos;
+          if (handleAttachments(event.dataTransfer?.files, target)) return true;
+          if (interactionModeRef.current !== "suggesting") return false;
+          if (target === undefined) return true;
+
+          const { doc, selection } = view.state;
+          const dropsInCode = touchesCode(doc, { from: target, to: target });
+          if (dropsInCode || (moved && touchesCode(doc, selection))) {
             event.preventDefault();
-            void insertFiles(files);
+            // The hint opens at the cursor, so bring it to the code.
+            if (dropsInCode) {
+              view.dispatch(
+                view.state.tr.setSelection(TextSelection.create(doc, target)),
+              );
+            }
+            view.focus();
+            setSuggestionHint({ kind: "code" });
             return true;
           }
 
+          // A move is a cut and paste in one undoable transaction.
+          if (moved && target >= selection.from && target <= selection.to)
+            return true;
+          const pasted = getPastedContent(slice);
+          if (!pasted.length || !doc.resolve(target).parent.inlineContent)
+            return true;
+          const tr = view.state.tr;
+          if (moved) suggestDeletion(tr, selection.from, selection.to);
+          const position = tr.mapping.map(target);
+          // A drop stays independently reviewable even beside another addition.
+          insertSuggestedContent(tr, position, pasted);
+          view.dispatch(tr.scrollIntoView());
+          view.focus();
+          return true;
+        },
+        handlePaste: (view, event, slice) => {
+          if (handleAttachments(event.clipboardData?.files)) return true;
           if (interactionModeRef.current !== "suggesting") return false;
+          if (touchesCode(view.state.doc, view.state.selection)) {
+            event.preventDefault();
+            setSuggestionHint({ kind: "code" });
+            return true;
+          }
 
           const text = event.clipboardData?.getData("text/plain");
           const isFromEditor = event.clipboardData
             ?.getData("text/html")
             .includes("data-pm-slice");
-          const pasted = isFromEditor
-            ? getPastedContent(slice)
-            : text
-              ? [view.state.schema.text(text)]
-              : [];
-          if (pasted.length === 0) return false;
-
-          const currentEditor = editorRef.current;
-          if (!currentEditor) return false;
+          const pasted =
+            isFromEditor || !text
+              ? getPastedContent(slice)
+              : [view.state.schema.text(text)];
+          if (pasted.length === 0) return true;
 
           event.preventDefault();
-
-          const { selection } = view.state;
-          const from = selection.from;
-          const to = selection.to;
-          const tr = view.state.tr;
-          const insertPasted = (position: number, mark: ProseMirrorMark) => {
-            const content = Fragment.from(
-              pasted.map((node) => node.mark(mark.addToSet(node.marks))),
-            );
-            tr.insert(position, content);
-            tr.setSelection(
-              TextSelection.create(tr.doc, position + content.size),
-            );
-          };
-
-          if (from !== to) {
-            const criticMarkType = view.state.schema.marks.criticChange;
-            const isAdditionKind = (m: ProseMirrorMark) =>
-              m.type === criticMarkType &&
-              (m.attrs.kind === "addition" ||
-                m.attrs.kind === "substitution-new");
-
-            type Segment = {
-              from: number;
-              to: number;
-              isAddition: boolean;
-            };
-            const segments: Segment[] = [];
-            view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!isReviewable(node)) return;
-              const segFrom = Math.max(pos, from);
-              const segTo = Math.min(pos + node.nodeSize, to);
-              if (segFrom >= segTo) return;
-              const isAdd = node.marks.some(isAdditionKind);
-              const prev = segments[segments.length - 1];
-              if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-                prev.to = segTo;
-              } else {
-                segments.push({
-                  from: segFrom,
-                  to: segTo,
-                  isAddition: isAdd,
-                });
-              }
-            });
-
-            const hasOriginalText = segments.some((s) => !s.isAddition);
-
-            if (hasOriginalText) {
-              const oldChange = createCriticChange(
-                "substitution-old",
-                undefined,
-                {
-                  existingChanges: getDocumentCriticChanges(currentEditor),
-                },
-              );
-              const newMark = view.state.schema.marks.criticChange.create({
-                ...oldChange,
-                kind: "substitution-new",
-              });
-
-              for (const seg of [...segments].reverse()) {
-                if (seg.isAddition) {
-                  tr.delete(seg.from, seg.to);
-                } else {
-                  tr.addMark(
-                    seg.from,
-                    seg.to,
-                    view.state.schema.marks.criticChange.create(oldChange),
-                  );
-                }
-              }
-
-              const insertPos = tr.mapping.map(to, -1);
-              insertPasted(insertPos, newMark);
-            } else {
-              for (const seg of [...segments].reverse()) {
-                tr.delete(seg.from, seg.to);
-              }
-              const insertPos = tr.mapping.map(from, -1);
-              const existingMark = getReusableSuggestionInputMark(
-                currentEditor,
-                insertPos,
-              );
-              const mark =
-                existingMark ??
-                view.state.schema.marks.criticChange.create(
-                  createCriticChange("addition", undefined, {
-                    existingChanges: getDocumentCriticChanges(currentEditor),
-                  }),
-                );
-              insertPasted(insertPos, mark);
-            }
-          } else {
-            const existingMark = getReusableSuggestionInputMark(
-              currentEditor,
-              from,
-            );
-            const mark =
-              existingMark ??
-              view.state.schema.marks.criticChange.create(
-                createCriticChange("addition", undefined, {
-                  existingChanges: getDocumentCriticChanges(currentEditor),
-                }),
-              );
-            insertPasted(from, mark);
-          }
-
+          const { selection, tr } = view.state;
+          suggestInput(tr, selection.from, selection.to, pasted);
           view.dispatch(tr.scrollIntoView());
           return true;
         },
@@ -1050,111 +1054,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           if (interactionModeRef.current !== "suggesting") return false;
           if (!text) return false;
 
-          const currentEditor = editorRef.current;
-          if (!currentEditor) return false;
-
           const tr = view.state.tr;
-
-          if (from !== to) {
-            const criticMarkType = view.state.schema.marks.criticChange;
-            const isAdditionKind = (m: ProseMirrorMark) =>
-              m.type === criticMarkType &&
-              (m.attrs.kind === "addition" ||
-                m.attrs.kind === "substitution-new");
-
-            type Segment = {
-              from: number;
-              to: number;
-              isAddition: boolean;
-            };
-            const segments: Segment[] = [];
-            view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!isReviewable(node)) return;
-              const segFrom = Math.max(pos, from);
-              const segTo = Math.min(pos + node.nodeSize, to);
-              if (segFrom >= segTo) return;
-              const isAdd = node.marks.some(isAdditionKind);
-              const prev = segments[segments.length - 1];
-              if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-                prev.to = segTo;
-              } else {
-                segments.push({
-                  from: segFrom,
-                  to: segTo,
-                  isAddition: isAdd,
-                });
-              }
-            });
-
-            const hasOriginalText = segments.some((s) => !s.isAddition);
-
-            if (hasOriginalText) {
-              const oldChange = createCriticChange(
-                "substitution-old",
-                undefined,
-                {
-                  existingChanges: getDocumentCriticChanges(currentEditor),
-                },
-              );
-              const newMark = view.state.schema.marks.criticChange.create({
-                ...oldChange,
-                kind: "substitution-new",
-              });
-
-              for (const seg of [...segments].reverse()) {
-                if (seg.isAddition) {
-                  tr.delete(seg.from, seg.to);
-                } else {
-                  tr.addMark(
-                    seg.from,
-                    seg.to,
-                    view.state.schema.marks.criticChange.create(oldChange),
-                  );
-                }
-              }
-
-              const insertPos = tr.mapping.map(to, -1);
-              tr.insert(insertPos, view.state.schema.text(text, [newMark]));
-              tr.setSelection(
-                TextSelection.create(tr.doc, insertPos + text.length),
-              );
-            } else {
-              for (const seg of [...segments].reverse()) {
-                tr.delete(seg.from, seg.to);
-              }
-              const insertPos = tr.mapping.map(from, -1);
-              const existingMark = getReusableSuggestionInputMark(
-                currentEditor,
-                insertPos,
-              );
-              const mark =
-                existingMark ??
-                view.state.schema.marks.criticChange.create(
-                  createCriticChange("addition", undefined, {
-                    existingChanges: getDocumentCriticChanges(currentEditor),
-                  }),
-                );
-              tr.insert(insertPos, view.state.schema.text(text, [mark]));
-              tr.setSelection(
-                TextSelection.create(tr.doc, insertPos + text.length),
-              );
-            }
-          } else {
-            const existingMark = getReusableSuggestionInputMark(
-              currentEditor,
-              from,
-            );
-            const mark =
-              existingMark ??
-              view.state.schema.marks.criticChange.create(
-                createCriticChange("addition", undefined, {
-                  existingChanges: getDocumentCriticChanges(currentEditor),
-                }),
-              );
-            tr.insert(from, view.state.schema.text(text, [mark]));
-            tr.setSelection(TextSelection.create(tr.doc, from + text.length));
-          }
-
+          suggestInput(tr, from, to, [view.state.schema.text(text)]);
           view.dispatch(tr.scrollIntoView());
           return true;
         },
@@ -1164,9 +1065,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           if (event.key === "Enter") {
             event.preventDefault();
 
-            const currentEditor = editorRef.current;
-            if (!currentEditor) return true;
-
             const { selection } = view.state;
             if (!selection.empty) return true;
 
@@ -1175,10 +1073,17 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             if ($from.parentOffset !== $from.parent.content.size) return true;
 
             const change = createCriticChange("addition", undefined, {
-              existingChanges: getDocumentCriticChanges(currentEditor),
+              existingChanges: getDocumentCriticChanges(view.state.doc),
             });
             const mark = view.state.schema.marks.criticChange.create(change);
-            const tr = view.state.tr.split(selection.from);
+            // A details block has one heading, so what follows it is body text.
+            const tr = view.state.tr.split(
+              selection.from,
+              1,
+              $from.parent.type.name === "detailsSummary"
+                ? [{ type: view.state.schema.nodes.paragraph }]
+                : undefined,
+            );
             const insertPos = tr.selection.from;
 
             tr.insert(
@@ -1197,9 +1102,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           }
 
           if (event.key !== "Backspace" && event.key !== "Delete") return false;
-
-          const currentEditor = editorRef.current;
-          if (!currentEditor) return false;
 
           const { selection } = view.state;
           let from = selection.from;
@@ -1251,56 +1153,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
           event.preventDefault();
 
-          const criticMarkType = view.state.schema.marks.criticChange;
-          const isAdditionKind = (m: ProseMirrorMark) =>
-            m.type === criticMarkType &&
-            (m.attrs.kind === "addition" ||
-              m.attrs.kind === "substitution-new");
-
-          // Collect segments, distinguishing suggested-insertion text
-          // from original text so we can delete the former and mark the
-          // latter.
-          type Segment = {
-            from: number;
-            to: number;
-            isAddition: boolean;
-          };
-          const segments: Segment[] = [];
-          view.state.doc.nodesBetween(from, to, (node, pos) => {
-            if (!isReviewable(node)) return;
-            const segFrom = Math.max(pos, from);
-            const segTo = Math.min(pos + node.nodeSize, to);
-            if (segFrom >= segTo) return;
-            const isAdd = node.marks.some(isAdditionKind);
-            const prev = segments[segments.length - 1];
-            if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-              prev.to = segTo;
-            } else {
-              segments.push({ from: segFrom, to: segTo, isAddition: isAdd });
-            }
-          });
-
           const tr = view.state.tr;
-
-          // Process right-to-left so earlier positions stay valid.
-          for (const seg of [...segments].reverse()) {
-            if (seg.isAddition) {
-              tr.delete(seg.from, seg.to);
-            } else {
-              const deletionMark =
-                getReusableSuggestionDeletionMark(
-                  currentEditor,
-                  seg.from,
-                  seg.to,
-                ) ??
-                view.state.schema.marks.criticChange.create(
-                  createCriticChange("deletion", undefined, {
-                    existingChanges: getDocumentCriticChanges(currentEditor),
-                  }),
-                );
-              tr.addMark(seg.from, seg.to, deletionMark);
-            }
-          }
+          suggestDeletion(tr, from, to);
 
           const basePos = event.key === "Backspace" ? from : to;
           const mappedPos = tr.mapping.map(basePos, -1);
@@ -1310,6 +1164,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           view.dispatch(tr);
           return true;
         },
+      },
+      onCreate: ({ editor: currentEditor }) => {
+        currentEditor.on("detailsToggle", refreshCriticChanges);
       },
       onUpdate: ({ transaction }) => {
         if (suppressNextMarkdownUpdateRef.current) {
@@ -1611,7 +1468,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (!currentEditor || currentEditor.state.selection.empty) return;
 
     const change = createCriticChange("deletion", undefined, {
-      existingChanges: getDocumentCriticChanges(currentEditor),
+      existingChanges: getDocumentCriticChanges(currentEditor.state.doc),
     });
 
     currentEditor.chain().focus().setCriticChange(change).run();
@@ -1645,7 +1502,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
     if (draftSuggestion.type === "insertion") {
       const change = createCriticChange("addition", undefined, {
-        existingChanges: getDocumentCriticChanges(currentEditor),
+        existingChanges: getDocumentCriticChanges(currentEditor.state.doc),
       });
 
       currentEditor
@@ -1670,7 +1527,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     }
 
     const change = createCriticChange("substitution-old", undefined, {
-      existingChanges: getDocumentCriticChanges(currentEditor),
+      existingChanges: getDocumentCriticChanges(currentEditor.state.doc),
     });
     const replacementChange: CriticChangeAttrs = {
       ...change,
@@ -2004,6 +1861,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     );
   }, []);
 
+  const revealAnchor = useCallback((id: string) => {
+    const currentEditor = editorRef.current;
+    const anchor =
+      findCommentAnchorElement(currentEditor, id) ??
+      findCriticChangeElement(currentEditor, id);
+    if (anchor) revealInDetails(anchor);
+  }, []);
+
   const hasReviewRail = comments.size > 0 || criticChanges.length > 0;
   const documentShellRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(hasReviewRail);
@@ -2112,6 +1977,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               className={cn(contentCardClass, "px-10 py-10 sm:px-14 sm:py-14")}
             >
               <EditorContextMenu
+                interactionMode={interactionMode}
                 editor={editor}
                 backend={backend}
                 resolveLinkUrl={resolveLinkUrl}
@@ -2138,6 +2004,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   <EditorContent editor={editor} />
                 </div>
               </EditorContextMenu>
+              {editor && suggestionHint ? (
+                <SuggestionHint
+                  {...suggestionHint}
+                  editor={editor}
+                  onClose={hideSuggestionHint}
+                />
+              ) : null}
             </div>
           </div>
           {textComments.length > 0 ? (
@@ -2196,6 +2069,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           onSetSuggestionResolved={setSuggestionResolved}
           onSelectSuggestion={selectSuggestion}
           onFocusSuggestion={focusSuggestion}
+          onRevealAnchor={revealAnchor}
           onHoverSuggestion={setHoveredChangeId}
           pendingFocusCommentId={pendingFocusCommentId}
           newCommentDraftIds={newCommentDraftIds}

@@ -297,4 +297,56 @@ test.describe("stale writes", () => {
       await expect(saveStatus).toHaveAccessibleName("Saved");
     }
   });
+
+  test("saves an edit made while the page waits to hear about its last save @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "slow-save.md",
+      "# Slow save\n",
+    );
+    // The file watcher often reports a save before the save itself answers.
+    let saves = 0;
+    let answerFirstSave = () => {};
+    const mayAnswer = new Promise<void>((resolve) => {
+      answerFirstSave = resolve;
+    });
+    await page.route("**/api/markdown-file*", async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      saves += 1;
+      const response = await route.fetch();
+      await mayAnswer;
+      await route.fulfill({ response });
+    });
+    let changesReported = 0;
+    await page.routeWebSocket(/\/api\/markdown-file\/events/, (socket) => {
+      socket.connectToServer().onMessage((message) => {
+        socket.send(message);
+        if (String(message).includes('"event":"change"')) changesReported += 1;
+      });
+    });
+
+    await openMarkdownFile(page, filePath, "code");
+    await appendInCodeEditor(page, "First.\n");
+    await expect
+      .poll(() => readProjectFile(projectDir, "slow-save.md"))
+      .toContain("First.");
+    await appendInCodeEditor(page, "Second.\n");
+    await expect.poll(() => changesReported).toBeGreaterThan(0);
+    // Outlast the autosave delay: the second save has to wait for the first.
+    await page.waitForTimeout(1_000);
+    expect(saves).toBe(1);
+    await expect(fileConflictNotice(page)).toBeHidden();
+    answerFirstSave();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "slow-save.md"))
+      .toBe("# Slow save\nFirst.\nSecond.\n");
+    await expect(documentSaveStatus(page)).toHaveAttribute(
+      "aria-label",
+      "Saved",
+    );
+    await expect(fileConflictNotice(page)).toBeHidden();
+  });
 });
