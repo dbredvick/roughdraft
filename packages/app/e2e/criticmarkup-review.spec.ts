@@ -678,8 +678,8 @@ test.describe("CriticMarkup review flows", () => {
 
       await selectRichText(page, "dollars");
       await page.getByTestId("selection-menu-action-comment").click();
-      await page.keyboard.type("Per person?");
-      await page.keyboard.press("ControlOrMeta+Enter");
+      await page.getByTestId("comment-rail-c1-editor").fill("Per person?");
+      await page.getByTestId("comment-rail-c1-action-save").click();
 
       await expect
         .poll(read)
@@ -715,18 +715,24 @@ test.describe("CriticMarkup review flows", () => {
       const toggle = page.getByTestId("details-toggle");
       await expect(van).toBeVisible();
       await expect(thread).toBeVisible();
+      const heading = editor.getByText("Budget notes");
+      const gapTo = async (text: Locator) =>
+        Math.round(
+          ((await thread.boundingBox())?.y ?? 0) -
+            ((await text.boundingBox())?.y ?? 0),
+        );
+      // Cards slide into place.
+      await page.waitForTimeout(500);
+      const gapWhenOpen = await gapTo(van);
 
       await toggle.click();
       await expect(van).toBeHidden();
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       // The comment waits beside the closed block, not at the top of the page.
-      const block = await editor.getByText("Budget notes").boundingBox();
+      await page.waitForTimeout(500);
       await expect
-        .poll(async () => {
-          const card = await thread.boundingBox();
-          return Math.abs((card?.y ?? 0) - (block?.y ?? 0));
-        })
-        .toBeLessThan(40);
+        .poll(async () => Math.abs((await gapTo(heading)) - gapWhenOpen))
+        .toBeLessThan(20);
 
       await thread.click();
       await expect(van).toBeVisible();
@@ -747,10 +753,9 @@ test.describe("CriticMarkup review flows", () => {
       const withoutComments = () =>
         read().replace(/\{==(.*?)==\}(?:\{>>.*?<<\}\{[^}]*\})+/g, "$1");
       const rail = page.getByTestId("document-review-rail");
-      const comment = async (text: string) => {
-        await page.getByTestId("selection-menu-action-comment").click();
-        await page.keyboard.type(text);
-        await page.keyboard.press("ControlOrMeta+Enter");
+      const write = async (id: string, text: string) => {
+        await page.getByTestId(`comment-rail-${id}-editor`).fill(text);
+        await page.getByTestId(`comment-rail-${id}-action-save`).click();
         await expect.poll(read).toContain(`{>>${text}<<}`);
       };
 
@@ -760,15 +765,15 @@ test.describe("CriticMarkup review flows", () => {
       await expect(editor.getByRole("listitem")).toHaveCount(2);
 
       await selectRichText(page, "dollars");
-      await comment("Per person?");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await write("c1", "Per person?");
       await editor
         .getByText("Budget")
         .click({ clickCount: 3, position: { x: 20, y: 8 } });
-      await comment("Whose?");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await write("c2", "Whose?");
       await page.getByTestId("comment-rail-c2-action-reply").click();
-      await page.keyboard.type("Ours.");
-      await page.keyboard.press("ControlOrMeta+Enter");
-      await expect.poll(read).toContain("{>>Ours.<<}");
+      await write("c3", "Ours.");
 
       // One anchor around the badge, not one on each side of it.
       expect(read()).toContain(`<summary>{==Budget ${badge} notes==}{>>Whose?`);

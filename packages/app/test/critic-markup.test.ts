@@ -101,6 +101,15 @@ describe("CriticMarkup comments", () => {
     expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
   });
 
+  it("keeps the rest of a commented phrase when part of it is a suggestion", () => {
+    const details = (id: string) =>
+      `{id="${id}" by="user" at="2026-04-23T18:00:00.000Z"}`;
+    const input = `Say {==one {--two--}${details("s1")} and {~~three~>four~~}${details("s2")} now==}{>>Why?<<}${details("c1")} here.\n`;
+    const { doc, comments } = criticMarkdownToEditorState(input);
+
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
+  });
+
   it("round-trips a highlighted comment anchor", () => {
     const input =
       'This is {==highlighted==}{>>comment text<<}{id="cmt1" by="AI" at="2024-01-15T10:30:00.000Z"} text.\n';

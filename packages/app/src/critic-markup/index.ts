@@ -1082,14 +1082,23 @@ function addCriticCommentRule(
         return content;
       }
 
-      const criticChangeElement = (node as HTMLElement).querySelector(
-        "span[data-critic-change-kind]",
-      );
-      if (criticChangeElement instanceof HTMLElement) {
+      // The suggestion only stands for the comment's text when it is all of it.
+      const [change, replacement, ...rest] = Array.from(node.childNodes);
+      if (
+        change instanceof HTMLElement &&
+        change.hasAttribute("data-critic-change-kind") &&
+        rest.length === 0 &&
+        (!replacement ||
+          isPairedSubstitutionElement(
+            replacement as Element,
+            "substitution-new",
+            change.getAttribute("data-critic-change-id") ?? "",
+          ))
+      ) {
         return serializeCriticChangeElement(
           service,
-          criticChangeElement,
-          service.turndown(criticChangeElement.innerHTML).trim(),
+          change,
+          service.turndown(change.innerHTML).trim(),
           comments,
           commentIds,
           useEndmatter,
