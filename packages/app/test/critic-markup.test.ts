@@ -1601,19 +1601,19 @@ describe("Markdown rich-text round-trip regressions", () => {
   });
 
   it.each([
-    ["an image", '<img src="a.png" alt="A"> More', ["rawInline", "text"]],
+    ["an image", '<img src="a.png" alt="A"> More', ["image", "text"]],
     [
       "a linked badge",
       "[![CI](https://a.test/b.svg)](https://a.test) More",
-      ["rawInline", "text"],
+      ["image", "text"],
     ],
     [
       "tags the editor doesn't have",
       "Press <kbd>K</kbd>",
-      ["text", "rawInline", "text", "rawInline"],
+      ["text", "rawInlineHtml", "text", "rawInlineHtml"],
     ],
-    ["an HTML comment", "More <!-- todo -->", ["text", "rawInline"]],
-    ["several blocks", "<h3>More</h3>\n\nAnd *more*", ["rawInline"]],
+    ["an HTML comment", "More <!-- todo -->", ["text", "rawInlineHtml"]],
+    ["several blocks", "<h3>More</h3>\n\nAnd *more*", ["rawInlineHtml"]],
   ])("keeps a details block readable when its heading has %s", (_name, heading, headingNodes) => {
     const comment = (text: string, id: string) =>
       `{==${text}==}{>>Why?<<}{id="${id}" by="user" at="2026-04-23T18:00:00.000Z"}`;

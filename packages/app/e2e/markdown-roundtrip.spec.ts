@@ -592,6 +592,117 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("keeps an HTML comment and tags in the middle of a line when another word is edited @smoke", async ({
+    page,
+  }) => {
+    const content =
+      'Before.\n\nShip it <!-- ask Sam --> on <kbd>Friday</kbd> <b class="keep">**noon**</b>.\n\nAfter.\n';
+    const filePath = writeProjectFile(projectDir, "inline-html.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await expect(editor.getByText("Ship it")).toBeVisible();
+    // Soft, so a hidden comment does not mask what the save does to the file.
+    await expect
+      .soft(editor.getByText("<!-- ask Sam -->"), "comment in the editor")
+      .toBeVisible({ timeout: 2_000 });
+
+    // Editing mode saves the plain word, so the whole file can be compared.
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+    await selectRichText(page, "Ship");
+    await page.keyboard.type("Send");
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-html.md"))
+      .toContain("Send it");
+    expect(readProjectFile(projectDir, "inline-html.md"), "file on disk").toBe(
+      content.replace("Ship it", "Send it"),
+    );
+
+    logE2eEvent("markdown-roundtrip.inline-html-preserved", {
+      file: "inline-html.md",
+    });
+  });
+
+  test("takes a comment and a suggested deletion on an HTML comment in a line @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "inline-feedback.md",
+      "Ship it <!-- ask Sam --> on Friday.\n\nLast line <!-- remove me -->\n",
+    );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await editor.getByText("<!-- ask Sam -->").click();
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Did Sam answer?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-feedback.md"))
+      .toContain("Ship it {==<!-- ask Sam -->==}{>>Did Sam answer?<<}");
+
+    await editor.getByText("<!-- remove me -->").click();
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-feedback.md"))
+      .toContain("Last line {--<!-- remove me -->--}");
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "<!-- remove me -->",
+    );
+
+    logE2eEvent("markdown-roundtrip.inline-html-feedback", {
+      file: "inline-feedback.md",
+    });
+  });
+
+  for (const [name, link] of [
+    ["an HTML link", '<a href="my file.md">one <!-- ask Sam --> two</a>'],
+    ["a Markdown link", "[one <!-- ask Sam --> two](my.md)"],
+  ]) {
+    test(`selects an HTML comment inside ${name} with either mouse button`, async ({
+      page,
+    }) => {
+      const content = `Before.\n\nShip ${link}.\n\nAfter.\n`;
+      const filePath = writeProjectFile(projectDir, "linked.md", content);
+
+      await openMarkdownFile(page, filePath, "rich-text");
+      const editor = richTextEditor(page);
+      const comment = editor.getByText("<!-- ask Sam -->");
+      const linkInput = page.getByTestId("link-url-input");
+
+      await comment.click({ button: "right" });
+      const addComment = page.getByTestId(
+        "editor-context-menu-action-add-comment",
+      );
+      await expect(addComment).toBeEnabled();
+      await expect(linkInput).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(addComment).toHaveCount(0);
+
+      // The link's own text still opens it, and the comment then takes over.
+      await editor.getByText("one").click({ position: { x: 4, y: 8 } });
+      await expect(linkInput).toBeVisible();
+      await comment.click();
+      await expect(linkInput).toHaveCount(0);
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeVisible();
+
+      await page.keyboard.press("Backspace");
+      await expect
+        .poll(() => readProjectFile(projectDir, "linked.md"))
+        .toMatch(/\{--(?:<a [^>]*>|\[)?<!-- ask Sam -->[^}]*--\}/);
+      await expect(page.getByTestId("document-review-rail")).toContainText(
+        'Delete: "<!-- ask Sam -->"',
+      );
+
+      logE2eEvent("markdown-roundtrip.linked-html-comment", { link });
+    });
+  }
+
   test("keeps an escaped tag on screen after its line is edited @smoke", async ({
     page,
   }) => {

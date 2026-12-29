@@ -26,8 +26,9 @@ import {
   decodeRawMarkdownBlock,
   detailsAttribute,
   detailsSourceAttribute,
-  rawInlineAttribute,
+  rawInlineHtmlAttribute,
   rawMarkdownBlockAttribute,
+  sourceTagAttribute,
 } from "./markdown";
 
 declare module "@tiptap/core" {
@@ -69,9 +70,9 @@ export interface CriticChangeAttrs {
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
 
-/** What a comment or suggestion can cover: text, images and inline source. */
+/** What a comment or suggestion can cover: text, images and HTML in a line. */
 export function isReviewable(node: ProseMirrorNode): boolean {
-  return node.isText || ["image", "rawInline"].includes(node.type.name);
+  return node.isText || ["image", "rawInlineHtml"].includes(node.type.name);
 }
 
 const CommentRef = Mark.create({
@@ -857,33 +858,77 @@ const RawMarkdownBlock = Node.create({
   },
 });
 
-/** Part of a line that can't be edited in rich text, shown as written. */
-const RawInline = Node.create({
-  name: "rawInline",
+/** HTML in the middle of a line, such as a comment or `<kbd>`, as written. */
+const RawInlineHtml = Node.create({
+  name: "rawInlineHtml",
   group: "inline",
   inline: true,
   atom: true,
+  selectable: true,
 
   addAttributes() {
     return {
-      raw: {
+      rawHtml: {
         default: "",
-        parseHTML: (element) => element.getAttribute(rawInlineAttribute) ?? "",
-        renderHTML: (attributes) => ({ [rawInlineAttribute]: attributes.raw }),
+        parseHTML: (element) =>
+          element.getAttribute(rawInlineHtmlAttribute) ?? "",
+        renderHTML: (attributes) => ({
+          [rawInlineHtmlAttribute]: attributes.rawHtml ?? "",
+        }),
       },
     };
   },
 
   parseHTML() {
-    return [{ tag: `span[${rawInlineAttribute}]`, priority: 1000 }];
+    return [{ tag: `span[${rawInlineHtmlAttribute}]`, priority: 1000 }];
   },
 
   renderHTML({ node, HTMLAttributes }) {
-    return ["span", HTMLAttributes, decodeRawMarkdownBlock(node.attrs.raw)];
+    return ["span", HTMLAttributes, decodeRawMarkdownBlock(node.attrs.rawHtml)];
   },
 
   renderText({ node }) {
-    return decodeRawMarkdownBlock(node.attrs.raw);
+    return decodeRawMarkdownBlock(node.attrs.rawHtml);
+  },
+
+  extendNodeSchema(extension) {
+    if (extension.name !== "rawInlineHtml") return {};
+    return {
+      leafText: (node: ProseMirrorNode) =>
+        decodeRawMarkdownBlock(node.attrs.rawHtml),
+    };
+  },
+});
+
+/** Remembers the tag behind formatting the author wrote in HTML. */
+const SourceTag = Extension.create({
+  name: "sourceTag",
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: [
+          "bold",
+          "italic",
+          "strike",
+          "underline",
+          "code",
+          "link",
+          "hardBreak",
+          "image",
+        ],
+        attributes: {
+          sourceTag: {
+            default: null,
+            parseHTML: (element) => element.getAttribute(sourceTagAttribute),
+            renderHTML: (attributes) =>
+              attributes.sourceTag
+                ? { [sourceTagAttribute]: attributes.sourceTag }
+                : {},
+          },
+        },
+      },
+    ];
   },
 });
 
@@ -1018,7 +1063,10 @@ const Details = Node.create({
  * to a selection holding only the break between two paragraphs.
  */
 export function selectsText(selection: Selection): boolean {
-  if (selection.empty || selection instanceof NodeSelection) return false;
+  if (selection.empty) return false;
+  // HTML in a line is part of its text, so it can be clicked and reviewed.
+  if (selection instanceof NodeSelection)
+    return selection.node.type.name === "rawInlineHtml";
 
   // Selected table cells are one range each.
   return selection.ranges.some(({ $from, $to }) => {
@@ -1066,9 +1114,10 @@ export function createEditorExtensions(placeholder: string) {
     CommentRef,
     CriticChange,
     RawMarkdownBlock,
-    RawInline,
     Details,
     DetailsSummary,
+    RawInlineHtml,
+    SourceTag,
     MarkdownCodeBlock,
     CommentHighlight,
     CriticChangeHighlight,

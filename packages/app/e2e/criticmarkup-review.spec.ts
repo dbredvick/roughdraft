@@ -952,7 +952,7 @@ test.describe("CriticMarkup review flows", () => {
 
       await openMarkdownFile(page, filePath);
       const editor = richTextEditor(page);
-      await expect(editor.getByText(badge)).toBeVisible();
+      await expect(editor.getByRole("img", { name: "CI" })).toBeVisible();
       await expect(editor.getByRole("listitem")).toHaveCount(2);
 
       await selectRichText(page, "dollars");
