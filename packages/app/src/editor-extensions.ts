@@ -3,13 +3,12 @@ import Code from "@tiptap/extension-code";
 import CodeBlock from "@tiptap/extension-code-block";
 import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
+import { ListItem, TaskItem, TaskList } from "@tiptap/extension-list";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Table } from "@tiptap/extension-table";
 import { TableCell } from "@tiptap/extension-table-cell";
 import { TableHeader } from "@tiptap/extension-table-header";
 import { TableRow } from "@tiptap/extension-table-row";
-import TaskItem from "@tiptap/extension-task-item";
-import TaskList from "@tiptap/extension-task-list";
 import type {
   Mark as ProseMirrorMark,
   Node as ProseMirrorNode,
@@ -776,7 +775,23 @@ const MarkdownCode = Code.extend({
 
 const MarkdownCodeBlock = CodeBlock.extend({
   marks: "commentRef criticChange",
+
+  addKeyboardShortcuts() {
+    const shortcuts = this.parent?.();
+    return {
+      ...shortcuts,
+      // Keep triple Enter to exit, but insert a newline before the list
+      // shortcut gets a chance to split the item.
+      Enter: (props) =>
+        shortcuts?.Enter?.(props) || props.editor.commands.newlineInCode(),
+    };
+  },
 });
+
+// Markdown items can start with a fence. Requiring a paragraph first makes
+// ProseMirror lift the code (and the following items) out of their list.
+const MarkdownListItem = ListItem.extend({ content: "block+" });
+const MarkdownTaskItem = TaskItem.extend({ content: "block+" });
 
 const MarkdownImage = Image.extend({
   addAttributes() {
@@ -928,7 +943,9 @@ export function createEditorExtensions(placeholder: string) {
       code: false,
       codeBlock: false,
       link: false,
+      listItem: false,
     }),
+    MarkdownListItem,
     Placeholder.configure({
       placeholder,
     }),
@@ -946,7 +963,7 @@ export function createEditorExtensions(placeholder: string) {
     TableHeader,
     TableCell,
     TaskList,
-    TaskItem.configure({
+    MarkdownTaskItem.configure({
       nested: true,
     }),
     CommentRef,
