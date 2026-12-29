@@ -713,7 +713,14 @@ export function DocumentReviewRail({
                 hoveredCommentId={
                   hoveredCommentId ?? (isHovered ? suggestion.changeId : null)
                 }
-                onDeleteComment={onDeleteComment}
+                onDeleteComment={(commentId) => {
+                  if (commentId === suggestion.changeId) {
+                    onRejectSuggestion(suggestion.changeId);
+                    return;
+                  }
+
+                  onDeleteComment(commentId);
+                }}
                 onUpdateComment={onUpdateComment}
                 onReplyComment={(commentId) => {
                   if (commentId === suggestion.changeId) {
