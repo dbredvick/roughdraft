@@ -9,6 +9,7 @@ import {
 import {
   createMarkdownProject,
   logE2eEvent,
+  muteLiveEvents,
   readProjectFile,
   removeMarkdownProject,
   writeProjectFile,
@@ -1138,9 +1139,7 @@ test.describe("HTML artifact review", () => {
     ).toBe(201);
 
     const stale = await context.newPage();
-    await stale.route("**/api/html-artifact/events**", (route) =>
-      route.abort(),
-    );
+    await muteLiveEvents(stale);
     await openArtifact(stale, artifactPath);
     const thread = stale.getByTestId("html-artifact-thread-c1");
     await thread.click();
