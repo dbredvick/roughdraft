@@ -7,6 +7,7 @@ import {
   type criticMarkdownToEditorState,
   editorStateToCriticBody,
   editorStateToCriticMarkdown,
+  foldCommentLines,
   hasCommentAcrossCode,
   serializeReviewEndmatter,
 } from "./critic-markup";
@@ -430,7 +431,10 @@ export function createSourcePreservingSerializer(
       );
 
     let markdown = "";
-    const definitions = findLinkDefinitions(body.slice(start, end));
+    // An older comment can have a line that looks like a definition.
+    const definitions = findLinkDefinitions(
+      foldCommentLines(body.slice(start, end)).markdown,
+    );
     const own = before.slice(
       blocks[from]?.fromNode ?? 0,
       blocks[to - 1]?.toNode ?? 0,

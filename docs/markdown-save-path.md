@@ -65,8 +65,6 @@ Less code went away than hoped. The fallback's special cases for trailing paragr
 
 **Drop:** *Keep a suggestion in one piece when someone types inside struck-out text or replaces text across a line break*. The document's text is safe. What goes wrong is that one suggestion is stored in two pieces, and `roughdraft doctor` reports the repeated id. It was found by a probe and by reading the code, not by a reader.
 
-**Keep:** #44. Without it, a comment with a blank line in it disappears on reload, and anyone can type one.
-
 **Waiting on the decision below:** *Save each comment once when a comment is made inside another comment's text*, which is already being worked on.
 
 ### One decision for Drew: comments on part of something
