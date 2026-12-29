@@ -1119,6 +1119,25 @@ function addCriticCommentRule(
   });
 }
 
+/** Code is written exactly as it is, apart from its comments and suggestions. */
+function serializeCodeWithFeedback(
+  service: TurndownService,
+  codeElement: HTMLElement,
+): string {
+  // Turndown trims the ends of its output, so mark where the code begins.
+  const edge = "\u2060";
+  const escapeText = service.escape;
+  service.escape = (text) => text;
+  try {
+    return service
+      .turndown(`<pre>${edge}${codeElement.innerHTML}</pre>`)
+      .slice(edge.length)
+      .trimEnd();
+  } finally {
+    service.escape = escapeText;
+  }
+}
+
 function addCriticCodeBlockRule(service: TurndownService) {
   service.addRule("criticCodeBlock", {
     filter: (node) => {
@@ -1143,7 +1162,7 @@ function addCriticCodeBlockRule(service: TurndownService) {
         [...codeElement.classList]
           .find((className) => className.startsWith("language-"))
           ?.slice("language-".length) ?? "";
-      const content = service.turndown(codeElement.innerHTML).trimEnd();
+      const content = serializeCodeWithFeedback(service, codeElement);
 
       return `\n\n\`\`\`${language}\n${content}\n\`\`\`\n\n`;
     },

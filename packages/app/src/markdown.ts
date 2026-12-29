@@ -1,8 +1,8 @@
 import { tables, taskListItems } from "@joplin/turndown-plugin-gfm";
 import {
   Lexer,
-  marked,
   type MarkedExtension,
+  marked,
   type Token,
   type TokenizerAndRendererExtension,
   type TokenizerThis,
@@ -118,9 +118,9 @@ function decodeDetailsSource(encoded: string | null): DetailsSource {
 }
 
 const detailsStartPattern = /^ {0,3}(?=<details[\s>])/i;
-/** Text where a tag is only an example: fences, comments and code spans. */
+/** Text where a tag is only an example: fences, comments, code, `\\<details>`. */
 const literalTextPattern =
-  /\n[ \t>]*(?<fence>`{3,}|~{3,})[^\n]*(?:\n[^\n]*)*?\n[ \t>]*\k<fence>[`~]*[ \t]*(?=\n|$)|\{>>[\s\S]*?<<\}|<!--[\s\S]*?-->|(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|<))[\s\S])*?(?<!`)\k<ticks>(?!`)/;
+  /\n[ \t>]*(?<fence>`{3,}|~{3,})[^\n]*(?:\n[^\n]*)*?\n[ \t>]*\k<fence>[`~]*[ \t]*(?=\n|$)|\{>>[\s\S]*?<<\}|<!--[\s\S]*?-->|(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|<))[\s\S])*?(?<!`)\k<ticks>(?!`)|(?<!\\)(?:\\\\)*\\<(?=\/?details)/;
 const detailsTagPattern = new RegExp(
   `${literalTextPattern.source}|<(?<slash>/?)(?<tag>details|summary)(?=[\\s>])(?:"[^"]*"|'[^']*'|[^'">])*>`,
   "gi",
@@ -704,17 +704,32 @@ function detailsToMarkdown(content: string, element: Element): string | null {
  * GitHub shows Markdown inside `<summary>` as plain text, so formatting the
  * author wrote there with a tag is saved with the same tag.
  */
-function detailsHeadingTag(element: Element): string | undefined {
-  const names = headingMarkTags[element.nodeName];
-  const heading = names && element.closest(`[${detailsSourceAttribute}]`);
-  if (!heading) return undefined;
-
-  const { tags } = decodeDetailsSource(
-    heading.getAttribute(detailsSourceAttribute),
-  );
+function detailsHeadingTag(
+  element: Element,
+  authorTags: string[],
+): string | undefined {
   return element.nodeName === "BR"
     ? "br"
-    : names.find((name) => tags.includes(name));
+    : headingMarkTags[element.nodeName]?.find((name) =>
+        authorTags.includes(name),
+      );
+}
+
+// Where a tag, comment or autolink could begin. Formatting can end the text
+// before the rest of a tag, so a "<" with nothing after it counts too.
+const tagStartPattern = /(\\*)<(?=[!?]|\/?(?:[a-z]|$))/gi;
+
+/**
+ * Text such as `<Button>` would be read back as HTML and vanish from the page.
+ * Backslashes before it are doubled so that they don't undo the escape.
+ */
+function escapeTagStarts(text: string): string {
+  return text.replace(tagStartPattern, "$1$1\\<");
+}
+
+/** The same for `<summary>`, where a backslash is only text to GitHub. */
+function escapeHeadingTagStarts(text: string): string {
+  return text.replace(tagStartPattern, "$1$1&lt;");
 }
 
 export function createTurndownService(): TurndownService {
@@ -835,8 +850,8 @@ export function createTurndownService(): TurndownService {
     },
   });
 
-  // We own the markdown parser and want stable round-trips without doubled escapes.
-  service.escape = (value: string) => value;
+  // Turndown escapes far more than it needs to, which makes edits noisy.
+  service.escape = escapeTagStarts;
 
   service.addRule("markdownAwareLinks", {
     filter: "a",
@@ -898,19 +913,40 @@ export function createTurndownService(): TurndownService {
     },
   });
 
+  // Set while the heading of a details block is written.
+  let authorHeadingTags: string[] | null = null;
+
   service.addRule("details", {
     filter: (node) =>
       node.hasAttribute(detailsAttribute) ||
       node.hasAttribute(detailsSourceAttribute),
-    replacement: (content, node) =>
-      detailsToMarkdown(content, node as Element) ?? content,
+    replacement(content, node) {
+      const element = node as HTMLElement;
+      const source = element.getAttribute(detailsSourceAttribute);
+      if (source === null)
+        return detailsToMarkdown(content, element) ?? content;
+
+      // Turndown wrote `content` as Markdown before it got to the heading.
+      const escapeText = service.escape;
+      service.escape = escapeHeadingTagStarts;
+      authorHeadingTags = decodeDetailsSource(source).tags;
+      try {
+        const heading = service.turndown(element.innerHTML);
+        return detailsToMarkdown(heading, element) ?? heading;
+      } finally {
+        service.escape = escapeText;
+        authorHeadingTags = null;
+      }
+    },
   });
 
   service.addRule("detailsHeadingHtml", {
-    filter: (node) => detailsHeadingTag(node) !== undefined,
+    filter: (node) =>
+      authorHeadingTags !== null &&
+      detailsHeadingTag(node, authorHeadingTags) !== undefined,
     replacement(content, node) {
       const element = node as HTMLElement;
-      const tag = detailsHeadingTag(element);
+      const tag = detailsHeadingTag(element, authorHeadingTags ?? []);
       if (tag === "br") return "<br>";
       if (tag === "code") return `<code>${escapeHtml(content)}</code>`;
       if (tag !== "a") return `<${tag}>${content}</${tag}>`;
