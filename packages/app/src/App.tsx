@@ -324,11 +324,16 @@ export function Homepage({
     try {
       await navigator.clipboard.writeText(AGENT_SETUP_PROMPT);
       setCopyState("copied");
-      window.setTimeout(() => setCopyState("idle"), 1800);
     } catch {
       setCopyState("error");
     }
   }, []);
+
+  useEffect(() => {
+    if (copyState !== "copied") return;
+    const timer = window.setTimeout(() => setCopyState("idle"), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
 
   useEffect(() => {
     const updateHomepageWorkflowStage = () => {
