@@ -1362,6 +1362,19 @@ function isHtmlStructure(element: Element) {
   );
 }
 
+/**
+ * Two numbered lists in a row are one list in Markdown unless their numbers are
+ * punctuated differently, so every other one is written `1)`.
+ */
+function orderedListDelimiter(list: Element): "." | ")" {
+  const previous = list.previousElementSibling;
+  return previous?.nodeName === "OL" &&
+    !previous.hasAttribute(sourceTagAttribute) &&
+    orderedListDelimiter(previous) === "."
+    ? ")"
+    : ".";
+}
+
 export function createTurndownService(): TurndownService {
   const service = new TurndownService({
     headingStyle: "atx",
@@ -1399,7 +1412,8 @@ export function createTurndownService(): TurndownService {
       if (parent && parent.nodeName === "OL") {
         const start = (parent as HTMLOListElement).getAttribute("start");
         const index = Array.prototype.indexOf.call(parent.children, node);
-        prefix = `${start ? Number(start) + index : index + 1}. `;
+        const number = start ? Number(start) + index : index + 1;
+        prefix = `${number}${orderedListDelimiter(parent as Element)} `;
       }
 
       // Lines belong to the item only when indented as far as its text.
