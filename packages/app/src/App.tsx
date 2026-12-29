@@ -1520,6 +1520,8 @@ export function App() {
   const documentDirtyRef = useRef(false);
   const documentSaveStateRef = useRef<DocumentSaveState>("saved");
   const documentDraftContentRef = useRef<string | null>(null);
+  const latestSaveRef = useRef<Promise<void>>(Promise.resolve());
+  const savedVersionsRef = useRef(new Set<string>());
 
   backendRef.current = backend;
   documentPageRef.current = documentPage;
@@ -1695,7 +1697,7 @@ export function App() {
     requestedPathState.rawPath,
   ]);
 
-  const handleSaveDocument = useCallback(
+  const saveDocument = useCallback(
     async (id: string, content: string) => {
       if (!activeDocumentPath) return;
       const expectedVersion =
@@ -1710,6 +1712,9 @@ export function App() {
           content,
           expectedVersion,
         );
+        if (savedDocument?.version) {
+          savedVersionsRef.current.add(savedDocument.version);
+        }
       } catch (error) {
         if (error instanceof MarkdownFileConflictError) {
           setDocumentDiskChangeState("conflict");
@@ -1732,6 +1737,16 @@ export function App() {
       setDocumentDiskChangeState("clean");
     },
     [activeDocumentPath, applyDocumentPage],
+  );
+
+  // One at a time, because each save sends the version the last one produced.
+  const handleSaveDocument = useCallback(
+    (id: string, content: string) => {
+      const save = latestSaveRef.current.then(() => saveDocument(id, content));
+      latestSaveRef.current = save.catch(() => {});
+      return save;
+    },
+    [saveDocument],
   );
 
   const handleDocumentDirtyStateChange = useCallback((isDirty: boolean) => {
@@ -1868,11 +1883,17 @@ export function App() {
     let disposed = false;
     const stopWatching = backend.watchMarkdownFile(
       activeDocumentPath,
-      (event) => {
+      async (event) => {
+        // The file watcher can report a save before the save itself answers.
+        await latestSaveRef.current;
         if (disposed || event.path !== activeDocumentPath) return;
 
         const currentDocument = documentPageRef.current;
-        if (event.version && currentDocument?.version === event.version) {
+        if (
+          event.version &&
+          (currentDocument?.version === event.version ||
+            savedVersionsRef.current.has(event.version))
+        ) {
           return;
         }
 
