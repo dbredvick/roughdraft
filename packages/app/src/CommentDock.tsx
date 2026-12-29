@@ -10,8 +10,8 @@ const TEXT_GAP = 12;
 interface CommentDockProps {
   editor: Editor | null;
   open: boolean;
-  /** Tells one thread from the next, which may be just as tall. */
-  activeThread?: string;
+  /** Resolves the current thread's range against the latest document. */
+  getThreadRange: (editor: Editor) => { from: number; to: number } | null;
   /** Left out while a new comment is written, which has its own way out. */
   onClose?: () => void;
   className?: string;
@@ -27,7 +27,7 @@ interface CommentDockProps {
 export function CommentDock({
   editor,
   open,
-  activeThread,
+  getThreadRange,
   onClose,
   className,
   children,
@@ -40,7 +40,6 @@ export function CommentDock({
   // clear of it, but leave a reader who has scrolled away where they are.
   // Starts over for each thread, whose text may be partly behind an open box.
   useEffect(() => {
-    void activeThread;
     const dock = dockRef.current;
     const box = boxRef.current;
     const scrollParent = dock && getScrollParent(dock);
@@ -58,7 +57,9 @@ export function CommentDock({
       previousTop = boxTop;
       if (boxTop >= uncoveredTo) return;
 
-      const { from, to } = editor.state.selection;
+      // A tap can open a card before the caret moves. Only a new draft
+      // without a marked range needs to rely on the selection.
+      const { from, to } = getThreadRange(editor) ?? editor.state.selection;
       const textTop = editor.view.coordsAtPos(from).top;
       const textBottom = editor.view.coordsAtPos(to, -1).bottom + TEXT_GAP;
       if (textTop >= uncoveredTo || textBottom <= boxTop) return;
@@ -95,7 +96,7 @@ export function CommentDock({
       viewport?.removeEventListener("resize", stayAboveKeyboard);
       viewport?.removeEventListener("scroll", stayAboveKeyboard);
     };
-  }, [editor, activeThread]);
+  }, [editor, getThreadRange]);
 
   return (
     // As tall as the box can get plus any keyboard below it, so the end of the

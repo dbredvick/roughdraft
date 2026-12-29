@@ -677,6 +677,13 @@ test.describe("CriticMarkup review flows", () => {
       .poll(async () => Math.abs((await secondTop()) + showing - openedAt))
       .toBeLessThan(2);
 
+    // A tap can open the next card before the editor sees the selection
+    // change. Keep the caret on the first suggestion to exercise that order.
+    await second.evaluate((el) =>
+      el.addEventListener("mousedown", (event) => event.preventDefault(), {
+        once: true,
+      }),
+    );
     await second.click({ position: { x: 20, y: 3 } });
     await expect(box).toContainText("lunch 21.");
     expect(await boxTop(), "both cards are as tall").toBe(openedAt);
