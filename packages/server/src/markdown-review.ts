@@ -99,15 +99,19 @@ function describePlace(item: RfmReviewItem): string {
   // An overall comment is only in the YAML and takes up no room in the text.
   if (item.offset === item.endOffset) return "whole document";
 
-  const line = `line ${item.anchorLine ?? item.line}`;
-  if (!item.anchorText) return line;
+  if (!item.anchorText) return `line ${item.line}`;
 
   const text = item.anchorText.trim().replace(/\s+/g, " ");
   const quote =
     text.length > MAX_QUOTE_LENGTH
       ? `${text.slice(0, MAX_QUOTE_LENGTH - 1)}…`
       : text;
-  return `"${quote}" (${line})`;
+  // Point at the comment only when the code it was on can't be found.
+  const place =
+    item.anchorLine === null
+      ? `no longer in the code; comment on line ${item.line}`
+      : `line ${item.anchorLine}`;
+  return `"${quote}" (${place})`;
 }
 
 function describeSuggestion(item: RfmReviewItem): string | null {

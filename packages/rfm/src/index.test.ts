@@ -581,9 +581,53 @@ describe("extractRoughdraftReviewIndex", () => {
       ["c1", "open", 3],
       ["c2", "open", 3],
       ["c3", "b", 3],
-      ["c4", "open", undefined],
+      ["c4", "open", null],
     ]);
     expect(index.diagnostics).toEqual([]);
+  });
+
+  it.each([
+    ["a quote", "> ", "> "],
+    ["a quote with no space after its markers", ">", ">"],
+    ["a quote in a quote", "> > ", "> > "],
+    ["a quote in a list", "- > ", "  > "],
+  ])("finds code that spans lines in %s", (_, first, prefix) => {
+    const lines = [
+      `${first}\`\`\`ts`,
+      `${prefix}const a = 1;`,
+      // A marker of the code's own is part of what the reader sees.
+      `${prefix}> const b = 2;`,
+      `${prefix}const b = 3;`,
+      `${prefix}\`\`\``,
+      prefix.trimEnd(),
+      `${prefix}{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z" quote="2; const b"}{>>Or this?<<}{id="c2" by="user" at="2026-04-28T12:00:00.000Z" quote="1; > const"}`,
+    ];
+
+    expect(
+      extractRoughdraftReviewIndex(lines.join("\n")).items.map((item) => [
+        item.id,
+        item.anchorLine,
+      ]),
+    ).toEqual([
+      ["c1", 3],
+      ["c2", 2],
+    ]);
+  });
+
+  it("gives the line that commented text starts on, however far it runs", () => {
+    const { items } = extractRoughdraftReviewIndex(
+      `One.\n\nRun {==this\ncommand==}{>>Where?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}.\n`,
+    );
+
+    expect(items).toMatchObject([{ id: "c1", anchorLine: 3, line: 4 }]);
+  });
+
+  it("does not end a fence at a quoted fence shown inside it", () => {
+    const { items } = extractRoughdraftReviewIndex(
+      '```text\n> ```\n> {>>Not feedback<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}\n```\n',
+    );
+
+    expect(items).toEqual([]);
   });
 
   describe("markup inside a fence that may be an old comment", () => {
@@ -620,6 +664,22 @@ describe("extractRoughdraftReviewIndex", () => {
       expect(moved.startsWith(fence(`${example}open(b);`))).toBe(true);
       expect(extractRoughdraftReviewIndex(moved).items).toMatchObject([
         { id: "c1", text: "Why c1?", anchorText: "open" },
+      ]);
+    });
+
+    it("spans lines in a quote without picking up the quote's markers", () => {
+      const markdown =
+        '> ```ts\n> const a = {==1;\n> const b==}{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"} = 2;\n> ```\n';
+
+      expect(findCommentsInCode(markdown)).toMatchObject([
+        { id: "c1", code: "1;\n const b" },
+      ]);
+      const moved = moveCommentOutOfCode(markdown, "c1");
+      expect(moved).toContain(
+        "> ```ts\n> const a = 1;\n> const b = 2;\n> ```\n",
+      );
+      expect(extractRoughdraftReviewIndex(moved).items).toMatchObject([
+        { id: "c1", anchorText: "1; const b", anchorLine: 2 },
       ]);
     });
 

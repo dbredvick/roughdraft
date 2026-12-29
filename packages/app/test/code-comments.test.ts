@@ -138,6 +138,21 @@ describe("comments on code", () => {
     );
   });
 
+  it("tells agents where code that spans lines in a quote starts", () => {
+    const source =
+      "# Example\n\n> ```ts\n> const a = 1;\n> const b = 2;\n> ```\n\nDone.\n";
+
+    const saved = commentOnCode(source, "1;\nconst b");
+
+    expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
+      { id: "c1", anchorText: "1; const b", anchorLine: 4 },
+    ]);
+    expect(highlights(saved)).toMatchObject([
+      { ids: ["c1"], text: "1;\nconst b" },
+    ]);
+    expect(withoutCommentLines(saved)).toBe(source);
+  });
+
   it("puts a comment back on the same one of several matches", () => {
     const saved = commentOnCode("```ts\na = aa + aa;\n```\n", "a", { nth: 4 });
 
@@ -257,7 +272,7 @@ describe("comments on code", () => {
         });
         const item = extractRoughdraftReviewIndex(markdown).items[0];
         expect(item).toMatchObject({ id: "c1", anchorText: "open" });
-        expect(item?.anchorLine).toBeUndefined();
+        expect(item?.anchorLine).toBeNull();
       }
     });
   });

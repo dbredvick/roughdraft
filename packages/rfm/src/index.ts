@@ -40,8 +40,11 @@ export interface RfmReviewItem {
   originalText?: string;
   replacementText?: string;
   anchorText?: string;
-  /** For a comment on code, the line of the file where that code starts. */
-  anchorLine?: number;
+  /**
+   * The line of the file where the commented text starts. Null for a comment
+   * on code that has since been changed.
+   */
+  anchorLine?: number | null;
   offset: number;
   endOffset: number;
   line: number;
@@ -108,11 +111,14 @@ interface FenceState {
   marker: "`" | "~";
   length: number;
   language: string;
+  /** How many block quotes the fence is in. */
+  quoteDepth: number;
 }
 
 /** A closed fence. `start` and `end` are the code between its fence lines. */
 interface CodeBlock {
   language: string;
+  quoteDepth: number;
   start: number;
   end: number;
   /** The end of the closing fence line. */
@@ -121,7 +127,7 @@ interface CodeBlock {
 
 interface CommentAnchor {
   text: string;
-  line?: number;
+  line: number | null;
 }
 
 /** What a comment below a code block says about the code it's on. */
@@ -520,7 +526,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       status: attrs.get("status") ?? null,
       text: parsed.content,
       anchorText: anchor?.text,
-      ...(anchor?.line === undefined ? {} : { anchorLine: anchor.line }),
+      anchorLine: anchor?.line,
       offset: parsed.offset,
       endOffset: parsed.endOffset,
       ...locationForOffset(lineStarts, parsed.offset),
@@ -562,17 +568,20 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
     const quote = attrs.get("quote");
     if (!quote) return undefined;
 
-    const found =
-      code &&
-      findCodeQuote(markdown.slice(code.start, code.end), {
-        quote,
-        occurrence: attrs.get("occurrence"),
-      });
+    if (!code) return { text: quote, line: null };
+
+    const shownCode = withoutQuoteMarkers(
+      markdown.slice(code.start, code.end),
+      code.quoteDepth,
+    );
+    const occurrence = attrs.get("occurrence");
+    const found = findCodeQuote(shownCode, { quote, occurrence });
+    if (!found) return { text: quote, line: null };
+
+    const linesAbove = shownCode.slice(0, found.start).split("\n").length - 1;
     return {
       text: quote,
-      line: found
-        ? locationForOffset(lineStarts, code.start + found.start).line
-        : undefined,
+      line: locationForOffset(lineStarts, code.start).line + linesAbove,
     };
   };
 
@@ -591,6 +600,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
         if (fence) {
           codeAbove = {
             language: fence.language,
+            quoteDepth: fence.quoteDepth,
             start: codeStart,
             end: offset,
             afterOffset: nextLine,
@@ -623,7 +633,10 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
         continue;
       }
 
-      const anchorText = markdown.slice(offset + 3, end);
+      const anchor = {
+        text: markdown.slice(offset + 3, end),
+        line: locationForOffset(lineStarts, offset).line,
+      };
       for (const item of parseHighlightedFeedback(
         markdown,
         offset + 3,
@@ -639,7 +652,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       while (markdown.startsWith("{>>", nextOffset)) {
         const parsed = parseComment(markdown, nextOffset, noopDiagnostic);
         if (!parsed) break;
-        addComment(parsed, metadataOf(parsed), { text: anchorText });
+        addComment(parsed, metadataOf(parsed), anchor);
         anchoredComments += 1;
         nextOffset = parsed.endOffset;
       }
@@ -998,16 +1011,20 @@ function locateCommentsInCode(
       markdown.slice(block.start, block.end),
       (run) => run.every(isComplete),
     );
-    return comments.map(({ start, end, run: [root, ...replies] }) => ({
-      comment: {
-        id: commentId(root),
-        ids: [root, ...replies].map(commentId),
-        text: root.content,
-        code: code.slice(start, end),
-      },
-      block,
-      offset: root.offset,
-    }));
+    return comments.map((located) => {
+      const [root] = located.run;
+      const shown = asShownInEditor(code, located, block);
+      return {
+        comment: {
+          id: commentId(root),
+          ids: located.run.map(commentId),
+          text: root.content,
+          code: shown.code.slice(shown.start, shown.end),
+        },
+        block,
+        offset: root.offset,
+      };
+    });
   });
 
   const uses = new Map<string, number>();
@@ -1020,6 +1037,20 @@ function locateCommentsInCode(
   return found.filter(({ comment }) =>
     comment.ids.every((id) => uses.get(id) === 1),
   );
+}
+
+/** A stretch of a block's code, and where it is in what the editor shows. */
+function asShownInEditor(
+  code: string,
+  { start, end }: { start: number; end: number },
+  { quoteDepth }: CodeBlock,
+) {
+  const shown = (source: string) => withoutQuoteMarkers(source, quoteDepth);
+  return {
+    code: shown(code),
+    start: shown(code.slice(0, start)).length,
+    end: shown(code.slice(0, end)).length,
+  };
 }
 
 function commentId(comment: ParsedComment): string {
@@ -1047,7 +1078,8 @@ export function moveCommentOutOfCode(markdown: string, id: string): string {
   if (!comment) return markdown;
 
   const [root, ...replies] = comment.run;
-  const quote = createCodeQuote(code, comment.start, comment.end);
+  const shown = asShownInEditor(code, comment, block);
+  const quote = createCodeQuote(shown.code, shown.start, shown.end);
   const isReference = root.metadata?.kind === "reference";
   const details = isReference
     ? `{#${id}}`
@@ -1175,8 +1207,18 @@ function nextLineOffset(markdown: string, offset: number): number {
 
 // A fence can sit in a list item or a quote, even on the line of its bullet.
 const fenceOpenPattern =
-  /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
-const fenceClosePattern = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
+  /^((?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*)(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
+const fenceClosePattern = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+
+/**
+ * Code as the editor shows it: without the `>` markers of the block quotes its
+ * fence is in. Any further ones belong to the code.
+ */
+function withoutQuoteMarkers(source: string, quoteDepth: number): string {
+  if (quoteDepth === 0) return source;
+  const markers = new RegExp(`^(?:[ \\t]*>){1,${quoteDepth}}`, "gm");
+  return source.replace(markers, "");
+}
 
 /** The fence that opens on this line, or the open one if this line closes it. */
 function matchFence(
@@ -1188,7 +1230,9 @@ function matchFence(
   const line = markdown.slice(offset, lineEnd).replace(/\r?\n$/, "");
 
   if (fence) {
-    const closing = line.match(fenceClosePattern)?.[1];
+    const closing = withoutQuoteMarkers(line, fence.quoteDepth).match(
+      fenceClosePattern,
+    )?.[1];
     return closing?.startsWith(fence.marker.repeat(fence.length))
       ? { fence }
       : null;
@@ -1197,12 +1241,14 @@ function matchFence(
   const opening = line.match(fenceOpenPattern);
   if (!opening) return null;
 
-  const markerText = opening[1] ?? opening[3] ?? "";
+  const [, prefix = "", backticks, backtickInfo, tildes, tildeInfo] = opening;
+  const markerText = backticks ?? tildes ?? "";
   return {
     fence: {
       marker: markerText[0] as "`" | "~",
       length: markerText.length,
-      language: (opening[2] ?? opening[4] ?? "").trim().split(/\s/)[0] ?? "",
+      language: (backtickInfo ?? tildeInfo ?? "").trim().split(/\s/)[0] ?? "",
+      quoteDepth: prefix.split(">").length - 1,
     },
   };
 }
@@ -1218,6 +1264,7 @@ function findCodeBlocks(markdown: string, endOffset: number): CodeBlock[] {
     if (match && fence) {
       blocks.push({
         language: fence.language,
+        quoteDepth: fence.quoteDepth,
         start,
         end: offset,
         afterOffset: nextLine,

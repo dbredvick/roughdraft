@@ -1098,6 +1098,12 @@ describe("cli", () => {
         "",
         `Then {~~wait~>stop~~}${details("s1")}{++ now++}${details("s2")}{-- please--}${details("s3")}.`,
         "",
+        "```sh",
+        "make build",
+        "```",
+        "",
+        `{>>Which target?<<}${details("c5", "user", ' quote="make all"')}`,
+        "",
         `{==Settled==}{>>Done?<<}${details("c4", "user", ' status="resolved"')}.`,
         "",
       ].join("\n"),
@@ -1121,7 +1127,7 @@ describe("cli", () => {
     expect(exitCode).toBe(0);
     expect(test.logs.slice(test.logs.indexOf("Open feedback:"))).toEqual([
       "Open feedback:",
-      'c1  "this command" (line 2)',
+      'c1  "this command" (line 1)',
       "    user: Where?",
       "    AI: In the repo.",
       'c3  "const" (line 6)',
@@ -1132,6 +1138,8 @@ describe("cli", () => {
       '    user: add " now"',
       "s3  line 15",
       '    user: delete " please"',
+      'c5  "make all" (no longer in the code; comment on line 21)',
+      "    user: Which target?",
       "c10  whole document",
       "    user: Nearly there.",
     ]);
