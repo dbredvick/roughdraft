@@ -24,6 +24,8 @@ import StarterKit from "@tiptap/starter-kit";
 import { MarkdownEscape } from "./markdown-escapes";
 import {
   decodeRawMarkdownBlock,
+  detailsAttribute,
+  detailsSourceAttribute,
   rawInlineHtmlAttribute,
   rawMarkdownBlockAttribute,
   sourceTagAttribute,
@@ -42,6 +44,11 @@ declare module "@tiptap/core" {
       acceptCriticChange: (changeId: string) => ReturnType;
       rejectCriticChange: (changeId: string) => ReturnType;
     };
+  }
+
+  interface EditorEvents {
+    /** A details block opened or closed, which moves the text below it. */
+    detailsToggle: undefined;
   }
 }
 
@@ -925,6 +932,132 @@ const SourceTag = Extension.create({
   },
 });
 
+const detailsRevealEvent = "details-reveal";
+
+/** Opens every closed details block around an element in the editor. */
+export function revealInDetails(element: Element) {
+  element.dispatchEvent(new Event(detailsRevealEvent, { bubbles: true }));
+}
+
+/** The heading of a details block, always its first child. */
+const DetailsSummary = Node.create({
+  name: "detailsSummary",
+  content: "inline*",
+  defining: true,
+
+  addAttributes() {
+    return {
+      source: {
+        default: null,
+        parseHTML: (element) => element.getAttribute(detailsSourceAttribute),
+        renderHTML: (attributes) => ({
+          [detailsSourceAttribute]: attributes.source ?? "",
+        }),
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: `[${detailsSourceAttribute}]`, priority: 1000 }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ["div", HTMLAttributes, 0];
+  },
+});
+
+const chevronIcon =
+  '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+
+/**
+ * A disclosure that starts open. Whether it is open belongs to the page and not
+ * the document, so closing one never changes the file. It opens again when the
+ * selection moves inside or something in it is picked in the rail.
+ */
+const Details = Node.create({
+  name: "details",
+  group: "block",
+  content: "detailsSummary block+",
+  defining: true,
+  isolating: true,
+
+  parseHTML() {
+    return [{ tag: `[${detailsAttribute}]`, priority: 1000 }];
+  },
+
+  renderHTML() {
+    return ["div", { [detailsAttribute]: "" }, 0];
+  },
+
+  addNodeView() {
+    return ({ editor, getPos }) => {
+      const dom = document.createElement("div");
+      dom.setAttribute(detailsAttribute, "");
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.contentEditable = "false";
+      toggle.dataset.testid = "details-toggle";
+      toggle.innerHTML = chevronIcon;
+      const contentDOM = document.createElement("div");
+      dom.append(toggle, contentDOM);
+
+      const setOpen = (open: boolean) => {
+        dom.dataset.open = String(open);
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.setAttribute(
+          "aria-label",
+          open ? "Collapse section" : "Expand section",
+        );
+        // Sent while the editor is still being created too, when no one listens.
+        editor.emit("detailsToggle", undefined);
+      };
+      setOpen(true);
+
+      /** The end of the heading, if the selection reaches into the body. */
+      const headingEndBeforeSelection = () => {
+        const pos = getPos();
+        const node = pos === undefined ? null : editor.state.doc.nodeAt(pos);
+        if (pos === undefined || !node?.firstChild) return null;
+
+        const headingEnd = pos + 1 + node.firstChild.nodeSize - 1;
+        const { from, to } = editor.state.selection;
+        return to > headingEnd && from < pos + node.nodeSize
+          ? headingEnd
+          : null;
+      };
+
+      const handleClick = () => {
+        const open = dom.dataset.open !== "true";
+        // Typing into text that can't be seen would be a surprise.
+        const headingEnd = open ? null : headingEndBeforeSelection();
+        if (headingEnd !== null) editor.commands.setTextSelection(headingEnd);
+        setOpen(open);
+      };
+      const reveal = () => {
+        if (dom.dataset.open === "false") setOpen(true);
+      };
+      const handleSelectionUpdate = () => {
+        if (headingEndBeforeSelection() !== null) reveal();
+      };
+
+      toggle.addEventListener("mousedown", (event) => event.preventDefault());
+      toggle.addEventListener("click", handleClick);
+      contentDOM.addEventListener(detailsRevealEvent, reveal);
+      editor.on("selectionUpdate", handleSelectionUpdate);
+
+      return {
+        dom,
+        contentDOM,
+        stopEvent: (event) => toggle.contains(event.target as globalThis.Node),
+        ignoreMutation: (mutation) =>
+          mutation.type !== "selection" &&
+          !contentDOM.contains(mutation.target),
+        destroy: () => editor.off("selectionUpdate", handleSelectionUpdate),
+      };
+    };
+  },
+});
+
 /**
  * Comments and suggestions attach to text, not to a selected image or block, or
  * to a selection holding only the break between two paragraphs.
@@ -994,6 +1127,8 @@ export function createEditorExtensions(placeholder: string) {
     CommentRef,
     CriticChange,
     RawMarkdownBlock,
+    Details,
+    DetailsSummary,
     RawInlineHtml,
     SourceTag,
     MarkdownCodeBlock,
