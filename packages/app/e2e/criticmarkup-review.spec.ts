@@ -180,6 +180,158 @@ test.describe("CriticMarkup review flows", () => {
     expect(Math.abs((await top(heading)) - headingAt)).toBeLessThan(2);
   });
 
+  test("keeps the text you comment on in view in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-plan.md",
+      Array.from(
+        { length: 150 },
+        (_, index) => `## Section ${index + 1}\n\nParagraph ${index + 1}.\n`,
+      ).join("\n"),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const heading = richTextEditor(page).getByRole("heading", {
+      name: "Section 140",
+    });
+    const box = page.getByTestId("document-comment-fallback");
+    const commentEditor = page.getByTestId("comment-banner-c1-editor");
+    const expectHeadingAboveBox = () =>
+      expect(async () => {
+        const headingBox = await heading.boundingBox();
+        const commentBox = await box.boundingBox();
+        if (!headingBox || !commentBox) throw new Error("Not on the page");
+        const headingBottom = headingBox.y + headingBox.height;
+        expect(headingBox.y, "heading top").toBeGreaterThanOrEqual(0);
+        expect(headingBottom, "heading bottom").toBeLessThanOrEqual(
+          commentBox.y,
+        );
+      }).toPass({ timeout: 5_000 });
+
+    // At the bottom edge, where the comment box could cover it.
+    await heading.evaluate((element) =>
+      element.scrollIntoView({ block: "end" }),
+    );
+    await selectRichText(page, "Section 140");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await expect(commentEditor).toBeFocused();
+    await expectHeadingAboveBox();
+    await expect(commentEditor).toBeInViewport({ ratio: 1 });
+
+    // Still there once the box has grown.
+    for (const line of ["Who owns this?", "By when?", "And then?", "Why?"]) {
+      await page.keyboard.type(line);
+      await page.keyboard.press("Enter");
+    }
+    await page.keyboard.type("Say so here.");
+    await expectHeadingAboveBox();
+    await expect(commentEditor).toBeInViewport({ ratio: 1 });
+
+    await page.getByTestId("comment-banner-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "long-plan.md"))
+      .toMatch(/## \{==Section 140==\}\{>>Who owns this\?/);
+    await expect(box.getByText("Who owns this?")).toBeInViewport();
+    await expectHeadingAboveBox();
+  });
+
+  test("keeps a half-written comment when you tap away in a narrow window @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "lunch.md",
+      "# Team lunch\n\nOrder by ten.\n",
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const heading = richTextEditor(page).getByRole("heading");
+    const box = page.getByTestId("document-comment-fallback");
+    const commentEditor = page.getByTestId("comment-banner-c1-editor");
+    await selectRichText(page, "Team lunch");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await commentEditor.fill("Who pays?");
+
+    // Playwright presses and releases at once, as a touch tap does.
+    await richTextEditor(page).getByText("Order by ten.").click();
+    await expect(box).toBeHidden();
+    await heading.click();
+    await expect(commentEditor).toHaveValue("Who pays?");
+    await page.getByTestId("comment-banner-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "lunch.md"))
+      .toContain("# {==Team lunch==}{>>Who pays?<<}");
+
+    // The cursor is still in the heading, so only the tap can reopen it.
+    await page.getByTestId("document-comment-close").click();
+    await expect(box).toBeHidden();
+    await heading.click();
+    await expect(box).toContainText("Who pays?");
+  });
+
+  test("lifts the comment box above a phone's keyboard @smoke", async ({
+    page,
+  }) => {
+    // No desktop browser shows a keyboard, so stand in for what a phone reports.
+    await page.addInitScript(() => {
+      const viewport = Object.assign(new EventTarget(), {
+        height: 844,
+        offsetTop: 0,
+        scale: 1,
+      });
+      Object.defineProperty(window, "visualViewport", { value: viewport });
+    });
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-plan.md",
+      Array.from(
+        { length: 40 },
+        (_, index) => `## Section ${index + 1}\n`,
+      ).join("\n"),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const heading = richTextEditor(page).getByRole("heading", {
+      name: "Section 20",
+    });
+    const save = page.getByTestId("comment-banner-c1-action-save");
+    await heading.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await selectRichText(page, "Section 20");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await expect(save).toBeVisible();
+
+    const visibleHeight = 420;
+    await page.evaluate((height) => {
+      const viewport = window.visualViewport;
+      if (!viewport) throw new Error("No visual viewport");
+      Object.assign(viewport, { height });
+      viewport.dispatchEvent(new Event("resize"));
+    }, visibleHeight);
+
+    await expect(async () => {
+      const saveBox = await save.boundingBox();
+      const commentBox = await page
+        .getByTestId("document-comment-fallback")
+        .boundingBox();
+      const headingBox = await heading.boundingBox();
+      if (!saveBox || !commentBox || !headingBox) {
+        throw new Error("Not on the page");
+      }
+      expect(saveBox.y + saveBox.height).toBeLessThanOrEqual(visibleHeight);
+      expect(headingBox.y).toBeGreaterThanOrEqual(0);
+      expect(headingBox.y + headingBox.height).toBeLessThanOrEqual(
+        commentBox.y,
+      );
+    }).toPass({ timeout: 5_000 });
+  });
+
   test("renders a comment thread and saves a reply @smoke", async ({
     page,
   }) => {
