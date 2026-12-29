@@ -7,7 +7,12 @@ import {
   editorStateToCriticMarkdown,
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
-import { suggestContent, suggestDeletion } from "./suggesting-mode";
+import {
+  getSelectedRanges,
+  mapRanges,
+  suggestContent,
+  suggestDeletion,
+} from "./suggesting-mode";
 
 /**
  * Helper: build a tiptap Editor in JSDOM with the standard Roughdraft
@@ -746,6 +751,71 @@ describe("suggesting mode in commented text", () => {
       shorten(editorStateToCriticMarkdown(editor.getJSON(), comments)),
     ).toBe(expected);
     editor.destroy();
+  });
+
+  describe("over table cells", () => {
+    const table = (one: string, two: string) =>
+      `| A   | B   |\n| --- | --- |\n| ${one} | ${two} |\n`;
+
+    /** Opens the table with both cells of its last row selected. */
+    function selectCells(one: string, two: string) {
+      const { doc, comments } = criticMarkdownToEditorState(
+        expand(table(one, two)),
+      );
+      const editor = createTestEditor();
+      editor.commands.setContent(doc);
+      const cells: number[] = [];
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === "tableCell") cells.push(pos);
+      });
+      editor.commands.setCellSelection({
+        anchorCell: cells[0],
+        headCell: cells[1],
+      });
+      const save = () =>
+        shorten(editorStateToCriticMarkdown(editor.getJSON(), comments));
+      return {
+        editor,
+        save,
+        ranges: getSelectedRanges(editor.state.selection),
+      };
+    }
+
+    it("keeps a deletion in one piece beside two others", () => {
+      const { editor, save } = selectCells(
+        "{--One--}{s1} two",
+        "{--Three--}{s2} four",
+      );
+      // Everything after the words that are already going.
+      const ranges = getSelectedRanges(editor.state.selection).map(
+        ({ from, to }, index) => ({ from: from + [3, 5][index], to }),
+      );
+      const { tr } = editor.state;
+      suggestDeletion(tr, ranges);
+      editor.view.dispatch(tr);
+
+      editor.commands.rejectCriticChange("s3");
+      expect(save()).toBe(table("{--One--}{s1} two", "{--Three--}{s2} four"));
+      editor.destroy();
+    });
+
+    it("follows the cells through later edits", () => {
+      const { editor, save, ranges } = selectCells("One", "Two");
+      const clear = editor.state.tr.delete(ranges[0].from, ranges[0].to);
+      const left = mapRanges(ranges, clear);
+      expect(
+        left.map(({ from, to }) => clear.doc.textBetween(from, to)),
+      ).toEqual(["Two"]);
+
+      const clearRest = editor.state.tr
+        .delete(ranges[1].from, ranges[1].to)
+        .delete(ranges[0].from, ranges[0].to);
+      const caret = mapRanges(ranges, clearRest);
+      suggestContent(clearRest, caret, [editor.schema.text("X")]);
+      editor.view.dispatch(clearRest);
+      expect(save()).toBe(table("{++X++}{s1}", "   "));
+      editor.destroy();
+    });
   });
 
   it("links the parts in the YAML of a file that keeps its details there", () => {

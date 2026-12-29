@@ -216,7 +216,7 @@ export function DocumentReviewRail({
     try {
       const editorElement = editor.view.dom as HTMLElement;
       const editorRect = editorElement.getBoundingClientRect();
-      const coords = editor.view.coordsAtPos(draftSuggestion.from);
+      const coords = editor.view.coordsAtPos(draftSuggestion.ranges[0].from);
       return coords.top - editorRect.top;
     } catch {
       return 0;

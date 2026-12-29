@@ -15,6 +15,8 @@ interface Place {
   name: string;
   markdown: string;
   select: (page: Page) => Promise<unknown>;
+  /** The selected words, as a draft shows them. */
+  quote: string;
   /** The file once the deletion is accepted. */
   deleted: string;
   /** The file once "Six" in place of the selection is accepted. */
@@ -44,6 +46,7 @@ const places: Place[] = [
     name: "two paragraphs",
     markdown: "One two.\n\nThree four.\n",
     select: selectWords("two.", "Three"),
+    quote: "two. Three",
     deleted: "One\n\nfour.\n",
     replaced: "One\n\nSix four.\n",
   },
@@ -51,6 +54,7 @@ const places: Place[] = [
     name: "a paragraph and a list item",
     markdown: "One two.\n\n- Three four.\n- Five.\n",
     select: selectWords("two.", "Three"),
+    quote: "two. Three",
     deleted: "One\n\n- four.\n- Five.\n",
     replaced: "One\n\n- Six four.\n- Five.\n",
   },
@@ -59,6 +63,7 @@ const places: Place[] = [
     markdown:
       "| A | B | C |\n| --- | --- | --- |\n| One two | Three four | Five |\n",
     select: dragAcrossCells("One two", "Three four"),
+    quote: "One two Three four",
     deleted: "| A | B | C |\n| --- | --- | --- |\n|     |     | Five |\n",
     replaced: "| A | B | C |\n| --- | --- | --- |\n|     | Six | Five |\n",
   },
@@ -75,6 +80,22 @@ const edits = [
     name: "replacement",
     result: "replaced",
     apply: (page: Page) => page.keyboard.type("Six"),
+    saved: "Six",
+  },
+  {
+    name: "menu replacement",
+    result: "replaced",
+    apply: async (page: Page, { quote }: Place) => {
+      const { x, y } = await richTextPoint(page, "Three");
+      await page.mouse.click(x, y, { button: "right" });
+      await page
+        .getByTestId("editor-context-menu-action-suggest-replacement")
+        .click();
+      const draft = page.getByTestId("draft-suggestion-thread");
+      await expect(draft).toContainText(quote);
+      await draft.getByTestId("draft-suggestion-editor").fill("Six");
+      await draft.getByTestId("draft-suggestion-action-apply").click();
+    },
     saved: "Six",
   },
 ] as const;
@@ -148,7 +169,7 @@ test.describe("a suggestion that covers several blocks", () => {
         await page.getByTestId("document-mode-trigger").click();
         await page.getByTestId("document-mode-option-suggesting").click();
         await select(page);
-        await edit.apply(page);
+        await edit.apply(page, place);
         await expect.poll(read).toContain(edit.saved);
         await expect(saveStatus).toHaveAccessibleName("Saved");
         const suggested = read();

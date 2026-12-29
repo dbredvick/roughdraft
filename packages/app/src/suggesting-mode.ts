@@ -3,11 +3,7 @@ import {
   type Mark as ProseMirrorMark,
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
-import {
-  type Selection,
-  TextSelection,
-  type Transaction,
-} from "@tiptap/pm/state";
+import { Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { type CriticChangeAttrs, createCriticChange } from "./critic-markup";
 import {
   asPartOf,
@@ -25,7 +21,7 @@ const isSuggestedDeletion = (mark: ProseMirrorMark) =>
 const findCommentMark = (node: ProseMirrorNode | null) =>
   node?.marks.find((mark) => mark.type.name === "commentRef");
 
-interface Range {
+export interface Range {
   from: number;
   to: number;
 }
@@ -163,20 +159,51 @@ function splitBetweenComments(
   }));
 }
 
-/** The parts of the document a selection covers: one, or each table cell. */
-export function getSelectedRanges({ ranges }: Selection): Range[] {
-  return ranges
-    .map(({ $from, $to }) => ({ from: $from.pos, to: $to.pos }))
-    .sort((left, right) => left.from - right.from);
-}
-
-/** Ends a range where its text does, so nothing new lands past it. */
+/** Narrows a range to the text in it, so nothing new lands outside a line. */
 function trimToText(doc: ProseMirrorNode, { from, to }: Range): Range {
+  let start: number | undefined;
   let end = from;
   doc.nodesBetween(from, to, (node, pos) => {
-    if (node.isInline) end = Math.min(to, pos + node.nodeSize);
+    if (!node.isInline) return;
+    start ??= Math.max(from, pos);
+    end = Math.min(to, pos + node.nodeSize);
   });
-  return { from, to: end };
+  return { from: start ?? from, to: end };
+}
+
+/** The ranges that have text, or a caret near the first if none do. */
+function getTextRanges(doc: ProseMirrorNode, ranges: Range[]): Range[] {
+  const withText = ranges
+    .map((range) => trimToText(doc, range))
+    .filter(({ from, to }) => from < to);
+  if (withText.length > 0) return withText;
+
+  const { from } = Selection.near(doc.resolve(ranges[0].from));
+  return [{ from, to: from }];
+}
+
+/** The text a selection covers: one range, or one for each table cell. */
+export function getSelectedRanges({ $from, ranges }: Selection): Range[] {
+  return getTextRanges(
+    $from.doc,
+    ranges
+      .map((range) => ({ from: range.$from.pos, to: range.$to.pos }))
+      .sort((left, right) => left.from - right.from),
+  );
+}
+
+/** Where ranges are after an edit, without the text it added at their edges. */
+export function mapRanges(
+  ranges: Range[],
+  { doc, mapping }: Transaction,
+): Range[] {
+  return getTextRanges(
+    doc,
+    ranges.map((range) => {
+      const from = mapping.map(range.from, 1);
+      return { from, to: Math.max(from, mapping.map(range.to, -1)) };
+    }),
+  );
 }
 
 /**
@@ -288,19 +315,13 @@ export function suggestDeletion(tr: Transaction, ranges: Range[]) {
     "deletion",
   );
   const { criticChange } = tr.doc.type.schema.marks;
-  const deletions = removals.map((removal) =>
-    findDeletionToJoin(tr.doc, removal),
-  );
-  const joined = deletions.find((mark) => mark !== undefined);
+  // Only one stretch of text can continue a deletion beside it. Parts that each
+  // joined a different one would no longer be accepted together.
+  const joined =
+    removals.length === 1 ? findDeletionToJoin(tr.doc, removals[0]) : undefined;
 
-  for (const [index, removal] of removals.entries()) {
-    const change = joined
-      ? asPartOf(
-          getSuggestionId(joined.attrs as CriticChangeAttrs),
-          removal.change,
-        )
-      : removal.change;
-    addChangeMark(tr, removal, deletions[index] ?? criticChange.create(change));
+  for (const { change, ...range } of removals) {
+    addChangeMark(tr, range, joined ?? criticChange.create(change));
   }
 }
 

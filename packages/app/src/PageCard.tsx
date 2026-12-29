@@ -70,6 +70,7 @@ import { createDraftRecovery, DraftRecoveryDialog } from "./DraftRecovery";
 import {
   getSelectedRanges,
   insertSuggestion,
+  mapRanges,
   suggestContent,
   suggestDeletion,
 } from "./suggesting-mode";
@@ -168,9 +169,14 @@ interface CodeEditorSurfaceProps {
 /** What a draft shows of the document: the text it replaces, or its place. */
 function getDraftSourceText(
   doc: ProseMirrorNode,
-  { type, from, to }: Pick<DraftSuggestionState, "type" | "from" | "to">,
+  { type, ranges }: Pick<DraftSuggestionState, "type" | "ranges">,
 ) {
-  if (type === "replacement") return doc.textBetween(from, to, "\n");
+  if (type === "replacement") {
+    return ranges
+      .map(({ from, to }) => doc.textBetween(from, to, "\n"))
+      .join("\n");
+  }
+  const [{ from }] = ranges;
   const before = doc.textBetween(Math.max(1, from - 24), from, " ");
   const after = doc.textBetween(
     from,
@@ -1084,14 +1090,16 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         cursorMovedByEditRef.current = true;
         // The document can be edited while a suggestion is being written. Keep
         // showing what it will replace, or where it goes if that's deleted.
-        const { mapping, doc } = transaction;
         setDraftSuggestion((current) => {
           if (!current) return current;
-          const from = mapping.map(current.from, 1);
-          const to = Math.max(from, mapping.map(current.to, -1));
+          const ranges = mapRanges(current.ranges, transaction);
+          const [{ from, to }] = ranges;
           const type = from === to ? "insertion" : current.type;
-          const sourceText = getDraftSourceText(doc, { type, from, to });
-          return { ...current, type, from, to, sourceText };
+          const sourceText = getDraftSourceText(transaction.doc, {
+            type,
+            ranges,
+          });
+          return { ...current, type, ranges, sourceText };
         });
       },
       onUpdate: ({ transaction }) => {
@@ -1394,8 +1402,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     const currentEditor = editorRef.current;
     if (!currentEditor || currentEditor.state.selection.empty) return;
 
-    const { from, to } = currentEditor.state.selection;
-    const target = { type: "replacement", from, to } as const;
+    const ranges = getSelectedRanges(currentEditor.state.selection);
+    const target = { type: "replacement", ranges } as const;
     setDraftSuggestion({
       ...target,
       startedAt: Date.now(),
@@ -1423,13 +1431,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       return;
     }
 
-    const { from, to } = draftSuggestion;
     const { tr } = currentEditor.state;
-    const changeId = suggestContent(
-      tr,
-      [{ from, to }],
-      [currentEditor.schema.text(nextText)],
-    );
+    const changeId = suggestContent(tr, draftSuggestion.ranges, [
+      currentEditor.schema.text(nextText),
+    ]);
     currentEditor.view.dispatch(tr);
     currentEditor.commands.focus();
     showAppliedSuggestion(changeId);
@@ -1440,7 +1445,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (!currentEditor) return;
 
     const { from } = currentEditor.state.selection;
-    const target = { type: "insertion", from, to: from } as const;
+    const ranges = [{ from, to: from }];
+    const target = { type: "insertion", ranges } as const;
     setDraftSuggestion({
       ...target,
       startedAt: Date.now(),
