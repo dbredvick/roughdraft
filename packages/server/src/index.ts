@@ -201,6 +201,16 @@ function fileVersionFromFile(filePath: string): string {
   return fileVersionFromContent(stats, content);
 }
 
+/** The file's version, or null if it is gone, even if it went mid-read. */
+function fileVersionIfPresent(filePath: string): string | null {
+  try {
+    return fileVersionFromFile(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 function normalizeOverallComment(input: unknown): string | undefined {
   if (typeof input !== "string") return undefined;
   const trimmed = input.trim();
@@ -659,19 +669,27 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     res.flushHeaders?.();
     res.write("retry: 1000\n\n");
 
+    let reportedMissing = false;
     const sendChange = (stats: fs.Stats) => {
-      const exists = stats.nlink > 0;
+      const version =
+        stats.nlink > 0 ? fileVersionIfPresent(absolutePath) : null;
+      const exists = version !== null;
+      // A file that went mid-read is seen as gone again by the next poll.
+      if (!exists && reportedMissing) return;
+      reportedMissing = !exists;
       res.write(
         `event: change\ndata: ${JSON.stringify({
           path: relativePath,
           exists,
-          version: exists ? fileVersionFromFile(absolutePath) : null,
+          version,
         })}\n\n`,
       );
     };
 
     const listener = (current: fs.Stats, previous: fs.Stats) => {
+      // A file moved away and back looks unchanged, but its return is news.
       if (
+        !reportedMissing &&
         current.mtimeMs === previous.mtimeMs &&
         current.size === previous.size &&
         current.nlink === previous.nlink
