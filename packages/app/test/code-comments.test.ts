@@ -294,7 +294,7 @@ describe("comments on code", () => {
 
   describe("in a longer document, which is saved block by block", () => {
     const source =
-      "Plan\n====\n\nRun *this*:\n\n```ts\nopen(a);\nclose(a);\n```\n\n* One\n* Two\n\n```sh\nopen a\n```\n\nLast __words__ of \\*this\\* &lt;Plan&gt;.\n";
+      "Plan\n====\n\nRun *this*:\n\n```ts\nopen(a);\nclose(a);\n```\n\n* One\n* Two\n\n```sh\nopen a\n```\n\nLast __words__ of \\*this\\* &lt;Plan&gt;,<br>on <kbd>K</kbd> <!-- soon -->.\n";
     const footer = `\n---\ncomments:\n  d1:\n    body: Nice plan.\n    by: user\n    at: "${at}"\n`;
 
     /** Changes the first place `from` appears in the document's text. */
@@ -400,7 +400,7 @@ describe("comments on code", () => {
         `\`\`\`ts\nopen(a);\nclose(a);\n\`\`\`\n\n{>>Why?<<}{${details("c1")} quote="open"}`,
         "* One\n* Two",
         "```sh\nopen a\n```",
-        "Last __words__ of \\*this\\* &lt;Plan&gt;.",
+        "Last __words__ of \\*this\\* &lt;Plan&gt;,<br>on <kbd>K</kbd> <!-- soon -->.",
       ]);
     });
   });

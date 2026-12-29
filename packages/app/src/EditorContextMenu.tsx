@@ -27,7 +27,7 @@ import {
   TooltipTrigger,
 } from "./components/ui/tooltip";
 import { selectsText } from "./editor-extensions";
-import { toHtml } from "./markdown";
+import { rawInlineHtmlAttribute, toHtml } from "./markdown";
 import type { StorageBackend } from "./storage";
 
 interface EditorContextMenuProps {
@@ -480,6 +480,13 @@ export function EditorContextMenu({
         setLinkPopoverState(null);
         return;
       }
+      // Opening a link must not rewrite the author's `<a>` tag as Markdown.
+      if (
+        linkPopoverState?.existingLink &&
+        nextHref === linkPopoverState.rawHref
+      ) {
+        return;
+      }
 
       editor
         .chain()
@@ -493,10 +500,11 @@ export function EditorContextMenu({
             nextHref,
           ),
           dataMarkdownSrc: nextHref,
+          sourceTag: null,
         })
         .run();
     },
-    [backend, editor, resolveLinkUrl],
+    [backend, editor, linkPopoverState, resolveLinkUrl],
   );
 
   useEffect(() => {
@@ -664,6 +672,12 @@ export function EditorContextMenu({
           !(anchor instanceof HTMLAnchorElement) ||
           !containerRef.current.contains(anchor)
         ) {
+          return;
+        }
+
+        // HTML shown as written is selected by a click, so it can be reviewed.
+        if (candidate?.closest(`[${rawInlineHtmlAttribute}]`)) {
+          closeLinkPopover();
           return;
         }
 
