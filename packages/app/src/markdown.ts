@@ -4,6 +4,7 @@ import {
   Marked,
   type MarkedExtension,
   marked,
+  type Token,
   type TokenizerAndRendererExtension,
   type TokenizerThis,
   type Tokens,
@@ -16,6 +17,7 @@ export const detailsAttribute = "data-markdown-details";
 export const detailsSourceAttribute = "data-markdown-details-source";
 export const rawInlineHtmlAttribute = "data-markdown-raw-inline";
 export const sourceTagAttribute = "data-markdown-tag";
+export const sourceElementAttribute = "data-markdown-element";
 
 export interface MarkdownOptions {
   resolveFileUrl?: (path: string) => string | null;
@@ -288,6 +290,204 @@ const detailsExtension: TokenizerAndRendererExtension = {
 };
 
 const tagNamePattern = /^<[a-z][\w:-]*/i;
+
+/** Elements that hold text, or group elements that do. */
+const textElementNames =
+  "address|article|aside|center|div|footer|h[1-6]|header|main|nav|p|section";
+const textElementPattern = new RegExp(
+  `^<(/?)(${textElementNames})(?=[\\s/>])`,
+  "i",
+);
+/** A whole opening or closing tag of such an element. */
+export const textElementTag = `</?(?:${textElementNames})(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>`;
+/** Elements with a structure of their own, which the editor reads as a whole. */
+const structuredElementPattern =
+  /^<\/?(?:blockquote|d[dlt]|details|dialog|fieldset|figcaption|figure|form|hr|iframe|legend|li|menu|ol|optgroup|option|pre|script|select|style|summary|svg|table|tbody|td|textarea|tfoot|th|thead|tr|ul|video)(?=[\s/>])/i;
+
+/** The tags around a paragraph's or heading's text, as the author wrote them. */
+interface SourceElement {
+  opening: string;
+  closing: string;
+}
+
+function readSourceElement(element: Element): SourceElement {
+  // Pasted HTML can carry anything here.
+  try {
+    const { opening, closing } = JSON.parse(
+      decodeRawMarkdownBlock(
+        element.getAttribute(sourceElementAttribute) ?? "",
+      ),
+    );
+    if (typeof opening === "string" && typeof closing === "string") {
+      return { opening, closing };
+    }
+  } catch {}
+  return { opening: "", closing: "" };
+}
+
+/**
+ * Splits HTML into the texts that become paragraphs and headings. A text gets
+ * the tags right around it. Tags further out, such as a `<div>` around two
+ * headings, are left to the source-preserving save, like other formatting.
+ */
+function splitHtmlTexts(lexer: TokenizerThis["lexer"], html: string) {
+  const texts: Array<SourceElement & { content: string }> = [];
+  let opening = "";
+  let textStart = 0;
+
+  const addText = (end: number, closing: string) => {
+    const text = html.slice(textStart, end);
+    const content = text.trim();
+    // Tags alone show nothing, except an image, a line break or a comment.
+    if (
+      !/<(?:br|img|!--)/i.test(content) &&
+      !content.replace(/<[^>]*>/g, "").trim()
+    ) {
+      return;
+    }
+    const contentStart = text.indexOf(content);
+    const before = text.slice(0, contentStart);
+    // An element that ends further down stays when its first line is deleted.
+    const isOwnTag = closing || !before.includes("\n");
+    texts.push({
+      opening: opening && isOwnTag ? opening + before : "",
+      content,
+      closing: closing && text.slice(contentStart + content.length) + closing,
+    });
+  };
+
+  let position = 0;
+  while (position < html.length) {
+    const offset = html.slice(position).search(/<|\{>>/);
+    if (offset < 0) break;
+    position += offset;
+
+    const rest = html.slice(position);
+    // A tag in a review comment is only text.
+    const skipped =
+      /^\{>>[\s\S]*?<<\}/.exec(rest)?.[0] ?? matchTag(lexer, rest);
+    if (!skipped) {
+      position += 1;
+      continue;
+    }
+    if (structuredElementPattern.test(skipped)) return null;
+
+    const [, slash, name] = textElementPattern.exec(skipped) ?? [];
+    if (name) {
+      const closes =
+        slash &&
+        tagNamePattern.exec(opening)?.[0].slice(1).toLowerCase() ===
+          name.toLowerCase();
+      addText(position, closes ? skipped : "");
+      opening = slash ? "" : skipped;
+      textStart = position + skipped.length;
+    }
+    position += skipped.length;
+  }
+  addText(html.length, "");
+  return texts;
+}
+
+/** Stands before text from an HTML block, so that it is read as HTML. */
+const htmlTextStart = "\0";
+
+/**
+ * HTML on lines of its own, such as `<p align="center">`. Its text becomes
+ * paragraphs and headings that can be reviewed and remember their tags.
+ */
+const htmlTextBlockExtension: TokenizerAndRendererExtension = {
+  name: "htmlTextBlock",
+  level: "block",
+  tokenizer(src) {
+    if (!/^ {0,3}<\/?[a-z]/i.test(src)) return undefined;
+    const raw =
+      this.lexer.options.tokenizer?.rules.block.html.exec(src)?.[0] ?? "";
+    const texts = raw && splitHtmlTexts(this.lexer, raw);
+    if (!texts) return undefined;
+
+    return {
+      type: "htmlTextBlock",
+      raw,
+      texts: texts.map(({ content, ...element }) => ({
+        type: "htmlText",
+        raw: content,
+        element,
+        // Marked reads inline text after all blocks, which keeps comments
+        // without an id from taking one that is used further down.
+        tokens: this.lexer.inline(htmlTextStart + content),
+      })),
+    };
+  },
+  renderer(token) {
+    return (token.texts as Tokens.Generic[])
+      .map(({ element, tokens }) => {
+        const tag = /^<(h[1-3])\b/i.exec(element.opening)?.[1] ?? "p";
+        const source = encodeRawMarkdownBlock(JSON.stringify(element));
+        return `<${tag} ${sourceElementAttribute}="${escapeHtml(source)}">${this.parser.parseInline(tokens ?? [])}</${tag}>\n`;
+      })
+      .join("");
+  },
+  childTokens: ["texts"],
+};
+
+/**
+ * Reads text the way HTML does, where `**` and backslashes mean nothing. Tags
+ * and review markup are read as they are in the middle of a Markdown line.
+ */
+function readHtmlText(lexer: TokenizerThis["lexer"], src: string): Token[] {
+  const htmlLexer: typeof lexer = Object.create(lexer, {
+    inlineTokens: { value: (text: string) => readHtmlText(lexer, text) },
+  });
+  const readMarkup = (rest: string): Token | undefined => {
+    for (const tokenizer of lexer.options.extensions?.inline ?? []) {
+      const token = tokenizer.call({ lexer: htmlLexer }, rest, tokens);
+      if (token) return token;
+    }
+    const tag = matchTag(lexer, rest);
+    return tag
+      ? { type: "html", raw: tag, text: tag, block: false, pre: false }
+      : undefined;
+  };
+
+  const tokens: Token[] = [];
+  let text = "";
+  const addText = () => {
+    if (text) tokens.push({ type: "text", raw: text, text, escaped: false });
+    text = "";
+  };
+  let rest = src;
+  while (rest) {
+    const token = /^[<{]/.test(rest) ? readMarkup(rest) : undefined;
+    if (token) {
+      addText();
+      tokens.push(token);
+      rest = rest.slice(token.raw.length);
+      continue;
+    }
+    const next = rest.slice(1).search(/[<{]/);
+    const length = next < 0 ? rest.length : next + 1;
+    text += rest.slice(0, length);
+    rest = rest.slice(length);
+  }
+  addText();
+  return tokens;
+}
+
+const htmlTextExtension: TokenizerAndRendererExtension = {
+  name: "htmlTextContent",
+  level: "inline",
+  tokenizer(src) {
+    if (!src.startsWith(htmlTextStart)) return undefined;
+    return {
+      type: "htmlTextContent",
+      raw: src,
+      tokens: readHtmlText(this.lexer, src.slice(htmlTextStart.length)),
+    };
+  },
+  renderer(token) {
+    return this.parser.parseInline(token.tokens ?? []);
+  },
+};
 const formattedTagPattern =
   /^<(a|b|strong|i|em|s|del|strike|u|code)(?=[\s>])[\s\S]*(?<!\/)>$/i;
 
@@ -417,6 +617,18 @@ function matchFormattedHtml(lexer: TokenizerThis["lexer"], src: string) {
   const raw = src.slice(0, end + closingTag.length);
   const content = src.slice(tag.length, end);
   const element = { raw, tag, name, content, closingTag };
+  // Line breaks and indentation just inside the tags belong to the tags.
+  const [, before, text, after] = /^(\s*)([\s\S]*?)(\s*)$/.exec(content) ?? [];
+  if (
+    text &&
+    before + after &&
+    [before, after].every((space) => !space || space.includes("\n")) &&
+    /^(?:\s|<|$)/.test(src.slice(raw.length))
+  ) {
+    element.tag = tag + before;
+    element.content = text;
+    element.closingTag = after + closingTag;
+  }
   if (name !== "a") return element;
 
   const href = readTagAttribute(tag, "href")?.trim();
@@ -431,6 +643,9 @@ function createRawInlineHtml(html: string): string {
   )}">${escapeHtml(html)}</span>`;
 }
 
+/** Comes between an opening tag and its closing tag in a source tag. */
+const sourceTagSeparator = "\0";
+
 function withSourceTag(tag: string, source: string): string {
   return tag.replace(
     tagNamePattern,
@@ -439,6 +654,10 @@ function withSourceTag(tag: string, source: string): string {
 }
 
 const plainRenderer = new marked.Renderer();
+
+/** An image with other versions of it, for example one for dark mode. */
+const picturePattern =
+  /^<picture(?:\s[^>]*)?>(?:\s|<source\b[^>]*>)*(<img\b[^>]*>)\s*<\/picture>/i;
 
 /**
  * HTML in the middle of a line. The editor keeps each tag as written: on its
@@ -470,9 +689,14 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
         asWritten:
           !content ||
           content !== content.trim() ||
-          closingTag !== `</${tag.slice(1, name.length + 1)}>` ||
+          closingTag.trimStart() !== `</${tag.slice(1, name.length + 1)}>` ||
           src.startsWith(tag, raw.length),
       };
+    }
+
+    const picture = picturePattern.exec(src);
+    if (picture) {
+      return { type: "inlineHtml", raw: picture[0], image: picture[1] };
     }
 
     const tag = matchTag(this.lexer, src);
@@ -488,10 +712,14 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
       const content = this.parser.parseInline(token.tokens ?? []);
       return `${createRawInlineHtml(token.tag)}${content}${createRawInlineHtml(token.closingTag)}`;
     }
+    if (token.image) return withSourceTag(token.image, token.raw);
+    // The closing tag is only worth remembering for the space before it.
+    const closing = /^\s/.test(token.closingTag ?? "") ? token.closingTag : "";
+    const source = token.tag + (closing && sourceTagSeparator + closing);
     if (token.href) {
       const { href, tokens = [] } = token;
       const link = { type: "link", raw: "", href, text: "", tokens } as const;
-      return withSourceTag(this.parser.renderer.link(link), token.tag);
+      return withSourceTag(this.parser.renderer.link(link), source);
     }
     if (token.tag) {
       // Code holds plain text, including inside feedback. Decode entities
@@ -504,7 +732,7 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
         });
       }
       const content = this.parser.parseInline(token.tokens ?? []);
-      return `${withSourceTag(token.tag, token.tag)}${content}</${token.name}>`;
+      return `${withSourceTag(token.tag.trimEnd(), source)}${content}</${token.name}>`;
     }
     if (
       /^<br\b/i.test(token.raw) ||
@@ -607,7 +835,12 @@ function tokenizeTable(
 
 /** Block parsing that keeps everything in the file visible in rich text. */
 export const richTextBlockExtension: MarkedExtension = {
-  extensions: [rawMarkdownBlockExtension, detailsExtension],
+  extensions: [
+    rawMarkdownBlockExtension,
+    detailsExtension,
+    htmlTextBlockExtension,
+    htmlTextExtension,
+  ],
   tokenizer: { table: tokenizeTable },
 };
 
@@ -932,6 +1165,54 @@ function escapeTagStarts(text: string): string {
   return text.replace(tagStartPattern, "$1$1\\<");
 }
 
+/** Attributes in the order given, leaving out those with no value. */
+function writeAttributes(attributes: Record<string, string | null>): string {
+  return Object.entries(attributes)
+    .filter(([, value]) => value)
+    .map(([name, value]) => ` ${name}="${escapeHtml(value ?? "")}"`)
+    .join("");
+}
+
+/** Formatting in an HTML element, where Markdown would only be text. */
+function formattingToHtml(content: string, element: HTMLElement): string {
+  const read = (name: string) => element.getAttribute(name);
+  const title = read("title");
+  switch (element.nodeName) {
+    case "BR":
+      return "<br>";
+    case "IMG": {
+      const src = read("data-markdown-src") || read("src");
+      const [alt, width, height] = ["alt", "width", "height"].map(read);
+      return `<img${writeAttributes({ src, alt, title, width, height })}>`;
+    }
+    case "A": {
+      const href = read("data-markdown-src") || read("href");
+      return `<a${writeAttributes({ href, title })}>${content}</a>`;
+    }
+    default: {
+      const name = element.nodeName.toLowerCase();
+      return `<${name}>${content}</${name}>`;
+    }
+  }
+}
+
+/** Gives an element the tag name for what it is in the editor now. */
+function fitSourceElement(
+  { opening, closing }: SourceElement,
+  nodeName: string,
+): SourceElement {
+  const name = tagNamePattern.exec(opening)?.[0].slice(1).toUpperCase() ?? "";
+  // The editor shows `<div>` and `<h4>` as paragraphs too.
+  const fits =
+    nodeName === "P" ? !/^H[1-3]$/.test(name) : !name || name === nodeName;
+  if (fits) return { opening, closing };
+  const next = nodeName.toLowerCase();
+  return {
+    opening: opening.replace(tagNamePattern, `<${next}`),
+    closing: closing.replace(/<\/[a-z][\w:-]*/i, `</${next}`),
+  };
+}
+
 /** The same for `<summary>`, where a backslash is only text to GitHub. */
 function escapeHeadingTagStarts(text: string): string {
   return text.replace(tagStartPattern, "$1$1&lt;");
@@ -1170,16 +1451,54 @@ export function createTurndownService(): TurndownService {
       ),
   });
 
+  // Set while the text of an HTML element is written.
+  let inHtmlElement = false;
+
+  service.addRule("htmlFormatting", {
+    filter: (node) =>
+      inHtmlElement &&
+      /^(?:A|B|BR|CODE|DEL|EM|I|IMG|S|STRONG)$/.test(node.nodeName),
+    replacement: (content, node) =>
+      formattingToHtml(content, node as HTMLElement),
+  });
+
   service.addRule("sourceTag", {
     // Markdown has no underline of its own, so it is always written as a tag.
     filter: (node) =>
       node.nodeName === "U" ||
-      (node.hasAttribute(sourceTagAttribute) && !needsBackticks(node)),
+      (node.hasAttribute(sourceTagAttribute) &&
+        (inHtmlElement || !needsBackticks(node))),
     replacement(content, node) {
       const source = (node as HTMLElement).getAttribute(sourceTagAttribute);
-      const tag = source ? decodeRawMarkdownBlock(source) : "<u>";
+      const [tag, closing] = source
+        ? decodeRawMarkdownBlock(source).split(sourceTagSeparator)
+        : ["<u>"];
       if (node.nodeName === "BR" || node.nodeName === "IMG") return tag;
-      return `${tag}${content}</${tagNamePattern.exec(tag)?.[0].slice(1)}>`;
+      return `${tag}${content}${closing ?? `</${tagNamePattern.exec(tag)?.[0].slice(1)}>`}`;
+    },
+  });
+
+  service.addRule("sourceElement", {
+    filter: (node) => node.hasAttribute(sourceElementAttribute),
+    replacement(content, node) {
+      const element = node as HTMLElement;
+      const source = readSourceElement(element);
+      if (!source.opening && node.nodeName !== "P") {
+        return `\n\n${"#".repeat(Number(node.nodeName[1]))} ${content}\n\n`;
+      }
+
+      // Turndown wrote `content` as Markdown before it got to the element.
+      const escapeText = service.escape;
+      service.escape = (text) => text.replace(tagStartPattern, "$1&lt;");
+      inHtmlElement = true;
+      try {
+        const { opening, closing } = fitSourceElement(source, node.nodeName);
+        const text = service.turndown(element.innerHTML);
+        return `\n\n${opening}${text}${closing}\n\n`;
+      } finally {
+        service.escape = escapeText;
+        inHtmlElement = false;
+      }
     },
   });
 
@@ -1193,10 +1512,16 @@ function needsBackticks(node: Element) {
 
 /** Protect authored HTML before Turndown adds any feedback delimiters. */
 export function protectSourceTags(root: ParentNode) {
-  for (const code of root.querySelectorAll(`code[${sourceTagAttribute}]`)) {
+  for (const code of root.querySelectorAll("code")) {
+    // Inside an HTML block even newly applied code is saved as HTML.
+    if (
+      !code.closest(`[${sourceElementAttribute}]`) &&
+      (!code.hasAttribute(sourceTagAttribute) || needsBackticks(code))
+    ) {
+      continue;
+    }
     // Code can contain feedback spans. Escape only their text, including
     // literal arrows that would otherwise look like substitution separators.
-    if (needsBackticks(code)) continue;
     const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       node.nodeValue =

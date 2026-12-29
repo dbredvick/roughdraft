@@ -41,7 +41,10 @@ function saveWithFeedbackAndMetadata(
   const edit = new Transform(schema.nodeFromJSON(original.doc));
   edit.doc.descendants((node, pos) => {
     if (!node.isTextblock) return;
-    const index = node.textContent.indexOf(text);
+    // Count an image as one character, as positions in the document do.
+    const index = node
+      .textBetween(0, node.content.size, "", "\ufffc")
+      .indexOf(text);
     if (index < 0) return;
     const from = pos + 1 + index;
     const to = from + text.length;
@@ -708,8 +711,17 @@ suggestions:
     expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
   });
 
+  it("keeps a substitution inside indented code in an HTML paragraph", () => {
+    const source =
+      '<p align="center"><code id="formula">\n  x * {~~a ~&gt; b~>c ~&gt; d~~}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"}\n</code></p>\n';
+    const { doc, comments } = criticMarkdownToEditorState(source);
+    expect(textOf(doc)).toBe("x * a ~> bc ~> d");
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
+  });
+
   it.each([
     'Ship <b id="tag">one two</b> now.\n',
+    '<p align="center">Ship <b id="tag">one two</b> now.</p>\n',
     'Ship <b id="tag">one two</b> {++now++}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"}.\n',
     'Ship two <a href="my file.md">now please</a>.\n',
     'Ship <b id="tag">one two</b> <i id="time">now please</i>.\n',
@@ -795,6 +807,167 @@ suggestions:
     expect(save(source, replaceText("Two", "2"))).toBe(
       source.replace("Two", "2"),
     );
+  });
+
+  describe.each([
+    ["text and formatting", '<p align="center">Ship <b>x</b></p>'],
+    ["a heading", '<h1 align="center">Ship it</h1>'],
+    ["a heading the editor has no level for", '<h4 id="a">Ship it</h4>'],
+    ["text on its own lines", '<p align="center">\n  Ship it\n</p>'],
+    [
+      "linked badges",
+      '<p align="center">\n  <a href="ci.md">\n    <img src="ci.svg">\n  </a>\n  <a href="b.md"><img src="b.svg" width="90"></a>\n  <br>\n  Ship it <sub>now</sub>\n</p>',
+    ],
+    [
+      "a logo for each color scheme",
+      '<div align="center">\n  <picture>\n    <source media="(prefers-color-scheme: dark)" srcset="d.svg">\n    <img src="a.svg" width="90">\n  </picture>\n  <h1>Ship</h1>\n  <p>Two <a href="b.md">links</a></p>\n</div>',
+    ],
+    [
+      "links",
+      '<p align="center"><a href="ci.md">Ship</a> | <a href="b">B</a></p>',
+    ],
+    [
+      "text beside other elements",
+      '<div align="center">\n  Ship it\n  <p>Two</p>\n</div>',
+    ],
+    [
+      "characters that mean something in Markdown",
+      '<div align="center">Ship **it** `now` &lt;b&gt; \\*</div>',
+    ],
+    ["elements on one line", "<div><h2>Two</h2><p>Ship</p></div>"],
+    [
+      "line breaks and other elements around it",
+      '<br>\n<br>\n<p align="center">\n  <a href="a">A</a>\n  ·\n  <a href="b">B</a>\n</p>\n<p align="center">\n  Ship <a href="c">C</a>\n  ·\n  <a href="d">D</a>\n</p>',
+    ],
+    [
+      "text in a details block",
+      '<details>\n<summary>S</summary>\n\n<p align="center">\n  Ship <b>x</b>\n</p>\n\n## Two\n\n</details>',
+    ],
+    [
+      "text right below a summary",
+      '<details>\n<summary>S</summary>\n<div align="center"><h2>Ship</h2><p>Two</p></div>\n</details>',
+    ],
+    ["an element that is never closed", '<div align="center">Ship it'],
+    ["an HTML comment", "<div>\n  Ship it\n  <!-- ask </div> Sam -->\n</div>"],
+  ])("HTML on its own line holding %s", (_, element) => {
+    const source = `Before.\n\n${element}\n\nAfter.\n`;
+
+    it("is kept when a word in it is edited", () => {
+      expect(save(source, replaceText("Ship", "Send"))).toBe(
+        source.replace("Ship", "Send"),
+      );
+    });
+
+    it("is kept around a comment, which is still there on reload", () => {
+      const saved = saveWithFeedback(source, "Ship");
+
+      expect(saved.replace(/\{==(.*?)==\}\{>>Why\?<<\}/, "$1")).toBe(source);
+      expect(criticMarkdownToEditorState(saved).comments.size).toBe(1);
+    });
+
+    it("is kept around a suggestion", () => {
+      const saved = saveWithFeedback(source, "Ship", "Send");
+
+      expect(saved.replace(/\{~~(.*?)~>Send~~\}/, "$1")).toBe(source);
+    });
+  });
+
+  it("writes new formatting in an HTML element as HTML", () => {
+    const source = '<p align="center">Ship it now</p>\n';
+
+    expect(
+      save(source, (doc) => {
+        const [paragraph] = doc.content ?? [];
+        paragraph.content = [
+          { type: "text", marks: [{ type: "bold" }], text: "Ship" },
+          { type: "text", text: " <it> " },
+          {
+            type: "text",
+            marks: [{ type: "link", attrs: { href: "https://a.b" } }],
+            text: "now",
+          },
+          { type: "hardBreak" },
+          { type: "text", marks: [{ type: "code" }], text: "a<b" },
+        ];
+      }),
+    ).toBe(
+      '<p align="center"><strong>Ship</strong> &lt;it> <a href="https://a.b">now</a><br><code>a&lt;b</code></p>\n',
+    );
+  });
+
+  it("keeps an element's attributes when its heading level changes", () => {
+    const source = '<h1 align="center">Ship it</h1>\n';
+
+    expect(
+      save(source, (doc) => {
+        const [heading] = doc.content ?? [];
+        heading.attrs = { ...heading.attrs, level: 2 };
+      }),
+    ).toBe('<h2 align="center">Ship it</h2>\n');
+  });
+
+  it.each([
+    [
+      "the last text",
+      "Two",
+      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p>\n</div>',
+      '<div align="center">\n  <h1>Ship</h1>\n</div>',
+    ],
+    [
+      "the last text on a line shared with the closing tag",
+      "Two",
+      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p></div>',
+      '<div align="center">\n  <h1>Ship</h1>\n</div>',
+    ],
+    [
+      "the last text when everything is on one line",
+      "Two",
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"><p>Ship</p></div>',
+    ],
+    [
+      "the first text when everything is on one line",
+      "Ship",
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"><p>Two</p></div>',
+    ],
+    [
+      "the last text of an inner element",
+      "Two",
+      '<div title="a>b"><div><p>Ship</p><p>Two</p></div><p>Three</p></div>',
+      '<div title="a>b"><div><p>Ship</p></div><p>Three</p></div>',
+    ],
+    [
+      "the text beside loose text",
+      "Two",
+      '<div align="center">\n  <p>Two</p>\n  Ship\n</div>',
+      '<div align="center">\n  Ship\n</div>',
+    ],
+    [
+      "loose text",
+      "Two",
+      '<div align="center">\n  <p>Ship</p>\n  Two\n</div>',
+      '<div align="center">\n  <p>Ship</p>\n</div>',
+    ],
+    [
+      "one of three like texts",
+      "Two",
+      '<div><p id="a">Ship</p><p id="a">Two</p><p id="a">Three</p></div>',
+      '<div><p id="a">Ship</p><p id="a">Three</p></div>',
+    ],
+    [
+      "everything",
+      /Ship|Two/,
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"></div>',
+    ],
+  ])("keeps the element around %s when it is deleted", (_, text, html, left) => {
+    const rest = "\n\nAfter.\n\nLast.\n";
+    const deleteText = (doc: JSONContent) => {
+      doc.content = doc.content?.filter((node) => !textOf(node).match(text));
+    };
+
+    expect(save(html + rest, deleteText)).toBe(left + rest);
   });
 
   it("saves repeated blocks by position and preserves an undo on the next save", () => {
