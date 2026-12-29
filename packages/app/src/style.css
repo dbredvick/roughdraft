@@ -412,6 +412,50 @@
     @apply outline outline-sky-500 dark:outline-sky-400;
   }
 
+  .tiptap [data-markdown-details] {
+    @apply relative my-4 rounded-xl border border-slate-200 dark:border-slate-700 py-2.5 pr-4 pl-10;
+  }
+
+  .tiptap [data-markdown-details] > button {
+    @apply absolute top-2 left-1.5 flex size-7 cursor-pointer items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100;
+  }
+
+  .tiptap [data-markdown-details] > button > svg {
+    @apply size-4 motion-safe:transition-transform;
+  }
+
+  .tiptap [data-markdown-details][data-open="true"] > button > svg {
+    @apply rotate-90;
+  }
+
+  .tiptap
+    [data-markdown-details][data-open="false"]
+    [data-markdown-details-source]
+    ~ * {
+    display: none;
+  }
+
+  .tiptap [data-markdown-details-source] {
+    @apply font-semibold text-slate-950 dark:text-slate-50;
+  }
+
+  .tiptap [data-markdown-details-source] + * {
+    margin-top: 0.7em;
+  }
+
+  .tiptap [data-markdown-details-source] ~ :last-child {
+    margin-bottom: 0.15em;
+  }
+
+  /* What browsers call a details block without a heading. */
+  .tiptap
+  [data-markdown-details-source]:has(
+    > .ProseMirror-trailingBreak:only-child
+  )::before {
+    content: "Details";
+    @apply pointer-events-none float-left h-0;
+  }
+
   .tiptap blockquote {
     @apply border-l-4 border-slate-300 dark:border-slate-600 pl-4 text-slate-600 dark:text-slate-400;
     margin: 1.3em 0;
