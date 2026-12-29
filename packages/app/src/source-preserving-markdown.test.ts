@@ -40,7 +40,10 @@ function saveWithFeedback(
   const edit = new Transform(schema.nodeFromJSON(original.doc));
   edit.doc.descendants((node, pos) => {
     if (!node.isTextblock) return;
-    const index = node.textContent.indexOf(text);
+    // Count an image as one character, as positions in the document do.
+    const index = node
+      .textBetween(0, node.content.size, "", "\ufffc")
+      .indexOf(text);
     if (index < 0) return;
     const from = pos + 1 + index;
     const to = from + text.length;
@@ -606,6 +609,104 @@ suggestions:
 
     expect(save(source, replaceText("Two", "2"))).toBe(
       source.replace("Two", "2"),
+    );
+  });
+
+  describe.each([
+    ["text and formatting", '<p align="center">Ship <b>x</b></p>'],
+    ["a heading", '<h1 align="center">Ship it</h1>'],
+    ["a heading the editor has no level for", '<h4 id="a">Ship it</h4>'],
+    ["text on its own lines", '<p align="center">\n  Ship it\n</p>'],
+    [
+      "linked badges",
+      '<p align="center">\n  <a href="ci.md">\n    <img src="ci.svg">\n  </a>\n  <a href="b.md"><img src="b.svg" width="90"></a>\n  <br>\n  Ship it <sub>now</sub>\n</p>',
+    ],
+    [
+      "a logo for each color scheme",
+      '<div align="center">\n  <picture>\n    <source media="(prefers-color-scheme: dark)" srcset="d.svg">\n    <img src="a.svg" width="90">\n  </picture>\n  <h1>Ship</h1>\n  <p>Two <a href="b.md">links</a></p>\n</div>',
+    ],
+    [
+      "links",
+      '<p align="center"><a href="ci.md">Ship</a> | <a href="b">B</a></p>',
+    ],
+    [
+      "text beside other elements",
+      '<div align="center">\n  Ship it\n  <p>Two</p>\n</div>',
+    ],
+    [
+      "characters that mean something in Markdown",
+      '<div align="center">Ship **it** `now` &lt;b&gt; \\*</div>',
+    ],
+    ["elements on one line", "<div><h2>Two</h2><p>Ship</p></div>"],
+    [
+      "line breaks and other elements around it",
+      '<br>\n<br>\n<p align="center">\n  <a href="a">A</a>\n  ·\n  <a href="b">B</a>\n</p>\n<p align="center">\n  Ship <a href="c">C</a>\n  ·\n  <a href="d">D</a>\n</p>',
+    ],
+    ["an element that is never closed", '<div align="center">Ship it'],
+    ["an HTML comment", "<div>\n  Ship it\n  <!-- ask </div> Sam -->\n</div>"],
+  ])("HTML on its own line holding %s", (_, element) => {
+    const source = `Before.\n\n${element}\n\nAfter.\n`;
+
+    it("is kept when a word in it is edited", () => {
+      expect(save(source, replaceText("Ship", "Send"))).toBe(
+        source.replace("Ship", "Send"),
+      );
+    });
+
+    it("is kept around a comment, which is still there on reload", () => {
+      const saved = saveWithFeedback(source, "Ship");
+
+      expect(saved.replace(/\{==(.*?)==\}\{>>Why\?<<\}/, "$1")).toBe(source);
+      expect(criticMarkdownToEditorState(saved).comments.size).toBe(1);
+    });
+
+    it("is kept around a suggestion", () => {
+      const saved = saveWithFeedback(source, "Ship", "Send");
+
+      expect(saved.replace(/\{~~(.*?)~>Send~~\}/, "$1")).toBe(source);
+    });
+  });
+
+  it("writes new formatting in an HTML element as HTML", () => {
+    const source = '<p align="center">Ship it now</p>\n';
+
+    expect(
+      save(source, (doc) => {
+        const [paragraph] = doc.content ?? [];
+        paragraph.content = [
+          { type: "text", marks: [{ type: "bold" }], text: "Ship" },
+          { type: "text", text: " <it> " },
+          {
+            type: "text",
+            marks: [{ type: "link", attrs: { href: "https://a.b" } }],
+            text: "now",
+          },
+          { type: "hardBreak" },
+          { type: "text", marks: [{ type: "code" }], text: "a<b" },
+        ];
+      }),
+    ).toBe(
+      '<p align="center"><strong>Ship</strong> &lt;it> <a href="https://a.b">now</a><br><code>a&lt;b</code></p>\n',
+    );
+  });
+
+  it("keeps an element's attributes when its heading level changes", () => {
+    const source = '<h1 align="center">Ship it</h1>\n';
+
+    expect(
+      save(source, (doc) => {
+        const [heading] = doc.content ?? [];
+        heading.attrs = { ...heading.attrs, level: 2 };
+      }),
+    ).toBe('<h2 align="center">Ship it</h2>\n');
+  });
+
+  it("removes the element when its text is deleted, but not the one around it", () => {
+    const source =
+      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p>\n</div>\n\nAfter.\n';
+
+    expect(save(source, (doc) => doc.content?.splice(1, 1))).toBe(
+      '<div align="center">\n  <h1>Ship</h1>\n</div>\n\nAfter.\n',
     );
   });
 

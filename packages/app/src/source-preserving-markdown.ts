@@ -9,6 +9,7 @@ import {
   editorStateToCriticMarkdown,
   serializeReviewEndmatter,
 } from "./critic-markup";
+import { textElementPattern } from "./markdown";
 
 type EditorState = ReturnType<typeof criticMarkdownToEditorState>;
 
@@ -75,7 +76,8 @@ function keysByWords(lines: string[]): string[] {
       .replace(/[^\p{L}\p{N}]+/gu, "");
     // The end of the text is the same however the author wrapped it.
     above = words.slice(-8);
-    return words || "-";
+    // A line of only tags has no words to tell it apart from other such lines.
+    return words || (/^\s*<.*>\s*$/.test(line) ? line.trim() : "-");
   });
 }
 
@@ -104,6 +106,16 @@ function mergeLines(
   const separators = new Map<number, string[]>();
   const hunks = [...edits];
   for (const hunk of kept) {
+    // Within a line, indentation goes before anything the edit puts there.
+    const previous = base[hunk.start - 1] ?? "\n";
+    if (
+      previous === "\n" &&
+      hunk.start === hunk.end &&
+      /^[^\S\n]+$/.test(hunk.lines.join(""))
+    ) {
+      hunks.unshift(hunk);
+      continue;
+    }
     const touchesEdit = edits.some(
       (edit) => hunk.start === edit.start || hunk.start === edit.end,
     );
@@ -161,6 +173,26 @@ const toWords = (lines: string[]) =>
     .match(wordPattern) ?? [];
 
 /**
+ * The tags to keep when all text in `lines` is deleted. Without the `</div>`
+ * below the last text in a `<div>`, the rest of the file would end up in it.
+ */
+function tagsLeftOpen(lines: string[], textLines: string[]): string[] {
+  const left: string[] = [];
+  for (const line of lines) {
+    const isTag =
+      /^\s*<[^<>]*>\s*$/.test(line) && textElementPattern.test(line.trim());
+    if (!isTag || textLines.includes(line.trim())) continue;
+    const isClosing = line.trim().startsWith("</");
+    if (isClosing && left.length > 0 && !left.at(-1)?.includes("</")) {
+      left.pop();
+    } else {
+      left.push(line);
+    }
+  }
+  return left;
+}
+
+/**
  * Where the reader edited a line the author had formatted, applies the edit to
  * the author's line word by word, so `&lt;` or `\*` elsewhere on it survives.
  */
@@ -206,7 +238,17 @@ function editWithinLines(
       diffLines(words, wordsWith(edits)),
       0,
     ).join("");
-    region.lines = merged ? merged.replace(/\n$/, "").split("\n") : [];
+    // A deleted line leaves its indentation behind.
+    const text = merged.replace(/(^|\n)[^\S\n]+$/, "$1");
+    region.lines = text ? text.replace(/\n$/, "").split("\n") : [];
+    if (region.lines.every(isBlank)) {
+      const wrappers = tagsLeftOpen(
+        wordsWith(formatting).join("").split("\n"),
+        base.slice(region.start, region.end),
+      );
+      // Markdown right below a tag would be read as HTML.
+      if (wrappers.length > 0) region.lines = [...wrappers, ""];
+    }
     result.push(region);
   }
 
