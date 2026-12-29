@@ -534,12 +534,19 @@ suggestions:
     );
   });
 
-  it("changes nothing in a code block but the comment put on it", () => {
+  it("leaves a code block exactly as written when commenting on it", () => {
     const source =
       "```tsx\n\n\tif (a <b) {\n\n\t\treturn  <Button>;\n\t}\n```\n";
 
-    expect(saveWithFeedback(source, "return")).toBe(
-      source.replace("return", "{==return==}{>>Why?<<}"),
+    expect(saveWithFeedback(source, "return")).toBe(`${source}\n{>>Why?<<}\n`);
+  });
+
+  it("changes nothing in a code block but the suggestion made in it", () => {
+    const source =
+      "```tsx\n\n\tif (a <b) {\n\n\t\treturn  <Button>;\n\t}\n```\n";
+
+    expect(saveWithFeedback(source, "return", "yield")).toBe(
+      source.replace("return", "{~~return~>yield~~}"),
     );
   });
 
@@ -1044,6 +1051,27 @@ suggestions:
       expect(saved).toContain("~>Send~~}");
       expect(saved.replace(/\{~~(.*?)~>Send~~\}/, "$1")).toBe(source);
     });
+  });
+
+  it.each([
+    ["found", "run"],
+    ["lost", "gone"],
+  ])("keeps a comment on %s code when reviewing HTML below it", (_, quote) => {
+    const source = `\`\`\`ts\nrun();\n\`\`\`\n\n{>>Safe?<<}{id="old" by="user" at="2026-12-28T10:00:00.000Z" quote="${quote}"}\n\n${screenshotTable}\n\n${nestedList.replace("Ship", "Go")}\n`;
+
+    expect(saveWithFeedback(source, "Ship")).toBe(
+      source.replace("Ship", "{==Ship==}{>>Why?<<}"),
+    );
+    expect(saveWithFeedback(source, "Go")).toBe(
+      source.replace("Go", "{==Go==}{>>Why?<<}"),
+    );
+  });
+
+  it("keeps an HTML table when commenting on the code above it", () => {
+    const code = "```ts\nrun();\n```\n";
+    expect(saveWithFeedback(`${code}\n${screenshotTable}\n`, "run")).toBe(
+      `${code}\n{>>Why?<<}\n\n${screenshotTable}\n`,
+    );
   });
 
   it("keeps a single link around a contributor's avatar and reviewed name", () => {
