@@ -16,6 +16,7 @@ import {
   withResolved,
 } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
+import { createSourcePreservingSerializer } from "../src/source-preserving-markdown";
 import { createNextChangeId } from "../src/suggestion-parts";
 import {
   extractRoughdraftReviewIndex,
@@ -1565,6 +1566,104 @@ comments:
     } finally {
       editor.destroy();
     }
+  });
+
+  describe("a decision that empties a block", () => {
+    const details = '{id="s1" by="user" at="2024-01-15T10:30:00.000Z"}';
+    const gone = `{--Two--}${details}`;
+    const added = `{++Two++}${details}`;
+
+    /** Decides on s1 and saves, as the editor does, then reopens the file. */
+    function decide(
+      command: "acceptCriticChange" | "rejectCriticChange",
+      source: string,
+    ) {
+      const original = criticMarkdownToEditorState(source);
+      const editor = new Editor({
+        extensions: createEditorExtensions(""),
+        content: original.doc,
+      });
+      const save = () =>
+        createSourcePreservingSerializer(source, original)(
+          editor.getJSON(),
+          original.comments,
+        );
+
+      try {
+        editor.commands[command]("s1");
+        const saved = save();
+        // The editor keeps an empty paragraph to type in after a final list.
+        const shown = editor.getJSON().content ?? [];
+        if (shown.length > 1 && !shown.at(-1)?.content) shown.pop();
+        const reopened = new Editor({
+          extensions: createEditorExtensions(""),
+          content: criticMarkdownToEditorState(saved).doc,
+        });
+        const reopenedBlocks = reopened.getJSON().content;
+        reopened.destroy();
+        editor.commands.undo();
+        return { saved, shown, reopenedBlocks, undone: save() };
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    it.each([
+      ["a list item", `- One\n- ${gone}\n- Three\n`, "- One\n- Three\n"],
+      [
+        "a task",
+        `- [ ] One\n- [x] ${gone}\n- [ ] Three\n`,
+        "- [ ] One\n- [ ] Three\n",
+      ],
+      ["a nested list", `- One\n  - ${gone}\n- Three\n`, "- One\n- Three\n"],
+      [
+        "an HTML list item",
+        `<ul>\n<li>One</li>\n<li>${gone}</li>\n</ul>\n`,
+        "<ul>\n<li>One</li>\n</ul>\n",
+      ],
+      ["a paragraph", `One\n\n${gone}\n\nThree\n`, "One\n\nThree\n"],
+      ["a heading", `One\n\n## ${gone}\n\nThree\n`, "One\n\nThree\n"],
+      ["a quote", `One\n\n> ${gone}\n\nThree\n`, "One\n\nThree\n"],
+      [
+        "a paragraph between two lists, which become one",
+        `1. One\n\n${gone}\n\n2. Three\n`,
+        "1. One\n2. Three\n",
+      ],
+      [
+        "an item's first paragraph but not the rest of it",
+        `- One\n- ${gone}\n\n  More\n`,
+        "- One\n- More\n",
+      ],
+      [
+        "the words of a table cell but not the cell",
+        `| A | B |\n| --- | --- |\n| ${gone} | Three |\n`,
+        "| A | B |\n| --- | --- |\n|     | Three |\n",
+      ],
+      [
+        "the text of a details block but not the block",
+        `<details>\n<summary>One</summary>\n\n${gone}\n\n</details>\n\nThree\n`,
+        "<details>\n<summary>One</summary>\n\n</details>\n\nThree\n",
+      ],
+      ["the only item in the document", `- ${gone}\n`, "\n"],
+      ["the only paragraph in the document", `${gone}\n`, "\n"],
+    ])("removes %s when a deletion is accepted", (_name, source, expected) => {
+      const result = decide("acceptCriticChange", source);
+
+      expect(result.saved).toBe(expected);
+      expect(result.shown).toEqual(result.reopenedBlocks);
+      expect(result.undone).toBe(source);
+    });
+
+    it.each([
+      ["a list item", `- One\n- ${added}\n- Three\n`, "- One\n- Three\n"],
+      ["a paragraph", `One\n\n${added}\n\nThree\n`, "One\n\nThree\n"],
+    ])("removes %s when its insertion is rejected", (_name, source, expected) => {
+      const result = decide("rejectCriticChange", source);
+
+      expect(result.saved).toBe(expected);
+      expect(result.shown).toEqual(result.reopenedBlocks);
+      expect(result.undone).toBe(source);
+    });
   });
 
   it("accepts and rejects substitution suggestions", () => {

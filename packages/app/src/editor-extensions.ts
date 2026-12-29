@@ -18,6 +18,7 @@ import {
   Plugin,
   PluginKey,
   type Selection,
+  type Transaction,
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
@@ -327,20 +328,51 @@ function findSuggestedParagraphSentinels(
   return positions;
 }
 
-function isOnlyTextblockContent(
-  doc: ProseMirrorNode,
-  from: number,
-  to: number,
-) {
-  const $from = doc.resolve(from);
-  const $to = doc.resolve(to);
+/**
+ * Deletes a range of text, along with the paragraph, list item or other block
+ * that leaves empty. Markdown can't hold most empty blocks, so one kept here
+ * would only disappear when the file is reopened. Table cells, the heading and
+ * body of a details block, and the document's only block stay.
+ */
+function deleteTextAndEmptiedBlock(tr: Transaction, from: number, to: number) {
+  tr.delete(from, to);
 
-  return (
-    $from.sameParent($to) &&
-    $from.parent.isTextblock &&
-    from === $from.start() &&
-    to === $from.end()
-  );
+  const $from = tr.doc.resolve(from);
+  const { content, textContent } = $from.parent;
+  const hasInlineNodes = content.content.some((node) => !node.isText);
+  if (hasInlineNodes || textContent.trim()) return;
+
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const parent = $from.node(depth - 1);
+    const index = $from.index(depth - 1);
+    const isRequired = !parent.canReplace(index, index + 1);
+
+    if (isRequired && depth > 1) {
+      if (parent.type.spec.isolating) return;
+      // The parent holds nothing else, so it goes too.
+      continue;
+    }
+
+    // Deleting the document's only block leaves an empty paragraph.
+    const position = $from.before(depth);
+    tr.delete(position, $from.after(depth));
+    joinListsAt(tr, position);
+    return;
+  }
+}
+
+/** Markdown reads two lists with nothing between them as one. */
+function joinListsAt(tr: Transaction, position: number) {
+  const { nodeBefore, nodeAfter } = tr.doc.resolve(position);
+  if (
+    nodeBefore &&
+    nodeBefore.type === nodeAfter?.type &&
+    ["bulletList", "orderedList", "taskList"].includes(nodeBefore.type.name) &&
+    !nodeBefore.attrs.sourceTag &&
+    !nodeAfter.attrs.sourceTag
+  ) {
+    tr.join(position);
+  }
 }
 
 const CriticChange = Mark.create({
@@ -456,7 +488,7 @@ const CriticChange = Mark.create({
               range.kind === "deletion" ||
               range.kind === "substitution-old"
             ) {
-              tr.delete(range.from, range.to);
+              deleteTextAndEmptiedBlock(tr, range.from, range.to);
             } else {
               const sentinelPositions = findSuggestedParagraphSentinels(
                 state.doc,
@@ -496,20 +528,7 @@ const CriticChange = Mark.create({
               range.kind === "addition" ||
               range.kind === "substitution-new"
             ) {
-              const sentinelPositions = findSuggestedParagraphSentinels(
-                state.doc,
-                range.from,
-                range.to,
-              );
-              if (
-                sentinelPositions.length > 0 &&
-                isOnlyTextblockContent(state.doc, range.from, range.to)
-              ) {
-                const $from = state.doc.resolve(range.from);
-                tr.delete($from.before(), $from.after());
-              } else {
-                tr.delete(range.from, range.to);
-              }
+              deleteTextAndEmptiedBlock(tr, range.from, range.to);
             } else {
               tr.removeMark(range.from, range.to, markType);
             }
