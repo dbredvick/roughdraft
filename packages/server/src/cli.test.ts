@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateRoughdraftMarkdown } from "@roughdraft/rfm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCliDependencies,
   createDefaultOpenUrl,
@@ -981,6 +981,34 @@ describe("cli", () => {
     expect(exitCode).toBe(0);
     expect(test.logs.join("\n")).toContain("watch <path>");
     expect(test.logs.join("\n")).toContain("mcp");
+  });
+
+  it("tells an agent that polls the command to keep waiting", async () => {
+    const test = createTestDependencies();
+    const documentPath = path.join(projectDir, "plan.md");
+    fs.writeFileSync(documentPath, "# Plan\n");
+    await ensureServerRunning(test.deps, { projectDir });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+    try {
+      await runCli(["watch", documentPath], {
+        ...test.deps,
+        fetchImpl: async (input, init) => {
+          if (!String(input).endsWith("/api/review-events/watch")) {
+            return test.deps.fetchImpl(input, init);
+          }
+          vi.advanceTimersByTime(2 * 60_000);
+          return Response.json({ events: [] });
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(test.logs.filter((line) => line.includes("keep waiting"))).toEqual([
+      "No review yet after 1 min. They're still reading, so keep waiting on this command.",
+      "No review yet after 2 min. They're still reading, so keep waiting on this command.",
+    ]);
   });
 
   it("waits for a review completed event from watch --json", async () => {

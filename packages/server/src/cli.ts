@@ -2403,6 +2403,24 @@ async function runMarkdownDoctor(
   return validation.ok ? 0 : 1;
 }
 
+/**
+ * An agent that polls this command sees nothing but silence while the user
+ * reads, and gives up after a few minutes. Every minute at first, then less
+ * often so a long review doesn't fill the output.
+ */
+function remindToKeepWaiting(log: (message: string) => void) {
+  let minutes = 0;
+  const timer = setInterval(() => {
+    minutes += 1;
+    if (minutes <= 30 || minutes % 5 === 0) {
+      log(
+        `No review yet after ${minutes} min. They're still reading, so keep waiting on this command.`,
+      );
+    }
+  }, 60_000);
+  return () => clearInterval(timer);
+}
+
 async function runWatch(
   deps: CliDependencies,
   targetPath: string,
@@ -2443,6 +2461,7 @@ async function runWatch(
     timedOut?: boolean;
     nextSequence?: number;
   };
+  const stopReminding = json ? () => {} : remindToKeepWaiting(deps.log);
   try {
     const response = await deps.fetchImpl(
       new URL("/api/review-events/watch", serverUrl),
@@ -2465,6 +2484,8 @@ async function runWatch(
       `Lost the Roughdraft server before the review was finished. Keep waiting with: roughdraft watch ${target.openPath}`,
     );
     return 1;
+  } finally {
+    stopReminding();
   }
 
   if (json) {

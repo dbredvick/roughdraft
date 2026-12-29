@@ -18,10 +18,10 @@ A question with a short answer is still just a question. Answer it in chat.
 **Open it and wait.** `roughdraft open /absolute/path/plan.html` shows the page in the user's browser and exits when they press Send review or Approve. What it prints is their review. They might take a minute or an hour, so the command has to outlive your usual timeout:
 
 - In Claude Code, run it with `run_in_background` and a `timeout` of 7200000. Two hours is the most a background command gets, and the default is ten minutes. Tell the user the plan is open and end your turn. You're woken when it exits, so there's nothing to poll.
-- In Codex, run it and keep waiting on that same session with empty input until it exits. Nothing wakes you once your turn ends, so stay in the turn. Ten or twenty empty waits in a row are normal: they're still reading. If you do have to end the turn first, stop the command with Ctrl-C. While it runs, the page tells them you're listening, and their review would go to a session nobody reads.
+- In Codex, the wait is part of the task, and the plan isn't delivered until their review is back. Nothing wakes you after your turn ends, so a turn that ends while they're still reading leaves their comments with nobody. Keep waiting on the same session with empty input until the command exits. Reading a plan properly takes ten to thirty minutes, so expect that many waits in a row. The command says each minute that it's still waiting.
 - It starts a local server and opens a browser. If your sandbox blocks that, ask to run it outside the sandbox.
 
-If the wait is cut off, nothing is lost. `roughdraft watch /absolute/path/plan.html` picks it up again, and returns straight away if they finished in the meantime. Run that too when the user tells you they're done reviewing.
+If the wait is cut off, or you've waited an hour and stopped the command, nothing is lost: the page saves their review. `roughdraft watch /absolute/path/plan.html` picks it up again, and returns straight away if they finished in the meantime. Run that too when the user tells you they're done reviewing.
 
 **Answer every comment, then open it again.** Revise the same file and keep the ids of the parts you rewrite. Reply to each comment with what you changed or why you'd leave it, and resolve the ones you've dealt with:
 
