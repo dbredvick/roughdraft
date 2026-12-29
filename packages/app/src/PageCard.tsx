@@ -1030,6 +1030,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
             const { selection } = view.state;
             if (selection.empty) return false;
+            if (touchesCode(view.state.doc, selection)) {
+              event.preventDefault();
+              setSuggestionHint({ kind: "code" });
+              return true;
+            }
 
             event.preventDefault();
             const { dom, text } = view.serializeForClipboard(
@@ -1111,6 +1116,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         handleTextInput: (view, from, to, text) => {
           if (interactionModeRef.current !== "suggesting") return false;
           if (!text) return false;
+          if (touchesCode(view.state.doc, { from, to })) {
+            setSuggestionHint({ kind: "code" });
+            return true;
+          }
 
           const tr = view.state.tr;
           suggestInput(tr, from, to, [view.state.schema.text(text)]);
@@ -1119,6 +1128,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         },
         handleKeyDown: (view, event) => {
           if (interactionModeRef.current !== "suggesting") return false;
+
+          if (
+            ["Enter", "Backspace", "Delete"].includes(event.key) &&
+            touchesCode(view.state.doc, view.state.selection)
+          ) {
+            event.preventDefault();
+            setSuggestionHint({ kind: "code" });
+            return true;
+          }
 
           if (event.key === "Enter") {
             event.preventDefault();

@@ -301,9 +301,10 @@ describe("comments on code", () => {
     });
   });
 
-  it("keeps the code's line breaks when a change is suggested in it", () => {
-    const saved = edit("```ts\nopen(a);\n\n  close(b);\n```\n", (editor) => {
-      editor.commands.setTextSelection({ from: 1, to: 5 });
+  it("leaves the code alone when a suggestion covers the text around it", () => {
+    const code = "```ts\nopen(a);\n\n  close(b);\n```";
+    const saved = edit(`Before.\n\n${code}\n\nAfter.\n`, (editor) => {
+      editor.commands.selectAll();
       editor.commands.setCriticChange({
         kind: "deletion",
         changeId: "s1",
@@ -311,8 +312,9 @@ describe("comments on code", () => {
       });
     });
 
+    const markup = (text: string) => `{--${text}--}{${details("s1")}}`;
     expect(saved).toBe(
-      `\`\`\`ts\n{--open--}{${details("s1")}}(a);\n\n  close(b);\n\`\`\`\n`,
+      `${markup("Before.")}\n\n${code}\n\n${markup("After.")}\n`,
     );
   });
 
