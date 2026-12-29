@@ -583,7 +583,7 @@ function getDocumentCriticChangeRailItems(
     };
     existing.kind = kind;
 
-    const text = node.text ?? (node.attrs.alt || "Image");
+    const text = node.textContent || node.attrs.alt || "Image";
     if (change.kind === "addition" || change.kind === "substitution-new") {
       existing.newText += text;
     } else {
@@ -1068,6 +1068,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
             if (event.key === "Backspace") {
               if (event.ctrlKey || event.altKey) {
+                // One character for each position, so lengths are distances.
                 const textBefore = view.state.doc.textBetween(
                   blockStart,
                   selection.from,

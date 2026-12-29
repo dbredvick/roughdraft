@@ -452,6 +452,163 @@ suggestions:
     );
   });
 
+  it.each([
+    ["a comment", "Ship it <!-- ask Sam --> on Friday."],
+    ["a comment before the text", "<!-- ask Sam --> Ship it on **Friday**."],
+    ["a comment before a task", "- [ ] <!-- id: 4 --> Ship it"],
+    ["a comment in a heading", "# Ship it <!-- ask Sam -->"],
+    ["a comment over two lines", "Ship it <!-- ask\nSam --> on Friday."],
+    [
+      "a comment with a pipe in a table",
+      "| Do | By |\n| --- | --- |\n| Ship it <!-- a \\| b --> | Friday |",
+    ],
+    [
+      "tags with no formatting",
+      "Ship it on <kbd>Friday</kbd> in H<sub>2</sub>O.",
+    ],
+    ["tags inside emphasis", "Ship it **on <kbd>Friday</kbd>** now."],
+    ["line breaks", "Ship it<br>on<br/>\nFriday."],
+    [
+      "formatting tags",
+      '<b class="x">Ship it</b> <u>on</u> <i>Friday</i> <code>at_noon</code>.',
+    ],
+    [
+      "a link",
+      '<a href="https://a.b/?c=1&amp;d=2" target="_blank">Ship it</a> on Friday.',
+    ],
+    ["a line break with > in an attribute", 'Ship it<br title="a > b">now.'],
+    [
+      "a comment holding a closing tag",
+      "<b>Ship <!-- </b> --> it</b> on Friday.",
+    ],
+    [
+      "an attribute holding a closing tag",
+      '<b>Ship <kbd title="</b>">it</kbd></b> on Friday.',
+    ],
+    [
+      "a tag around the same formatting in Markdown",
+      'Ship it on <b class="x">**Friday**</b>, <i class="x">_noon_</i>, <s class="x">~~now~~</s>.',
+    ],
+    [
+      "a tag inside the same formatting",
+      'Ship it **on <b class="x">Friday</b> at** noon.',
+    ],
+    [
+      "tags nested the other way round",
+      'Ship it <i class="x">on <b class="y">Friday</b> at</i> noon.',
+    ],
+    [
+      "a tag inside the same tag",
+      '<b class="x">Ship it <b class="y">on Friday</b> at</b> noon.',
+    ],
+    [
+      "a tag around a link",
+      'Ship it <b class="x">on [Friday](https://a.b) at</b> noon.',
+    ],
+    ["a tag around code", 'Ship it <b class="x">on `Friday` at</b> noon.'],
+    [
+      "identical tags side by side",
+      'Ship it <b class="x">Fri</b><b class="x">day</b>.',
+    ],
+    [
+      "an empty tag and outer spaces",
+      'Ship it <b class="x"></b>on<b class="x"> Friday </b>.',
+    ],
+    ["spaces around line breaks", 'Ship it <br title="a"> on <br> Friday.'],
+    [
+      "escaped tags in code",
+      "Ship it in a <code>&lt;div&gt;</code> or <code>&amp;lt;</code> & go.",
+    ],
+    [
+      "a tag around a suggestion",
+      'Ship it <b class="x">on {--Friday--}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} at</b> noon.',
+    ],
+    ["an empty anchor", 'Ship it <a name="when"></a>on Friday.'],
+    [
+      "a tag around an image",
+      'Ship it <a href="ci.md"><img src="./badge.svg" width="90"></a> on Friday.',
+    ],
+    [
+      "tags around code and escapes",
+      'Ship it <b class="x">`on` \\*Friday\\*</b> at <a href="a.md"><code class="y">noon</code> &amp; go</a>.',
+    ],
+    ["a tag with no end", "Ship it to List<string> on Friday."],
+  ])("keeps %s when a word on the line is edited", (_, line) => {
+    const source = `Before.\n\n${line}\n\nAfter.\n`;
+
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it.each([
+    [
+      "a nested tag of the same name",
+      '<b class="outer">one <b class="inner">two</b> three</b>',
+      ['<b class="outer">', "one", "*two*", "three", "</b>"],
+    ],
+    [
+      "a nested tag with no end",
+      "<b>one <b>two</b> three",
+      ["<b>", "one", "*two*", "three"],
+    ],
+    [
+      "a closing tag in code",
+      "<b>one `</b>` two</b>",
+      ["*one*", "*</b>*", "*two*"],
+    ],
+    [
+      "an escaped closing tag",
+      "<b>one \\</b> two</b>",
+      ["*one*", "*<*", "*/b> two*"],
+    ],
+    [
+      "a closing tag in a suggestion",
+      '<b>one {--</b>--}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} two',
+      ["<b>", "one", "</b>", "two"],
+    ],
+    [
+      "a closing tag in a review comment",
+      '<b>one {==two==}{>>use </b> here<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} three</b>',
+      ["<b>", "one", "two", "three", "</b>"],
+    ],
+  ])("ends an element at its own closing tag around %s", (_, line, shown) => {
+    const { doc } = criticMarkdownToEditorState(line);
+    const pieces = doc.content?.[0].content?.map((node) => {
+      const text = (
+        node.text ?? decodeURIComponent(node.attrs?.rawHtml)
+      ).trim();
+      const bold = node.marks?.some((mark) => mark.type === "bold");
+      return bold ? `*${text}*` : text;
+    });
+
+    expect(pieces).toEqual(shown);
+  });
+
+  it("shows the characters an author escaped in a <code> tag", () => {
+    const { doc } = criticMarkdownToEditorState("<code>a &lt; b</code>");
+
+    expect(textOf(doc)).toBe("a < b");
+  });
+
+  it("shows an image in an <a> tag as a linked image", () => {
+    const { doc } = criticMarkdownToEditorState(
+      '<a href="ci.md"><img src="./badge.svg"></a>',
+    );
+
+    expect(doc.content?.[0].content).toMatchObject([
+      { type: "image", marks: [{ type: "link" }] },
+    ]);
+  });
+
+  it("keeps the text between two comments editable", () => {
+    const source = "<!-- a --> One.\n\nTwo.\n\n<!-- b -->\n";
+
+    expect(save(source, replaceText("Two", "2"))).toBe(
+      source.replace("Two", "2"),
+    );
+  });
+
   it("saves repeated blocks by position and preserves an undo on the next save", () => {
     const section = "## Review\nCheck this.\n\n* Alpha\n* Beta\n";
     const source = `${section}\n${section}`;
@@ -474,9 +631,9 @@ suggestions:
     );
   });
 
-  it("saves a changed comment even when its anchor is untouched", () => {
+  it("saves a changed comment without rewriting its anchor or attribute spacing", () => {
     const source =
-      '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';
+      '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1"  by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';
     const original = criticMarkdownToEditorState(source);
     const comments = new Map(original.comments);
     const comment = comments.get("c1");
@@ -493,6 +650,38 @@ suggestions:
     revised.set("c1", { ...comment, content: "Which day?" });
     expect(serialize(doc, revised)).toBe(edited.replace("Why?", "Which day?"));
     expect(serialize(doc, original.comments)).toBe(edited);
+  });
+
+  it.each([
+    ["trailing", "Why?", "Ship it {++early ++}", "on Friday."],
+    ["leading", "Why?", "Ship it{++ early++}", " on Friday."],
+    ["trailing", "Why so early?", "Ship it {++early ++}", "on Friday."],
+  ])("preserves a suggestion's %s space when replying %s", (_, content, start, end) => {
+    const suggestion = `${start}{id="s1" by="AI" at="2026-12-28T10:00:00.000Z"}`;
+    const source = `${suggestion}${end}\n`;
+    const original = criticMarkdownToEditorState(source);
+    const reply = createCriticComment({
+      id: "c1",
+      content,
+      parentCommentId: "s1",
+      createdAt: "2026-12-28T10:05:00.000Z",
+    });
+    const schema = getSchema(createEditorExtensions(""));
+    const edit = new Transform(schema.nodeFromJSON(original.doc));
+    edit.doc.descendants((node, pos) => {
+      if (node.marks.some((mark) => mark.attrs.changeId === "s1")) {
+        edit.addMark(
+          pos,
+          pos + node.nodeSize,
+          schema.mark("commentRef", { commentIds: [reply.id] }),
+        );
+      }
+    });
+
+    const serialize = createSourcePreservingSerializer(source, original);
+    expect(serialize(edit.doc.toJSON(), new Map([[reply.id, reply]]))).toBe(
+      `${suggestion}{>>${content}<<}{id="c1" by="user" at="${reply.createdAt}" re="s1"}${end}\n`,
+    );
   });
 
   it("keeps Windows line endings", () => {

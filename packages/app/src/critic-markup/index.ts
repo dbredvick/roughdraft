@@ -19,9 +19,11 @@ import {
   createMarkedRenderer,
   escapeHtml,
   createTurndownService,
+  editorInlineExtension,
   normalizeBlockSpacing,
   appendYamlEndmatter,
   prependYamlFrontmatter,
+  protectLineBreakTags,
   richTextBlockExtension,
   splitYamlDocumentMetadata,
   type MarkdownOptions,
@@ -94,13 +96,18 @@ interface CriticChangeToken {
 
 const extensions = createEditorExtensions("");
 const criticCommentAnchorPattern = /^\{==([\s\S]+?)==\}/;
-const criticCommentBlockPattern =
-  /^\{>>([\s\S]*?)<<\}(?:(\{@([\s\S]+?)@\})|(\{(?:\s*[A-Za-z][A-Za-z0-9_-]*="(?:\\[\s\S]|[^"\\])*")+\s*\})|(\{#[A-Za-z][A-Za-z0-9_-]*\}))?/;
+export const criticCommentText = /\{>>([\s\S]*?)<<\}/;
+export const attributeMetadataBlock =
+  /\{(?:\s*[A-Za-z][A-Za-z0-9_-]*="(?:\\[\s\S]|[^"\\])*")+\s*\}/;
+const criticCommentBlockPattern = new RegExp(
+  String.raw`^${criticCommentText.source}(?:(\{@([\s\S]+?)@\})|(${attributeMetadataBlock.source})|(\{#[A-Za-z][A-Za-z0-9_-]*\}))?`,
+);
 const criticAdditionPattern = /^\{\+\+([\s\S]+?)\+\+\}/;
 const criticDeletionPattern = /^\{--([\s\S]+?)--\}/;
 const criticSubstitutionPattern = /^\{~~([\s\S]+?)~>([\s\S]+?)~~\}/;
-const attributeMetadataBlockPattern =
-  /^\{(?:\s*[A-Za-z][A-Za-z0-9_-]*="(?:\\[\s\S]|[^"\\])*")+\s*\}/;
+const attributeMetadataBlockPattern = new RegExp(
+  `^${attributeMetadataBlock.source}`,
+);
 const metadataAttributePattern =
   /([A-Za-z][A-Za-z0-9_-]*)="((?:\\[\s\S]|[^"\\])*)"/g;
 const metadataReferencePattern = /^\{#([A-Za-z][A-Za-z0-9_-]*)\}$/;
@@ -1378,7 +1385,8 @@ function createCriticMarked(
             comments.set(comment.id, comment);
           }
           changes.set(result.token.change.changeId, result.token.change);
-          return result.token;
+          // Marked needs every list in `childTokens` to be there.
+          return { tokens: [], oldTokens: [], newTokens: [], ...result.token };
         },
         renderer(this: RendererThis, token: Tokens.Generic) {
           const criticToken = token as CriticChangeToken;
@@ -1552,8 +1560,11 @@ export function criticMarkdownToEditorState(
       : markdown;
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
-  parser.use(markdownEscapes);
+  parser.use(editorInlineExtension, markdownEscapes);
   const tokens = parser.lexer(body);
+  // Only `parser.parse` does this by itself, and it doesn't return the tokens.
+  const { walkTokens } = parser.defaults;
+  if (walkTokens) parser.walkTokens(tokens, walkTokens);
   const html = parser.parser(tokens);
   const doc = convertMarkdownEscapes(
     generateJSON(html, extensions),
@@ -1635,7 +1646,9 @@ export function editorStateToCriticBody(
   comments: Map<string, CriticComment>,
   useEndmatter: boolean,
 ): string {
-  const html = generateHTML(convertMarkdownEscapes(doc, "source"), extensions);
+  const html = protectLineBreakTags(
+    generateHTML(convertMarkdownEscapes(doc, "source"), extensions),
+  );
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, useEndmatter);

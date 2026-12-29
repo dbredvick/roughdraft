@@ -69,7 +69,7 @@ test.describe("CriticMarkup review flows", () => {
       page,
     }) => {
       await page.getByTestId("document-mode-trigger").click();
-      await page.getByTestId("document-mode-editing").click();
+      await page.getByTestId("document-mode-option-editing").click();
       await rightClickWord(page, "changing");
       await expect(
         page.getByTestId("editor-context-menu-action-paste-markdown"),
@@ -84,7 +84,7 @@ test.describe("CriticMarkup review flows", () => {
       page,
     }) => {
       await page.getByTestId("document-mode-trigger").click();
-      await page.getByTestId("document-mode-editing").click();
+      await page.getByTestId("document-mode-option-editing").click();
       await page.evaluate(() => {
         navigator.clipboard.readText = async () => "**editing**";
       });
@@ -121,7 +121,7 @@ test.describe("CriticMarkup review flows", () => {
       page,
     }) => {
       await page.getByTestId("document-mode-trigger").click();
-      await page.getByTestId("document-mode-viewing").click();
+      await page.getByTestId("document-mode-option-viewing").click();
       await richTextEditor(page).click({ button: "right" });
       await expect(
         page.getByTestId("editor-context-menu-action-paste"),
