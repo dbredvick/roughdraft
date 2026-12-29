@@ -111,8 +111,14 @@ const rawMarkdownBlockExtension: TokenizerAndRendererExtension = {
 const tagNamePattern = /^<[a-z][\w:-]*/i;
 
 /** Elements that hold text, or group elements that do. */
-export const textElementPattern =
-  /^<(\/?)(address|article|aside|center|div|footer|h[1-6]|header|main|nav|p|section)(?=[\s/>])/i;
+const textElementNames =
+  "address|article|aside|center|div|footer|h[1-6]|header|main|nav|p|section";
+const textElementPattern = new RegExp(
+  `^<(/?)(${textElementNames})(?=[\\s/>])`,
+  "i",
+);
+/** A whole opening or closing tag of such an element. */
+export const textElementTag = `</?(?:${textElementNames})(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>`;
 /** Elements with a structure of their own, which the editor reads as a whole. */
 const structuredElementPattern =
   /^<\/?(?:blockquote|d[dlt]|details|dialog|fieldset|figcaption|figure|form|hr|iframe|legend|li|menu|ol|optgroup|option|pre|script|select|style|summary|svg|table|tbody|td|textarea|tfoot|th|thead|tr|ul|video)(?=[\s/>])/i;

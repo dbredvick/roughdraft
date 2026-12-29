@@ -701,13 +701,68 @@ suggestions:
     ).toBe('<h2 align="center">Ship it</h2>\n');
   });
 
-  it("removes the element when its text is deleted, but not the one around it", () => {
-    const source =
-      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p>\n</div>\n\nAfter.\n';
+  it.each([
+    [
+      "the last text",
+      "Two",
+      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p>\n</div>',
+      '<div align="center">\n  <h1>Ship</h1>\n</div>',
+    ],
+    [
+      "the last text on a line shared with the closing tag",
+      "Two",
+      '<div align="center">\n  <h1>Ship</h1>\n  <p>Two</p></div>',
+      '<div align="center">\n  <h1>Ship</h1>\n</div>',
+    ],
+    [
+      "the last text when everything is on one line",
+      "Two",
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"><p>Ship</p></div>',
+    ],
+    [
+      "the first text when everything is on one line",
+      "Ship",
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"><p>Two</p></div>',
+    ],
+    [
+      "the last text of an inner element",
+      "Two",
+      '<div title="a>b"><div><p>Ship</p><p>Two</p></div><p>Three</p></div>',
+      '<div title="a>b"><div><p>Ship</p></div><p>Three</p></div>',
+    ],
+    [
+      "the text beside loose text",
+      "Two",
+      '<div align="center">\n  <p>Two</p>\n  Ship\n</div>',
+      '<div align="center">\n  Ship\n</div>',
+    ],
+    [
+      "loose text",
+      "Two",
+      '<div align="center">\n  <p>Ship</p>\n  Two\n</div>',
+      '<div align="center">\n  <p>Ship</p>\n</div>',
+    ],
+    [
+      "one of three like texts",
+      "Two",
+      '<div><p id="a">Ship</p><p id="a">Two</p><p id="a">Three</p></div>',
+      '<div><p id="a">Ship</p><p id="a">Three</p></div>',
+    ],
+    [
+      "everything",
+      /Ship|Two/,
+      '<div align="center"><p>Ship</p><p>Two</p></div>',
+      '<div align="center"></div>',
+    ],
+  ])("keeps the element around %s when it is deleted", (_, text, html, left) => {
+    const rest = "\n\nAfter.\n\nLast.\n";
+    const deleteText = (doc: JSONContent) => {
+      doc.content = doc.content?.filter((node) => !textOf(node).match(text));
+    };
 
-    expect(save(source, (doc) => doc.content?.splice(1, 1))).toBe(
-      '<div align="center">\n  <h1>Ship</h1>\n</div>\n\nAfter.\n',
-    );
+    expect(save(html + rest, deleteText)).toBe(left + rest);
   });
 
   it("saves repeated blocks by position and preserves an undo on the next save", () => {
