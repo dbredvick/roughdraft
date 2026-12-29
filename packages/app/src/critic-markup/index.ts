@@ -14,7 +14,7 @@ import {
   type Tokens,
 } from "marked";
 import type TurndownService from "turndown";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parseDocument, parse as parseYaml } from "yaml";
 import {
   type CodeQuote,
   createCodeQuote,
@@ -146,7 +146,6 @@ const unanchoredCommentSentinel = "\u2060";
 interface ParsedEndmatter {
   comments: Map<string, Record<string, unknown>>;
   suggestions: Map<string, Record<string, unknown>>;
-  data: Record<string, unknown> | null;
 }
 
 const interpretedMetadataKeys = new Set(["id", "by", "at", "re"]);
@@ -289,7 +288,7 @@ function serializeChangeMetadata(change: CriticChangeAttrs): string {
 
 function parseReviewEndmatter(endmatter?: string | null): ParsedEndmatter {
   if (!endmatter) {
-    return { comments: new Map(), suggestions: new Map(), data: null };
+    return { comments: new Map(), suggestions: new Map() };
   }
 
   const yamlText = endmatter.replace(/^---[ \t]*(?:\r\n|\n)/, "");
@@ -297,18 +296,17 @@ function parseReviewEndmatter(endmatter?: string | null): ParsedEndmatter {
   try {
     parsed = parseYaml(yamlText);
   } catch {
-    return { comments: new Map(), suggestions: new Map(), data: null };
+    return { comments: new Map(), suggestions: new Map() };
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { comments: new Map(), suggestions: new Map(), data: null };
+    return { comments: new Map(), suggestions: new Map() };
   }
 
   const record = parsed as Record<string, unknown>;
   return {
     comments: parseEndmatterMap(record.comments),
     suggestions: parseEndmatterMap(record.suggestions),
-    data: record,
   };
 }
 
@@ -500,21 +498,33 @@ export function serializeReviewEndmatter(
     return existingEndmatter;
   }
 
-  const data: Record<string, unknown> = { ...(parsed.data ?? {}) };
-  if (commentEntries.size > 0) {
-    data.comments = Object.fromEntries(commentEntries);
-  } else {
-    delete data.comments;
-  }
-  if (suggestionEntries.size > 0) {
-    data.suggestions = Object.fromEntries(suggestionEntries);
-  } else {
-    delete data.suggestions;
-  }
+  // Entries that didn't change keep the quotes and comments they had.
+  const document = parseDocument(existingEndmatter.replace(/^---.*\r?\n/, ""));
+  const update = (
+    section: "comments" | "suggestions",
+    entries: Map<string, Record<string, unknown>>,
+  ) => {
+    if (entries.size === 0) {
+      document.delete(section);
+      return;
+    }
+    const existing = parsed[section];
+    for (const id of existing.keys()) {
+      if (!entries.has(id)) document.deleteIn([section, id]);
+    }
+    for (const [id, entry] of entries) {
+      const current = existing.get(id);
+      if (!current || !areEndmatterEntriesEqual(current, entry)) {
+        document.setIn([section, id], document.createNode(entry));
+      }
+    }
+  };
+  update("comments", commentEntries);
+  update("suggestions", suggestionEntries);
 
-  if (Object.keys(data).length === 0) return null;
+  if (Object.keys(document.toJS() ?? {}).length === 0) return null;
 
-  return `---\n${stringifyYaml(data)}`;
+  return `---\n${document.toString()}`;
 }
 
 export function createNextCommentId(
@@ -1555,7 +1565,7 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
     if (!body.startsWith(token.raw, offset)) return null;
     const start = offset;
     offset += token.raw.length;
-    if (token.type === "space") continue;
+    if (token.type === "space" || token.type === "def") continue;
 
     // Comments below a code block are highlights on its code in the editor,
     // so they belong to the same block. Lost ones have a paragraph as well.
@@ -1626,6 +1636,10 @@ export function criticMarkdownToEditorState(
   comments: Map<string, CriticComment>;
   frontmatter: string | null;
   endmatter: string | null;
+  /** Reads other Markdown with the same options, so that links come out alike. */
+  reread: (
+    markdown: string | YamlDocumentMetadataSplit,
+  ) => ReturnType<typeof criticMarkdownToEditorState>;
 } {
   const { frontmatter, body, endmatter } =
     typeof markdown === "string"
@@ -1656,7 +1670,9 @@ export function criticMarkdownToEditorState(
   }
 
   const blocks = sourceBlocks(body.replaceAll("\r\n", "\n"), tokens, doc);
-  return { doc, comments, frontmatter, endmatter, blocks };
+  const reread = (other: string | YamlDocumentMetadataSplit) =>
+    criticMarkdownToEditorState(other, options);
+  return { doc, comments, frontmatter, endmatter, blocks, reread };
 }
 
 function collectCriticChangesFromDoc(

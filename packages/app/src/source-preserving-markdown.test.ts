@@ -2,17 +2,23 @@ import { getSchema, type JSONContent } from "@tiptap/core";
 import { Transform } from "@tiptap/pm/transform";
 import { describe, expect, it } from "vitest";
 import {
+  type CriticChangeKind,
   createCriticChange,
   createCriticComment,
   criticMarkdownToEditorState,
   editorStateToCriticMarkdown,
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
+import type { MarkdownOptions } from "./markdown";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 
 /** Opens `source`, lets `edit` change the editor's document, and saves it. */
-function save(source: string, edit: (doc: JSONContent) => void = () => {}) {
-  const original = criticMarkdownToEditorState(source);
+function save(
+  source: string,
+  edit: (doc: JSONContent) => void = () => {},
+  options?: MarkdownOptions,
+) {
+  const original = criticMarkdownToEditorState(source, options);
   const doc = structuredClone(original.doc);
   edit(doc);
   return createSourcePreservingSerializer(source, original)(
@@ -1380,5 +1386,143 @@ suggestions:
 
     expect(saved).toMatch(/^# T\n\nHi\.\n\n---\ncomments:\n {2}c1:\n/);
     expect(saved).toContain("body: Second");
+  });
+});
+
+/** Formatting that the editor would write differently, in every block. */
+const wrapped = `# Release
+
+See the [runbook](docs/runbook.md) for how
+we ship, and __who__ to ask.
+
+#### Steps
+
+* Build
+* Tag
+
+| Step  | Owner |
+|-------|-------|
+| Build | Drew  |
+
+Then tell
+everyone.
+`;
+
+describe("leaving the blocks a reader didn't touch alone", () => {
+  // The app shows local links as addresses it can open.
+  const options: MarkdownOptions = {
+    resolveFileUrl: (path) => `http://127.0.0.1/api/asset?path=${path}`,
+    resolveLinkUrl: (path) => `/?path=/docs/${path}`,
+  };
+  const saveInApp = (edit: (content: JSONContent[]) => void) =>
+    save(
+      wrapped,
+      (doc) => {
+        doc.content ??= [];
+        edit(doc.content);
+      },
+      options,
+    );
+
+  it("keeps a wrapped line with a local link when a word on it changes", () => {
+    expect(
+      saveInApp((content) => content.forEach(replaceText("ship", "go"))),
+    ).toBe(wrapped.replace("ship", "go"));
+  });
+
+  it.each([
+    ["first", 0, `New.\n\n${wrapped}`],
+    ["in the middle", 4, wrapped.replace("| Step  ", "New.\n\n| Step  ")],
+    ["last", 6, `${wrapped}\nNew.\n`],
+  ])("adds a paragraph that comes %s", (_, index, expected) => {
+    expect(
+      saveInApp((content) => content.splice(index, 0, paragraph("New."))),
+    ).toBe(expected);
+  });
+
+  it.each([
+    ["first", 0, wrapped.replace("# Release\n\n", "")],
+    ["middle", 3, wrapped.replace("* Build\n* Tag\n\n", "")],
+    ["last", 5, wrapped.replace("\nThen tell\neveryone.\n", "")],
+  ])("deletes the %s block and one gap", (_, index, expected) => {
+    expect(saveInApp((content) => content.splice(index, 1))).toBe(expected);
+  });
+
+  it("moves a block without rewriting the ones it passes", () => {
+    expect(saveInApp((content) => content.push(...content.splice(1, 1)))).toBe(
+      wrapped.replace(/See the[\s\S]*ask\.\n\n/, "") +
+        "\nSee the [runbook](./docs/runbook.md) for how we ship, and **who** to ask.\n",
+    );
+  });
+
+  it("splits one paragraph and saves edits in two places at once", () => {
+    expect(
+      saveInApp((content) => {
+        replaceText("Release", "Launch")(content[0]);
+        content.splice(5, 1, paragraph("Then tell"), paragraph("everyone."));
+      }),
+    ).toBe(wrapped.replace("Release", "Launch").replace("tell\n", "tell\n\n"));
+  });
+
+  it("keeps the blank line before a suggestion when the heading above changed", () => {
+    const source = "# Lunch\n\nOrder by ten.\n";
+    const change = createCriticChange("substitution-old", { changeId: "s1" });
+    const suggested = (text: string, kind: CriticChangeKind): JSONContent => ({
+      type: "text",
+      text,
+      marks: [{ type: "criticChange", attrs: { ...change, kind } }],
+    });
+    const saved = save(source, (doc) => {
+      replaceText("Lunch", "Team lunch")(doc);
+      if (doc.content?.[1])
+        doc.content[1].content = [
+          suggested("Order by", "substitution-old"),
+          suggested("Eat at", "substitution-new"),
+          { type: "text", text: " ten." },
+        ];
+    });
+    expect(saved.replace(/\{id="s1"[^}]*\}/, "")).toBe(
+      "# Team lunch\n\n{~~Order by~>Eat at~~} ten.\n",
+    );
+  });
+
+  it("ignores empty paragraphs, which a file can't hold", () => {
+    expect(
+      saveInApp((content) => content.splice(2, 0, { type: "paragraph" })),
+    ).toBe(wrapped);
+  });
+
+  it("writes new Markdown as typed without touching other blocks", () => {
+    expect(
+      saveInApp((content) => content.splice(1, 0, paragraph("**Now** ask "))),
+    ).toBe(wrapped.replace("See the", "**Now** ask\n\nSee the"));
+  });
+
+  it("rewrites indented code only when it would join the code above it", () => {
+    const source = "Run:\n\n    one\n\nThen:\n\n    two\n\nLast\nwords.\n";
+    expect(save(source, (doc) => doc.content?.splice(2, 1))).toBe(
+      "Run:\n\n```\none\n```\n\n```\ntwo\n```\n\nLast\nwords.\n",
+    );
+  });
+
+  it("keeps links by reference in a file that defines them at the end", () => {
+    const source =
+      "Read the\n[guide][g].\n\n* One\n\nTwo\nlines.\n\n[g]: https://a.com/g\n";
+    expect(save(source, replaceText("lines", "rows"))).toBe(
+      source.replace("lines", "rows"),
+    );
+  });
+
+  it.each([4, 5, 6])("shows and keeps a level %i heading", (level) => {
+    const marks = "#".repeat(level);
+    const source = `${marks} Title\n\nWrapped\ntext.\n`;
+    const { doc } = criticMarkdownToEditorState(source);
+    expect(doc.content?.[0]).toMatchObject({
+      type: "heading",
+      attrs: { level },
+    });
+    expect(save(source, replaceText("Title", "Name"))).toBe(
+      source.replace("Title", "Name"),
+    );
   });
 });

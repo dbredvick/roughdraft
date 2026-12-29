@@ -123,6 +123,14 @@
     letter-spacing: -0.01em;
   }
 
+  .tiptap h4,
+  .tiptap h5,
+  .tiptap h6 {
+    @apply mt-[1.3em] mb-[0.35em] font-semibold text-slate-950 dark:text-slate-50;
+    font-size: 1em;
+    line-height: 1.4;
+  }
+
   .tiptap p {
     margin: 0 0 1.05em;
   }

@@ -497,7 +497,7 @@ const htmlTextBlockExtension: TokenizerAndRendererExtension = {
     return (token.parts as Tokens.Generic[])
       .map(({ type, raw, element, tokens }) => {
         if (type === "structure") return raw;
-        const tag = /^<(h[1-3])\b/i.exec(element.opening)?.[1] ?? "p";
+        const tag = /^<(h[1-6])\b/i.exec(element.opening)?.[1] ?? "p";
         const source = encodeRawMarkdownBlock(JSON.stringify(element));
         return `<${tag} ${sourceElementAttribute}="${escapeHtml(source)}">${this.parser.parseInline(tokens ?? [])}</${tag}>\n`;
       })
@@ -1287,9 +1287,9 @@ function fitSourceElement(
   nodeName: string,
 ): SourceElement {
   const name = tagNamePattern.exec(opening)?.[0].slice(1).toUpperCase() ?? "";
-  // The editor shows `<div>` and `<h4>` as paragraphs too.
+  // The editor shows `<div>` as a paragraph too.
   const fits =
-    nodeName === "P" ? !/^H[1-3]$/.test(name) : !name || name === nodeName;
+    nodeName === "P" ? !/^H[1-6]$/.test(name) : !name || name === nodeName;
   if (fits) return { opening, closing };
   const next = nodeName.toLowerCase();
   return {
@@ -1430,6 +1430,16 @@ export function createTurndownService(): TurndownService {
     replacement: (content) => `\n\n${content}\n`,
   });
 
+  // Asked for every cell, which is slow to look up each time in a large table.
+  const nestedTables = new WeakMap<HTMLTableElement, boolean>();
+  const holdsTable = (table: HTMLTableElement) => {
+    const known = nestedTables.get(table);
+    if (known !== undefined) return known;
+    const holds = table.querySelector("table") !== null;
+    nestedTables.set(table, holds);
+    return holds;
+  };
+
   // The plugin's own rule writes "a || b" as "a \\| b".
   service.addRule("losslessTableCell", {
     filter: ["th", "td"],
@@ -1440,7 +1450,7 @@ export function createTurndownService(): TurndownService {
         table?.rows.length === 1 && table.rows[0]?.cells.length === 1;
       if (
         !table ||
-        table.querySelector("table") ||
+        holdsTable(table) ||
         (isWholeTable && cell.tagName === "TD")
       ) {
         return content;
