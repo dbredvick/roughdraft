@@ -56,7 +56,7 @@ Saves are faster too. In the slowest file, one save went from 25 seconds to 3 in
 - `source-preserving-markdown.ts` matches the edited document to the original blocks by content. Whatever still matches is copied. Everything else is written block by block and read back in context. The blocks that one comment covers are written together, because the comment is stored in the first of them.
 - A file is always read again with the options it was opened with.
 - Heading levels 4 to 6 are headings in the editor.
-- A new comment leaves the YAML entries of other comments as they were written.
+- A new comment leaves the YAML entries of other comments as they were written. If one entry refers to another with a YAML alias, the footer is written out in full instead, so no value is lost.
 - `packages/app/test/real-files.test.ts` reviews every Markdown file in this repository. `MARKDOWN_DIR=<folder>` points it at any other folder.
 
 Less code went away than hoped. The fallback's special cases for trailing paragraphs, unequal block counts, blank-line separators and step-by-step loss of formatting are gone. The rest of `markdown.ts` stays: it decides what a reader sees, and what survives inside a block they edit.
@@ -84,11 +84,13 @@ Neither is part of this change.
 
 ### Shapes left alone
 
-These still change more than the edit. Only the last three can reach past the block being edited:
+These still change more than the edit. Some of them reach the lines right next to the edit, and mixed line endings can reach the whole file:
 
 - Adding an item to a list with `*` bullets writes the whole list with `-` and joins its wrapped lines. One of the 757 files uses `*`.
 - Deleting an item can move a line break in the item after it (2 of 754 files).
 - Commenting on or editing part of a bare web address turns it into `[address](address)` (2 of 756 files, for an edit). In a table, or after a wrapped line, the lines around it are reformatted as well.
 - Adding a paragraph right beside a comment that covers several paragraphs can reformat the paragraphs it covers (2 of 685 files).
+- Adding a paragraph right above a list with no blank line before it, and editing that list too, rewrites the line above in the editor's style (`*Impact:*` becomes `_Impact:_`).
+- In a web page saved as `.md`, or code pasted without a fence, a single block can be hundreds of lines. An edit in it can rewrite all of them, and a web page loses its tags.
 - A file that mixes Windows and Unix line endings still goes through the whole-file comparison.
 - Deleting a paragraph between two indented code blocks turns them into fenced ones (3 of 754 files). That one is right: they would become a single block otherwise.

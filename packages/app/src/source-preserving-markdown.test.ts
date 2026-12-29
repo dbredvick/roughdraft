@@ -1787,3 +1787,67 @@ describe("comments with several lines", () => {
     );
   });
 });
+
+describe("resolving a comment whose details other YAML depends on", () => {
+  const at = '    at: "2026-12-28T10:00:00.000Z"\n';
+  const entry = (id: string, by: string) =>
+    `  ${id}:\n    body: Note ${id}\n    by: ${by}\n${at}`;
+  const withBody = (yaml: string) =>
+    `# Review\n\nThese  notes.\n\n---\n${yaml}`;
+  const resolve = (source: string) => {
+    const original = criticMarkdownToEditorState(source);
+    const comments = new Map(original.comments);
+    const comment = comments.get("c1");
+    if (comment)
+      comments.set("c1", {
+        ...comment,
+        extraMetadata: { ...comment.extraMetadata, status: "resolved" },
+      });
+    const saved = createSourcePreservingSerializer(source, original)(
+      original.doc,
+      comments,
+    );
+    const [body] = source.split("---\n");
+    expect(saved.startsWith(`${body}---\n`)).toBe(true);
+    return { saved, comments: criticMarkdownToEditorState(saved).comments };
+  };
+
+  it.each([
+    [
+      "an anchor in it",
+      `comments:\n${entry("c1", "&author sam")}${entry("c2", "*author")}`,
+    ],
+    [
+      "one of two anchors with the same name",
+      `comments:\n${entry("c0", "&author kim")}${entry("c1", "&author sam")}${entry("c2", "*author")}`,
+    ],
+    [
+      "the whole entry",
+      `comments:\n  c1: &first\n    body: Note c1\n    by: sam\n${at}  c2:\n    <<: *first\n    by: sam\n${at}    body: Note c2\n`,
+    ],
+  ])("keeps every author when it is %s", (_name, yaml) => {
+    const { comments } = resolve(withBody(yaml));
+    expect(comments.get("c1")?.extraMetadata?.status).toBe("resolved");
+    expect(comments.get("c2")).toMatchObject({
+      content: "Note c2",
+      authorId: "sam",
+    });
+    expect(comments.get("c2")?.extraMetadata?.status).toBeUndefined();
+  });
+
+  it("keeps other keys that use it", () => {
+    const { saved } = resolve(
+      withBody(`comments:\n${entry("c1", "&author sam")}owner: *author\n`),
+    );
+    expect(saved).toContain("owner: sam\n");
+  });
+
+  it.each([
+    ["a comment", "    by: 'sam' # on call\n"],
+    ["a comment on code", "    quote: 'ship'\n    by: 'sam' # on call\n"],
+  ])("still leaves %s that nothing refers to as it was written", (_name, by) => {
+    const other = `  c2:\n${by}${at}`;
+    const source = `# Review\n\n\`\`\`\nship()\n\`\`\`\n\n{>>Now?<<}{#c2}\n\n---\ncomments:\n${entry("c1", "sam")}${other}`;
+    expect(resolve(source).saved).toContain(other);
+  });
+});

@@ -14,7 +14,11 @@ import {
   type Tokens,
 } from "marked";
 import type TurndownService from "turndown";
-import { parseDocument, parse as parseYaml } from "yaml";
+import {
+  parseDocument,
+  parse as parseYaml,
+  stringify as stringifyYaml,
+} from "yaml";
 import {
   type CodeQuote,
   createCodeQuote,
@@ -154,6 +158,7 @@ const unanchoredCommentSentinel = "\u2060";
 interface ParsedEndmatter {
   comments: Map<string, Record<string, unknown>>;
   suggestions: Map<string, Record<string, unknown>>;
+  data?: Record<string, unknown>;
 }
 
 const interpretedMetadataKeys = new Set(["id", "by", "at", "re"]);
@@ -294,12 +299,15 @@ function serializeChangeMetadata(change: CriticChangeAttrs): string {
   });
 }
 
+const withoutYamlMarker = (endmatter: string) =>
+  endmatter.replace(/^---[ \t]*(?:\r\n|\n)/, "");
+
 function parseReviewEndmatter(endmatter?: string | null): ParsedEndmatter {
   if (!endmatter) {
     return { comments: new Map(), suggestions: new Map() };
   }
 
-  const yamlText = endmatter.replace(/^---[ \t]*(?:\r\n|\n)/, "");
+  const yamlText = withoutYamlMarker(endmatter);
   let parsed: unknown;
   try {
     parsed = parseYaml(yamlText);
@@ -315,6 +323,7 @@ function parseReviewEndmatter(endmatter?: string | null): ParsedEndmatter {
   return {
     comments: parseEndmatterMap(record.comments),
     suggestions: parseEndmatterMap(record.suggestions),
+    data: record,
   };
 }
 
@@ -506,33 +515,66 @@ export function serializeReviewEndmatter(
     return existingEndmatter;
   }
 
-  // Entries that didn't change keep the quotes and comments they had.
-  const document = parseDocument(existingEndmatter.replace(/^---.*\r?\n/, ""));
-  const update = (
-    section: "comments" | "suggestions",
-    entries: Map<string, Record<string, unknown>>,
-  ) => {
-    if (entries.size === 0) {
-      document.delete(section);
-      return;
-    }
+  const data = { ...parsed.data };
+  for (const [section, entries] of [
+    ["comments", commentEntries],
+    ["suggestions", suggestionEntries],
+  ] as const) {
+    // In the order they had, with new ones at the end.
     const existing = parsed[section];
-    for (const id of existing.keys()) {
-      if (!entries.has(id)) document.deleteIn([section, id]);
-    }
-    for (const [id, entry] of entries) {
-      const current = existing.get(id);
-      if (!current || !areEndmatterEntriesEqual(current, entry)) {
-        document.setIn([section, id], document.createNode(entry));
+    const kept = [...existing.keys()].filter((id) => entries.has(id));
+    const ids = new Set([...kept, ...entries.keys()]);
+    data[section] = Object.fromEntries(
+      [...ids].map((id) => {
+        const [current, entry] = [existing.get(id), entries.get(id) ?? {}];
+        const isSame = current && areEndmatterEntriesEqual(current, entry);
+        return [id, isSame ? current : entry];
+      }),
+    );
+    if (ids.size === 0) delete data[section];
+  }
+  if (Object.keys(data).length === 0) return null;
+
+  const yaml =
+    updateYaml(withoutYamlMarker(existingEndmatter), parsed, data) ??
+    stringifyYaml(data);
+  return `---\n${yaml}`;
+}
+
+/**
+ * Changes only the entries that differ, so that the others keep their quotes
+ * and comments. Returns null if that doesn't give `data`: other YAML can refer
+ * to an entry with an alias, and would lose its value or get another one.
+ */
+function updateYaml(
+  yaml: string,
+  before: ParsedEndmatter,
+  data: Record<string, unknown>,
+): string | null {
+  const document = parseDocument(yaml);
+  try {
+    for (const section of ["comments", "suggestions"] as const) {
+      if (!data[section]) {
+        document.delete(section);
+        continue;
+      }
+      const entries = parseEndmatterMap(data[section]);
+      for (const id of before[section].keys()) {
+        if (!entries.has(id)) document.deleteIn([section, id]);
+      }
+      for (const [id, entry] of entries) {
+        if (entry !== before[section].get(id)) {
+          document.setIn([section, id], document.createNode(entry));
+        }
       }
     }
-  };
-  update("comments", commentEntries);
-  update("suggestions", suggestionEntries);
-
-  if (Object.keys(document.toJS() ?? {}).length === 0) return null;
-
-  return `---\n${document.toString()}`;
+    const updated = document.toString();
+    const isAsExpected =
+      JSON.stringify(parseYaml(updated)) === JSON.stringify(data);
+    return isAsExpected ? updated : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createNextCommentId(
