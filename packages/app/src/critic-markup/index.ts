@@ -29,6 +29,7 @@ import {
   richTextBlockExtension,
   splitYamlDocumentMetadata,
   type MarkdownOptions,
+  type YamlDocumentMetadataSplit,
 } from "../markdown";
 
 export interface CriticComment {
@@ -447,14 +448,14 @@ function endmatterEntryForChange(
   };
 }
 
-function serializeReviewEndmatter(
+export function serializeReviewEndmatter(
   existingEndmatter: string | null,
-  comments: Map<string, CriticComment>,
-  changes: Map<string, CriticChangeAttrs>,
-  body: string,
+  editorComments: Map<string, CriticComment>,
+  doc: JSONContent,
 ): string | null {
   if (!existingEndmatter) return null;
 
+  const { comments } = placeCommentsBelowCode(doc, editorComments);
   const parsed = parseReviewEndmatter(existingEndmatter);
   const commentEntries = new Map<string, Record<string, unknown>>();
   const suggestionEntries = new Map<string, Record<string, unknown>>();
@@ -466,14 +467,18 @@ function serializeReviewEndmatter(
     );
   }
 
-  // Markup in a fence isn't feedback, but it still needs its details.
-  for (const [id, entry] of parsed.comments) {
-    if (!commentEntries.has(id) && body.includes(`{#${id}}`)) {
-      commentEntries.set(id, entry);
+  // Markup in code isn't feedback, but it still needs its details.
+  const otherEntries = [...parsed.comments].filter(
+    ([id]) => !commentEntries.has(id),
+  );
+  if (otherEntries.length > 0) {
+    const text = JSON.stringify(doc.content);
+    for (const [id, entry] of otherEntries) {
+      if (text.includes(`{#${id}}`)) commentEntries.set(id, entry);
     }
   }
 
-  for (const change of changes.values()) {
+  for (const change of collectCriticChangesFromDoc(doc).values()) {
     suggestionEntries.set(
       change.changeId,
       endmatterEntryForChange(change, parsed.suggestions.get(change.changeId)),
@@ -1167,36 +1172,26 @@ function addCriticCommentRule(
   });
 }
 
-/** Code keeps its line breaks and spaces, which Turndown would collapse. */
-function serializeCodeWithChanges(
+/** Code is written exactly as it is, apart from its suggestions. */
+function serializeCodeWithFeedback(
   service: TurndownService,
-  parent: Node,
-  comments: Map<string, CriticComment>,
-  useEndmatter: boolean,
+  codeElement: HTMLElement,
 ): string {
-  return [...parent.childNodes]
-    .map((node) => {
-      if (!(node instanceof HTMLElement)) return node.textContent ?? "";
-      if (!node.hasAttribute("data-critic-change-kind")) {
-        return serializeCodeWithChanges(service, node, comments, useEndmatter);
-      }
-      return serializeCriticChangeElement(
-        service,
-        node,
-        node.textContent ?? "",
-        comments,
-        [],
-        useEndmatter,
-      );
-    })
-    .join("");
+  // Turndown trims the ends of its output, so mark where the code begins.
+  const edge = "\u2060";
+  const escapeText = service.escape;
+  service.escape = (text) => text;
+  try {
+    return service
+      .turndown(`<pre>${edge}${codeElement.innerHTML}</pre>`)
+      .slice(edge.length)
+      .trimEnd();
+  } finally {
+    service.escape = escapeText;
+  }
 }
 
-function addCriticCodeBlockRule(
-  service: TurndownService,
-  comments: Map<string, CriticComment>,
-  useEndmatter = false,
-) {
+function addCriticCodeBlockRule(service: TurndownService) {
   service.addRule("criticCodeBlock", {
     filter: (node) => {
       if (node.nodeName !== "PRE") return false;
@@ -1216,12 +1211,7 @@ function addCriticCodeBlockRule(
         [...codeElement.classList]
           .find((className) => className.startsWith("language-"))
           ?.slice("language-".length) ?? "";
-      const content = serializeCodeWithChanges(
-        service,
-        codeElement,
-        comments,
-        useEndmatter,
-      ).trimEnd();
+      const content = serializeCodeWithFeedback(service, codeElement);
 
       return `\n\n\`\`\`${language}\n${content}\n\`\`\`\n\n`;
     },
@@ -1624,19 +1614,85 @@ function anchorRepliesWithTheirRoot(
   }
 }
 
+interface SourceBlock {
+  start: number;
+  end: number;
+  fromNode: number;
+  toNode: number;
+}
+
+// Marked normalizes line endings and can omit source (e.g. reference
+// definitions). Only index a complete, one-to-one mapping to editor nodes.
+function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
+  const blocks: SourceBlock[] = [];
+  let offset = 0;
+  let index = 0;
+  for (const token of tokens) {
+    if (!body.startsWith(token.raw, offset)) return null;
+    const start = offset;
+    offset += token.raw.length;
+    if (token.type === "space") continue;
+
+    // Comments below a code block are highlights on its code in the editor,
+    // so they belong to the same block. Lost ones have a paragraph as well.
+    const previous = blocks.at(-1);
+    if (token.type === "criticCodeComments") {
+      if (!previous) return null;
+      previous.end = start + token.raw.trimEnd().length;
+      const { unplacedCommentIds } = token as CriticCodeCommentsToken;
+      if (unplacedCommentIds.length > 0) {
+        index++;
+        previous.toNode = index;
+      }
+      continue;
+    }
+
+    const node = doc.content?.[index];
+    if (!node) return null;
+    const type =
+      { code: "codeBlock", hr: "horizontalRule" }[token.type] ?? token.type;
+    if (type === "list") {
+      if (!node.type?.endsWith("List")) return null;
+    } else if (type !== node.type) return null;
+
+    // Keep neighboring lines together. Even across a blank line, changing
+    // a list marker can join two previously separate lists.
+    const end = start + token.raw.replace(/\n+$/, "").length;
+    if (
+      previous &&
+      (start - previous.end < 2 ||
+        (type === "list" && doc.content?.[index - 1].type?.endsWith("List")))
+    ) {
+      previous.end = end;
+      previous.toNode = index + 1;
+    } else {
+      blocks.push({ start, end, fromNode: index, toNode: index + 1 });
+    }
+    index++;
+  }
+  return offset === body.length && index === doc.content?.length
+    ? blocks
+    : null;
+}
+
 export function criticMarkdownToEditorState(
-  markdown: string,
+  markdown: string | YamlDocumentMetadataSplit,
   options?: MarkdownOptions,
 ): {
   doc: JSONContent;
+  blocks: SourceBlock[] | null;
   comments: Map<string, CriticComment>;
   frontmatter: string | null;
   endmatter: string | null;
 } {
-  const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
+  const { frontmatter, body, endmatter } =
+    typeof markdown === "string"
+      ? splitYamlDocumentMetadata(markdown)
+      : markdown;
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
-  const html = parser.parse(body) as string;
+  const tokens = parser.lexer(body);
+  const html = parser.parser(tokens);
   const doc = generateJSON(html, extensions) as JSONContent & {
     yamlFrontmatter?: string;
     yamlEndmatter?: string;
@@ -1650,7 +1706,8 @@ export function criticMarkdownToEditorState(
     doc.yamlEndmatter = endmatter;
   }
 
-  return { doc, comments, frontmatter, endmatter };
+  const blocks = sourceBlocks(body.replaceAll("\r\n", "\n"), tokens, doc);
+  return { doc, comments, frontmatter, endmatter, blocks };
 }
 
 function collectCriticChangesFromDoc(
@@ -1790,14 +1847,28 @@ function placeCommentsBelowCode(
   return { doc: visit(doc), comments: quotedComments };
 }
 
+/**
+ * Whether a comment on code is anchored outside that code block too. It is
+ * written in one of those places, so they can't be serialized separately.
+ */
+export function hasCommentAcrossCode(doc: JSONContent): boolean {
+  const places = new Map<string, JSONContent | null>();
+  const visit = (node: JSONContent, code: JSONContent | null): boolean => {
+    for (const id of getCommentIds(node)) {
+      if (places.has(id) && places.get(id) !== code) return true;
+      places.set(id, code);
+    }
+    const place = node.type === "codeBlock" ? node : code;
+    return Boolean(node.content?.some((child) => visit(child, place)));
+  };
+  return visit(doc, null);
+}
+
 export function editorStateToCriticMarkdown(
-  editorDoc: JSONContent,
-  editorComments: Map<string, CriticComment>,
+  doc: JSONContent,
+  comments: Map<string, CriticComment>,
   options?: { frontmatter?: string | null; endmatter?: string | null },
 ): string {
-  const { doc, comments } = placeCommentsBelowCode(editorDoc, editorComments);
-  const html = generateHTML(doc, extensions);
-  const service = createTurndownService();
   const frontmatter =
     options?.frontmatter ??
     (doc as JSONContent & { yamlFrontmatter?: string }).yamlFrontmatter ??
@@ -1806,22 +1877,25 @@ export function editorStateToCriticMarkdown(
     options?.endmatter ??
     (doc as JSONContent & { yamlEndmatter?: string }).yamlEndmatter ??
     null;
-  const changes = collectCriticChangesFromDoc(doc);
-  const useEndmatter = Boolean(sourceEndmatter);
-  addCriticCommentRule(service, comments, useEndmatter);
-  addCriticChangeRule(service, comments, useEndmatter);
-  addCriticCodeBlockRule(service, comments, useEndmatter);
-  const body = normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`);
-  const endmatter = serializeReviewEndmatter(
-    sourceEndmatter,
-    comments,
-    changes,
-    body,
-  );
+  const body = editorStateToCriticBody(doc, comments, Boolean(sourceEndmatter));
   return appendYamlEndmatter(
     prependYamlFrontmatter(body, frontmatter),
-    endmatter,
+    serializeReviewEndmatter(sourceEndmatter, comments, doc),
   );
+}
+
+export function editorStateToCriticBody(
+  editorDoc: JSONContent,
+  editorComments: Map<string, CriticComment>,
+  useEndmatter: boolean,
+): string {
+  const { doc, comments } = placeCommentsBelowCode(editorDoc, editorComments);
+  const html = generateHTML(doc, extensions);
+  const service = createTurndownService();
+  addCriticCommentRule(service, comments, useEndmatter);
+  addCriticChangeRule(service, comments, useEndmatter);
+  addCriticCodeBlockRule(service);
+  return normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`);
 }
 
 export function createCriticComment(

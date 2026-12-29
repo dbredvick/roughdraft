@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
 const animationClass = "review-layout-grid--animating";
-const shiftProperty = "--review-layout-shift-x";
 const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
 const animationDurationMs = 180;
 
@@ -49,7 +48,7 @@ export function useReviewLayoutShiftAnimation<TElement extends HTMLElement>(
       if (finished) return;
       finished = true;
       element.classList.remove(animationClass);
-      element.style.removeProperty(shiftProperty);
+      element.style.removeProperty("transform");
       element.removeEventListener("transitionend", handleTransitionEnd);
       if (timeoutRef.current !== null) {
         window.clearTimeout(timeoutRef.current);
@@ -63,14 +62,16 @@ export function useReviewLayoutShiftAnimation<TElement extends HTMLElement>(
     };
 
     element.classList.remove(animationClass);
-    element.style.setProperty(shiftProperty, `${deltaX}px`);
+    // An inherited CSS variable would invalidate styles on every editor node
+    // each time the rail moves. Only the grid itself needs to translate.
+    element.style.transform = `translateX(${deltaX}px)`;
     void element.offsetWidth;
     element.classList.add(animationClass);
     element.addEventListener("transitionend", handleTransitionEnd);
 
     frameRef.current = window.requestAnimationFrame(() => {
       frameRef.current = null;
-      element.style.setProperty(shiftProperty, "0px");
+      element.style.removeProperty("transform");
     });
     timeoutRef.current = window.setTimeout(finish, animationDurationMs + 100);
 

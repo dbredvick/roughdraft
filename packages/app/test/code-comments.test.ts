@@ -277,6 +277,119 @@ describe("comments on code", () => {
     );
   });
 
+  describe("in a longer document, which is saved block by block", () => {
+    const source =
+      "Plan\n====\n\nRun *this*:\n\n```ts\nopen(a);\nclose(a);\n```\n\n* One\n* Two\n\n```sh\nopen a\n```\n\nLast __words__.\n";
+    const footer = `\n---\ncomments:\n  d1:\n    body: Nice plan.\n    by: user\n    at: "${at}"\n`;
+
+    /** Changes the first place `from` appears in the document's text. */
+    const replace = (from: string, to: string) => (editor: Editor) => {
+      editor.state.doc.descendants((node, position) => {
+        const index = node.isText ? node.text?.indexOf(from) : -1;
+        if (index === undefined || index < 0) return true;
+        const start = position + index;
+        editor.view.dispatch(
+          editor.state.tr.insertText(to, start, start + from.length),
+        );
+        return false;
+      });
+    };
+
+    it.each([
+      ["inline", source],
+      ["YAML", source + footer],
+    ])("keeps %s comments on two code blocks through later edits", (_, file) => {
+      let saved = commentOnCode(file, "open", { nth: 2, id: "c1" });
+      saved = commentOnCode(saved, "close", { content: "When?", id: "c2" });
+      const commented = saved;
+
+      expect(withoutCommentLines(saved).split("\n---\n")[0]?.trimEnd()).toBe(
+        source.trimEnd(),
+      );
+      const onCode = [
+        { ids: ["c2"], text: "close", before: "open(a);\n" },
+        { ids: ["c1"], text: "open", before: "" },
+      ];
+      expect(highlights(saved)).toEqual(onCode);
+
+      saved = edit(saved, replace("words", "lines"));
+      expect(saved).toBe(commented.replace("words", "lines"));
+
+      saved = edit(saved, replace("los", "hut"));
+      expect(highlights(saved)).toEqual([
+        { ...onCode[0], text: "chute" },
+        onCode[1],
+      ]);
+      expect(
+        extractRoughdraftReviewIndex(saved)
+          .items.filter(({ id }) => id !== "d1")
+          .map(({ id, anchorText }) => [id, anchorText]),
+      ).toEqual([
+        ["c2", "chute"],
+        ["c1", "open"],
+      ]);
+    });
+
+    it.each([
+      ["inline", source],
+      ["YAML", source + footer],
+    ])("writes a comment that starts in the text and ends in code once, with %s details", (_, file) => {
+      const saved = edit(file, (editor, comments) => {
+        comments.set(
+          "c1",
+          createCriticComment({ id: "c1", content: "Why?", createdAt: at }),
+        );
+        let start = 0;
+        let end = 0;
+        editor.state.doc.descendants((node, position) => {
+          if (node.text?.includes("Run")) start = position;
+          if (!end && node.type.name === "codeBlock") end = position + 5;
+        });
+        editor.commands.setTextSelection({ from: start, to: end });
+        editor.commands.setCommentRef({ commentIds: ["c1"] });
+      });
+
+      expect(saved).toContain("```ts\nopen(a);\nclose(a);\n```\n\n* One");
+      expect(
+        extractRoughdraftReviewIndex(saved).items.filter(
+          ({ id }) => id === "c1",
+        ),
+      ).toHaveLength(1);
+    });
+
+    it.each([
+      ["inline", source],
+      ["YAML", source + footer],
+    ])("keeps %s comments whose code is gone", (_, file) => {
+      const rewritten = commentOnCode(file, "close").replace(
+        "close(a);",
+        "shut(a);",
+      );
+
+      expect(edit(rewritten, replace("words", "lines"))).toBe(
+        rewritten.replace("words", "lines"),
+      );
+      const saved = edit(rewritten, replace("shut", "end"));
+      expect(saved).toBe(rewritten.replace("shut", "end"));
+    });
+
+    it("finds each block's own lines, with the comments below its code", () => {
+      const commented = commentOnCode(source, "open");
+      const { blocks } = criticMarkdownToEditorState(commented);
+
+      expect(
+        blocks?.map(({ start, end }) => commented.slice(start, end)),
+      ).toEqual([
+        "Plan\n====",
+        "Run *this*:",
+        `\`\`\`ts\nopen(a);\nclose(a);\n\`\`\`\n\n{>>Why?<<}{${details("c1")} quote="open"}`,
+        "* One\n* Two",
+        "```sh\nopen a\n```",
+        "Last __words__.",
+      ]);
+    });
+  });
+
   it("removes the line with the comment", () => {
     const source = "Run:\n\n```ts\nopen(a);\n```\n\nDone.\n";
 

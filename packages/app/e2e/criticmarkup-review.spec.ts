@@ -545,6 +545,10 @@ test.describe("CriticMarkup review flows", () => {
     expect(read()).toContain(oldComment);
     expect(read()).toContain(example);
 
+    // Typing just before the move isn't saved yet, and has to survive it.
+    await richTextEditor(page).getByRole("heading", { name: "Guide" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" to comments");
     await move.click();
 
     await expect(page.getByTestId("comment-thread-c1")).toContainText(
@@ -552,7 +556,9 @@ test.describe("CriticMarkup review flows", () => {
     );
     await expect.poll(read).toContain("```ts\nconst limit = 5;\n```");
     expect(read()).toContain(example);
+    expect(read()).toContain("# Guide {++to comments++}");
     expect(extractRoughdraftReviewIndex(read()).items).toMatchObject([
+      { id: "s1", kind: "suggestion" },
       { id: "c1", text: "Why const?", anchorText: "const" },
       { id: "c3", text: "Shorten this." },
     ]);

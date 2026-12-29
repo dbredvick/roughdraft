@@ -1,11 +1,12 @@
 import fs from "node:fs";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type Route, test } from "@playwright/test";
 import {
   appendInCodeEditor,
   codeEditor,
   createMarkdownProject,
   documentSaveStatus,
   logE2eEvent,
+  muteLiveEvents,
   openMarkdownFile,
   readProjectFile,
   removeMarkdownProject,
@@ -217,6 +218,169 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("switching straight to code view includes the pending suggestion", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "switch.md",
+      "# Plan\n\n* Keep this bullet\n",
+    );
+    await openMarkdownFile(page, filePath, "rich-text");
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("draft");
+    await page.getByTestId("document-editor-view-toggle").click();
+
+    await expect(codeEditor(page)).toContainText("{++draft++}");
+    await expect(codeEditor(page)).toContainText("* Keep this bullet");
+    await expect
+      .poll(() => readProjectFile(projectDir, "switch.md"))
+      .toContain("{++draft++}");
+  });
+
+  test("leaving the page flushes a pending rich-text edit", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "leave.md",
+      "# Plan\n\nKeep this paragraph.\n",
+    );
+    await openMarkdownFile(page, filePath, "rich-text");
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("draft");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.goto("about:blank");
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "leave.md"))
+      .toContain("{++draft++}");
+  });
+
+  async function queueSuggestionBehindSave(page: Page) {
+    const filePath = writeProjectFile(projectDir, "queued.md", "# Plan\n");
+    await muteLiveEvents(page);
+    await page.clock.install();
+    await openMarkdownFile(page, filePath, "rich-text");
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+
+    const writes = recordFileWrites(page);
+    let holdSave!: (route: Route) => void;
+    const firstSave = new Promise<Route>((resolve) => {
+      holdSave = resolve;
+    });
+    let held = false;
+    await page.route("**/api/markdown-file?**", (route) => {
+      if (held) return route.continue();
+      held = true;
+      holdSave(route);
+    });
+    await page.keyboard.type("first");
+    await page.clock.fastForward(autosaveSettledMs);
+    const route = await firstSave;
+    expect(route.request().method()).toBe("PUT");
+    // Let the second autosave fire while the first PUT is still outstanding.
+    await page.keyboard.type("last");
+    await page.clock.fastForward(autosaveSettledMs);
+    logE2eEvent("markdown-roundtrip.queued-suggestion", {
+      writes: writes.length,
+      firstWriteHasLast: writes[0]?.includes("last"),
+    });
+    return { route, filePath, writes };
+  }
+
+  test("autosaves a queued suggestion after a transient write failure", async ({
+    page,
+  }) => {
+    const { route } = await queueSuggestionBehindSave(page);
+    await route.fulfill({ status: 503 });
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "queued.md"))
+      .toContain("{++firstlast++}");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+  });
+
+  test("keeps the queued suggestion for explicit overwrite on conflict", async ({
+    page,
+  }) => {
+    const { route, writes } = await queueSuggestionBehindSave(page);
+    writeProjectFile(projectDir, "queued.md", "# External\n");
+    await route.continue();
+    await expect(documentSaveStatus(page)).toHaveAccessibleName(
+      "Save conflict",
+    );
+    await page.clock.fastForward(autosaveSettledMs);
+    expect(writes).toHaveLength(1);
+    expect(readProjectFile(projectDir, "queued.md")).toBe("# External\n");
+
+    await page.getByTestId("file-conflict-action-overwrite").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "queued.md"))
+      .toContain("{++firstlast++}");
+  });
+
+  test("offers the queued suggestion after closing during a write", async ({
+    page,
+    context,
+  }) => {
+    const { filePath } = await queueSuggestionBehindSave(page);
+    // Navigate away before closing the tab. This cancels the intercepted
+    // PUT instead of letting Chromium release it to the API on teardown.
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.goto("about:blank");
+    await page.close();
+
+    const reopened = await context.newPage();
+    await openMarkdownFile(reopened, filePath, "rich-text");
+    const restore = reopened.getByTestId("draft-recovery-restore");
+    await expect(restore).toBeFocused();
+    expect(readProjectFile(projectDir, "queued.md")).toBe("# Plan\n");
+    await restore.click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "queued.md"))
+      .toContain("{++firstlast++}");
+    await expect(documentSaveStatus(reopened)).toHaveAccessibleName("Saved");
+    // A later disk change must not bring back the acknowledged draft.
+    writeProjectFile(projectDir, "queued.md", "# Later version\n");
+    await reopened.reload();
+    await expect(richTextEditor(reopened)).toContainText("Later version");
+    await expect(restore).toBeHidden();
+  });
+
+  test("an older acknowledgement leaves the queued suggestion recoverable without replacing the changed file", async ({
+    page,
+    context,
+  }) => {
+    const { route, filePath } = await queueSuggestionBehindSave(page);
+    // Allow the first PUT to finish after the exit snapshot, then lose the second.
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent("pagehide")),
+    );
+    await page.route("**/api/markdown-file?**", (next) => next.abort());
+    await route.continue();
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Save failed");
+    expect(readProjectFile(projectDir, "queued.md")).toContain("{++first++}");
+    // Read the snapshot before another exit event can refresh it.
+    writeProjectFile(projectDir, "queued.md", "# External\n");
+    const reopened = await context.newPage();
+    await openMarkdownFile(reopened, filePath, "rich-text");
+    await reopened.getByTestId("draft-recovery-restore").click();
+    await expect(richTextEditor(reopened)).toContainText("firstlast");
+    await expect(documentSaveStatus(reopened)).toHaveAccessibleName(
+      "Autosave paused",
+    );
+    expect(readProjectFile(projectDir, "queued.md")).toBe("# External\n");
+    await reopened.getByTestId("file-conflict-action-reload").click();
+    await expect(documentSaveStatus(reopened)).toHaveAccessibleName("Saved");
+    await reopened.reload();
+    await expect(richTextEditor(reopened)).toContainText("External");
+    await expect(reopened.getByTestId("draft-recovery-restore")).toBeHidden();
+  });
+
   test("save shortcut prevents browser default in rich-text and code modes", async ({
     page,
   }) => {
@@ -408,6 +572,36 @@ test.describe("markdown round-trips", () => {
 
     logE2eEvent("markdown-roundtrip.raw-blocks-shown", {
       file: "raw-blocks.md",
+    });
+  });
+
+  test("keeps an escaped tag on screen after its line is edited @smoke", async ({
+    page,
+  }) => {
+    const content =
+      "# Escapes\n\nUse &lt;Button&gt; here, first.\n\n* Then \\<Card>\n";
+    const filePath = writeProjectFile(projectDir, "escaped-tag.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await selectRichText(page, "first");
+    await page.keyboard.type("last");
+    await expect
+      .poll(() => readProjectFile(projectDir, "escaped-tag.md"))
+      .toMatch(/\{~~first~>last~~\}/);
+    expect(
+      readProjectFile(projectDir, "escaped-tag.md").replace(
+        /\{~~first~>last~~\}\{[^}]*\}/,
+        "first",
+      ),
+    ).toBe(content);
+
+    await page.reload();
+    await expect(richTextEditor(page)).toContainText(
+      "Use <Button> here, first",
+    );
+
+    logE2eEvent("markdown-roundtrip.escaped-tag-kept", {
+      file: "escaped-tag.md",
     });
   });
 
