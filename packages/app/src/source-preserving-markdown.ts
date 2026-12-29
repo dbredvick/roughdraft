@@ -143,7 +143,6 @@ export function createSourcePreservingSerializer(
 
   let base: { markdown: string; lines: string[]; formatting: Hunk[] } | null =
     null;
-  let reach = 0;
 
   return (doc, comments) => {
     if (!base) {
@@ -166,6 +165,7 @@ export function createSourcePreservingSerializer(
     const edits = diffLines(base.lines, next.split("\n"));
     const expected = withoutTimestamps(next);
     let rereadNext: string | undefined;
+    let reach = 0;
 
     // The author's formatting beside an edit can change what the edit means: a
     // "- " item in a "* " list starts a second list. Give up formatting further

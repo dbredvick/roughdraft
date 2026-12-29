@@ -108,6 +108,23 @@ describe("saving rich text over the author's Markdown", () => {
     expect(saved).toContain("- 2");
   });
 
+  it("forgets a list edit that was undone", () => {
+    const source = "# T\n\nIntro.\n\n* One\n\n* Two\n\n* Three\n";
+    const original = criticMarkdownToEditorState(source);
+    const serialize = createSourcePreservingSerializer(source, original);
+    const saveWith = (from: string, to: string) => {
+      const doc = structuredClone(original.doc);
+      replaceText(from, to)(doc);
+      return serialize(doc, original.comments);
+    };
+
+    expect(saveWith("Two", "2")).toContain("- 2");
+    expect(saveWith("Two", "Two")).toBe(source);
+    expect(saveWith("Intro.", "Start.")).toBe(
+      source.replace("Intro.", "Start."),
+    );
+  });
+
   it("keeps Windows line endings", () => {
     expect(
       save("# T\r\n\r\nHi.\r\n\r\nBye.\r\n", replaceText("Bye", "Later")),
