@@ -147,6 +147,32 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it.each([
+    ["linked and bold code", "Ship [`pnpm test`](https://a.b) and **`x`**.\n"],
+    ["italic and struck code", "Ship _`x`_ and ~~`y`~~.\n"],
+    ["a linked image", "[![badge](./b.png)](https://a.b) Ship\n"],
+    ["an image mid-line", "Ship ![logo](./l.png) today.\n"],
+    ["an image in a list item", "- Ship ![logo](./l.png) today\n- Two\n"],
+    [
+      "an image in a table cell",
+      "| One | Two |\n| --- | --- |\n| Ship ![logo](./l.png) | 200 |\n",
+    ],
+    [
+      "commented linked code",
+      'Ship {==[`x`](https://a.b)==}{>>Why?<<}{id="c1" by="user" at="2026-01-01T10:00:00.000Z"} now.\n',
+    ],
+  ])("keeps %s when another word on the line is edited", (_name, source) => {
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+
+    // Longer files are saved block by block.
+    const longer = `# Plan\n\n${source}\n* Last\n`;
+    expect(save(longer, replaceText("Ship", "Send"))).toBe(
+      longer.replace("Ship", "Send"),
+    );
+  });
+
   it("keeps hand wrapping and emphasis when one word in the paragraph changes", () => {
     const source = "Compare *x* with __y__\nbefore publishing the draft.\n";
 
