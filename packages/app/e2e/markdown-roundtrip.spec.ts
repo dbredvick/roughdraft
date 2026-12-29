@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import {
   appendInCodeEditor,
   codeEditor,
@@ -12,6 +12,22 @@ import {
   richTextEditor,
   writeProjectFile,
 } from "./helpers";
+
+// Nothing visible marks "autosave decided not to run", so outlast its 500ms delay.
+const autosaveSettledMs = 1_500;
+
+function recordFileWrites(page: Page) {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "PUT" &&
+      new URL(request.url()).pathname === "/api/markdown-file"
+    ) {
+      writes.push(request.postData() ?? "");
+    }
+  });
+  return writes;
+}
 
 test.describe("markdown round-trips", () => {
   let projectDir: string;
@@ -251,5 +267,84 @@ test.describe("markdown round-trips", () => {
     logE2eEvent("markdown-roundtrip.save-default-prevented", {
       file: "prevent-default.md",
     });
+  });
+
+  const table = "| Room | Seats |\n| --- | --- |\n| Blue | 4 |\n";
+  const untouchedTableFiles = [
+    { name: "no comments", content: `# T\n\nHi.\n\n${table}` },
+    {
+      name: "an inline comment",
+      content: `# T\n\n{==Hi.==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}\n\n${table}`,
+    },
+    {
+      name: "a comment in YAML endmatter",
+      content: `# T\n\n{==Hi.==}{>>Why?<<}{#c1}\n\n${table}\n---\ncomments:\n  c1:\n    by: user\n    at: "2026-12-28T10:00:00.000Z"\n`,
+    },
+    {
+      name: "a whole-document comment in YAML endmatter",
+      content: `# T\n\nHi.\n\n${table}\n---\ncomments:\n  c1:\n    body: Looks good.\n    by: user\n    at: "2026-12-28T10:00:00.000Z"\n`,
+    },
+  ];
+
+  for (const { name, content } of untouchedTableFiles) {
+    test(`reading a file with a table and ${name} never writes it @smoke`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(projectDir, "table.md", content);
+      const writes = recordFileWrites(page);
+
+      await openMarkdownFile(page, filePath, "rich-text");
+      await expect(richTextEditor(page).getByRole("table")).toContainText(
+        "Blue",
+      );
+      await page.waitForTimeout(autosaveSettledMs);
+
+      expect
+        .soft(readProjectFile(projectDir, "table.md"), "file on disk")
+        .toBe(content);
+      expect(writes, "PUT /api/markdown-file requests").toEqual([]);
+
+      logE2eEvent("markdown-roundtrip.table-untouched", { name });
+    });
+  }
+
+  test("clicking around in a file that ends with a list never writes it", async ({
+    page,
+  }) => {
+    const content = "# T\n\nHi.\n\n* One\n* Two\n";
+    const filePath = writeProjectFile(projectDir, "list.md", content);
+    const writes = recordFileWrites(page);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await richTextEditor(page).getByText("One").click();
+    await page.waitForTimeout(autosaveSettledMs);
+
+    expect(writes, "PUT /api/markdown-file requests").toEqual([]);
+    expect(readProjectFile(projectDir, "list.md")).toBe(content);
+  });
+
+  test("editing a table cell in rich text saves to disk @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "table-edit.md",
+      `# T\n\nHi.\n\n${table}`,
+    );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await richTextEditor(page).getByRole("cell", { name: "Blue" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" wing");
+
+    // Documents open in suggesting mode, so typing lands as an insertion.
+    await expect
+      .poll(() => readProjectFile(projectDir, "table-edit.md"))
+      .toMatch(/^\| Blue \{\+\+wing\+\+\}\{[^}]*\} \| 4 +\|$/m);
+    expect(readProjectFile(projectDir, "table-edit.md")).toContain(
+      "# T\n\nHi.\n\n| Room | Seats |\n| --- | --- |\n",
+    );
+
+    logE2eEvent("markdown-roundtrip.table-edit", { file: "table-edit.md" });
   });
 });
