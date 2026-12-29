@@ -33,6 +33,7 @@ import {
   commentHighlightPluginKey,
   createEditorExtensions,
   criticChangeHighlightPluginKey,
+  isReviewable,
   SUGGESTED_PARAGRAPH_SENTINEL,
   selectsText,
 } from "./editor-extensions";
@@ -130,6 +131,9 @@ export interface DraftSuggestionState {
   text: string;
 }
 
+/** Stands in for an image, so offsets in the text match the document's. */
+const IMAGE_CHARACTER = "\ufffc";
+
 function areCommentIdListsEqual(
   current: string[] | null | undefined,
   next: string[] | null | undefined,
@@ -161,7 +165,7 @@ function getSelectionCommentIds(editor: Editor | null): string[] {
     }
   } else {
     editor.state.doc.nodesBetween(from, to, (node) => {
-      if (!node.isText) return;
+      if (!isReviewable(node)) return;
 
       for (const mark of node.marks) {
         if (mark.type.name !== "commentRef") continue;
@@ -197,7 +201,7 @@ function getSelectionCriticChangeIds(editor: Editor | null): string[] {
     }
   } else {
     editor.state.doc.nodesBetween(from, to, (node) => {
-      if (!node.isText) return;
+      if (!isReviewable(node)) return;
 
       for (const mark of node.marks) {
         if (mark.type.name !== "criticChange") continue;
@@ -309,7 +313,7 @@ function addCommentIdsToAnchor(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const mark = node.marks.find(
       (candidate) =>
@@ -344,7 +348,7 @@ function getDocumentCriticChanges(
   const changes = new Map<string, Pick<CriticChangeAttrs, "changeId">>();
 
   editor.state.doc.descendants((node) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     for (const mark of node.marks) {
       if (mark.type.name !== "criticChange") continue;
@@ -448,7 +452,7 @@ function getDocumentCriticChangeRailItems(
   }
 
   editor.state.doc.descendants((node) => {
-    if (!node.isText || !node.text) return;
+    if (!isReviewable(node)) return;
 
     const changeMark = node.marks.find(
       (mark) =>
@@ -480,10 +484,11 @@ function getDocumentCriticChangeRailItems(
     };
     existing.kind = kind;
 
+    const text = node.text ?? (node.attrs.alt || "Image");
     if (change.kind === "addition" || change.kind === "substitution-new") {
-      existing.newText += node.text;
+      existing.newText += text;
     } else {
-      existing.oldText += node.text;
+      existing.oldText += text;
     }
 
     for (const mark of node.marks) {
@@ -523,7 +528,7 @@ function getCriticChangeRange(editor: Editor | null, changeId: string) {
   let to: number | null = null;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const hasChange = node.marks.some(
       (mark) =>
@@ -554,7 +559,7 @@ function addCommentIdsToCriticChange(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const hasChange = node.marks.some(
       (mark) =>
@@ -599,7 +604,7 @@ function setCriticChangeResolved(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    for (const mark of node.isText ? node.marks : []) {
+    for (const mark of isReviewable(node) ? node.marks : []) {
       if (mark.type.name !== "criticChange") continue;
       if (mark.attrs.changeId !== changeId) continue;
 
@@ -830,7 +835,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             };
             const segments: Segment[] = [];
             view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!node.isText) return;
+              if (!isReviewable(node)) return;
               const segFrom = Math.max(pos, from);
               const segTo = Math.min(pos + node.nodeSize, to);
               if (segFrom >= segTo) return;
@@ -942,7 +947,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             };
             const segments: Segment[] = [];
             view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!node.isText) return;
+              if (!isReviewable(node)) return;
               const segFrom = Math.max(pos, from);
               const segTo = Math.min(pos + node.nodeSize, to);
               if (segFrom >= segTo) return;
@@ -1099,7 +1104,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             };
             const segments: Segment[] = [];
             view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!node.isText) return;
+              if (!isReviewable(node)) return;
               const segFrom = Math.max(pos, from);
               const segTo = Math.min(pos + node.nodeSize, to);
               if (segFrom >= segTo) return;
@@ -1158,6 +1163,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                 const textBefore = view.state.doc.textBetween(
                   blockStart,
                   selection.from,
+                  undefined,
+                  IMAGE_CHARACTER,
                 );
                 const match = textBefore.match(/\S+\s*$/);
                 from = match
@@ -1171,6 +1178,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                 const textAfter = view.state.doc.textBetween(
                   selection.to,
                   blockEnd,
+                  undefined,
+                  IMAGE_CHARACTER,
                 );
                 const match = textAfter.match(/^\s*\S+/);
                 to = match
@@ -1205,7 +1214,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           };
           const segments: Segment[] = [];
           view.state.doc.nodesBetween(from, to, (node, pos) => {
-            if (!node.isText) return;
+            if (!isReviewable(node)) return;
             const segFrom = Math.max(pos, from);
             const segTo = Math.min(pos + node.nodeSize, to);
             if (segFrom >= segTo) return;

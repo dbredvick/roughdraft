@@ -1,3 +1,4 @@
+import { NodeSelection } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import { useEditorState } from "@tiptap/react";
 import type { ReactNode } from "react";
@@ -141,6 +142,9 @@ function findActiveLinkAnchor(
   }
 
   const { from, to } = editor.state.selection;
+  if (editor.state.selection instanceof NodeSelection) {
+    candidates.push(getElementFromDomNode(editor.view.nodeDOM(from)));
+  }
   const startDom = editor.view.domAtPos(from);
   const endDom = editor.view.domAtPos(to);
   candidates.push(
@@ -388,9 +392,12 @@ export function EditorContextMenu({
       if (firstChild) {
         try {
           const position = editor.view.posAtDOM(firstChild, 0);
-          editor.commands.setTextSelection(
-            anchor.textContent ? position + 1 : position,
-          );
+          if (editor.state.doc.nodeAt(position)?.isText) {
+            editor.commands.setTextSelection(position + 1);
+          } else {
+            // A linked image has no text to put the cursor in.
+            editor.commands.setNodeSelection(position);
+          }
         } catch {
           // Fall back to the current editor selection if the DOM mapping changed.
         }
