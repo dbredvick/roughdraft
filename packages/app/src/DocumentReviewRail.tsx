@@ -74,6 +74,8 @@ interface DocumentReviewRailProps {
   onSetSuggestionResolved: (changeId: string, resolved: boolean) => void;
   onSelectSuggestion: (changeId: string) => void;
   onFocusSuggestion: (changeId: string) => void;
+  /** Brings a comment's or suggestion's text into view if it is folded away. */
+  onRevealAnchor?: (id: string) => void;
   onHoverSuggestion: (changeId: string | null) => void;
   pendingFocusCommentId?: string | null;
   newCommentDraftIds?: string[];
@@ -213,6 +215,7 @@ export function DocumentReviewRail({
   onSetSuggestionResolved,
   onSelectSuggestion,
   onFocusSuggestion,
+  onRevealAnchor,
   onHoverSuggestion,
   pendingFocusCommentId = null,
   newCommentDraftIds = [],
@@ -499,7 +502,9 @@ export function DocumentReviewRail({
                 }}
                 onMouseLeave={() => onHoverComment(null)}
                 onClick={() => {
-                  if (isExpanded || !primaryCommentId) return;
+                  if (!primaryCommentId) return;
+                  onRevealAnchor?.(primaryCommentId);
+                  if (isExpanded) return;
                   onFocusComment(primaryCommentId);
                 }}
               >
@@ -696,6 +701,7 @@ export function DocumentReviewRail({
               onMouseLeave={() => onHoverSuggestion(null)}
               onPointerDown={() => onSelectSuggestion(suggestion.changeId)}
               onClick={() => {
+                onRevealAnchor?.(suggestion.changeId);
                 if (isSelected) return;
                 onFocusSuggestion(suggestion.changeId);
               }}
