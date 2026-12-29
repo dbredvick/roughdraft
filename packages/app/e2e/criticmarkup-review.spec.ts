@@ -642,4 +642,122 @@ test.describe("CriticMarkup review flows", () => {
       file: "suggestions.md",
     });
   });
+
+  test.describe("details blocks", () => {
+    const source = [
+      "# Offsite",
+      "",
+      "Before.",
+      "",
+      "<details><summary><b>Budget notes</b></summary>",
+      "",
+      "Lunch costs **forty** dollars.",
+      "",
+      "* Room",
+      "* Van",
+      "",
+      "</details>",
+      "",
+      "After.",
+      "",
+    ].join("\n");
+
+    test("takes a comment on a word inside, and keeps it after a reload @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(projectDir, "details.md", source);
+      const read = () => readProjectFile(projectDir, "details.md");
+      const rail = page.getByTestId("document-review-rail");
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor.getByText("Budget notes")).toBeVisible();
+      await expect(editor.getByRole("listitem")).toHaveCount(2);
+      await expect(editor).not.toContainText("<");
+      await expect(editor).not.toContainText("*");
+
+      await selectRichText(page, "dollars");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await page.keyboard.type("Per person?");
+      await page.keyboard.press("ControlOrMeta+Enter");
+
+      await expect
+        .poll(read)
+        .toMatch(/\{==dollars==\}\{>>Per person\?<<\}\{id="c1"[^}]*\}/);
+      // Taking the comment out again gives back the file as it was.
+      expect(read().replace(/\{==(.*?)==\}\{>>.*?<<\}\{[^}]*\}/, "$1")).toBe(
+        source,
+      );
+
+      await page.reload();
+      await expect(rail).toContainText("Per person?");
+      await expect(
+        editor.locator(".comment-anchor[data-comment-ids]"),
+      ).toHaveText("dollars");
+      logE2eEvent("criticmarkup-review.details-comment", {
+        file: "details.md",
+      });
+    });
+
+    test("folds without changing the file, and opens for a comment picked in the rail @smoke", async ({
+      page,
+    }) => {
+      const commented = source.replace(
+        "Van",
+        '{==Van==}{>>Whose?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}',
+      );
+      const filePath = writeProjectFile(projectDir, "fold.md", commented);
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      const van = editor.getByText("Van");
+      const thread = page.getByTestId("comment-thread-c1");
+      const toggle = page.getByTestId("details-toggle");
+      await expect(van).toBeVisible();
+      await expect(thread).toBeVisible();
+
+      await toggle.click();
+      await expect(van).toBeHidden();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      // The comment waits beside the closed block, not at the top of the page.
+      const block = await editor.getByText("Budget notes").boundingBox();
+      await expect
+        .poll(async () => {
+          const card = await thread.boundingBox();
+          return Math.abs((card?.y ?? 0) - (block?.y ?? 0));
+        })
+        .toBeLessThan(40);
+
+      await thread.click();
+      await expect(van).toBeVisible();
+      await page.waitForTimeout(1_500);
+      expect(readProjectFile(projectDir, "fold.md")).toBe(commented);
+    });
+
+    test("takes suggestions in the heading and the body @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(projectDir, "suggest.md", source);
+      const read = () => readProjectFile(projectDir, "suggest.md");
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await editor.getByText("Budget notes").click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" (draft)");
+      await expect
+        .poll(read)
+        .toMatch(
+          /<b>Budget notes \{\+\+\(draft\)\+\+\}\{[^}]*\}<\/b><\/summary>\n\nLunch/,
+        );
+
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("Ask Sam.");
+      await expect
+        .poll(read)
+        .toMatch(
+          /<\/summary>\n\n\{\+\+\W*Ask Sam\.\+\+\}\{[^}]*\}\n\nLunch costs/,
+        );
+    });
+  });
 });

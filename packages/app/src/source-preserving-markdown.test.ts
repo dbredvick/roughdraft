@@ -70,13 +70,47 @@ describe("saving rich text over the author's Markdown", () => {
       "Hi.\n\n- One\n\n    More on one.\n\n- Two\n\n        code\n\nBye.\n",
     ],
     [
-      "HTML shown as written",
+      "HTML comments and details blocks",
       "Hi.\n<!-- note -->\n<details>\n<summary>S</summary>\n\n**x**\n</details>\n\n- One\n  <!-- in a list -->\n\nBye.\n",
     ],
   ])("keeps %s while the reader edits elsewhere", (_name, source) => {
     expect(save(source)).toBe(source);
     expect(save(source, replaceText("Bye.", "Done."))).toBe(
       source.replace("Bye.", "Done."),
+    );
+  });
+
+  it.each([
+    [
+      "with its tags on one line",
+      "<details><summary>S</summary>\n\n* One\n* Two\n\nLunch\n</details>\n",
+    ],
+    [
+      "without blank lines",
+      "<details>\n<summary>S</summary>\nLunch\n</details>\n",
+    ],
+    [
+      "with indented tags",
+      "  <details>\n    <summary>\n      <b>S</b>\n    </summary>\n\n## Lunch\n\n__Last.__\n\n  </details>\n",
+    ],
+  ])("changes only the edited line in a details block %s", (_name, block) => {
+    const source = `Hi.\n\n${block}\nBye.\n`;
+
+    expect(save(source)).toBe(source);
+    expect(save(source, replaceText("Lunch", "Dinner"))).toBe(
+      source.replace("Lunch", "Dinner"),
+    );
+    expect(save(source, replaceText("Bye.", "Done."))).toBe(
+      source.replace("Bye.", "Done."),
+    );
+  });
+
+  it("keeps the author's tags when the heading of a details block is edited", () => {
+    const source =
+      "<details open>\n<summary><b>Costs</b> in <code>&lt;USD&gt;</code></summary>\n\n* One\n\n</details>\n";
+
+    expect(save(source, replaceText("Costs", "Prices"))).toBe(
+      source.replace("Costs", "Prices"),
     );
   });
 

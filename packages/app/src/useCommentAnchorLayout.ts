@@ -2,6 +2,7 @@ import type { Editor } from "@tiptap/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getCommentAnchorMeasurements,
+  getVisibleAnchorRect,
   groupCommentAnchorMeasurements,
   type CommentGroupAnchor,
 } from "./document-comments";
@@ -53,7 +54,10 @@ export function useCommentAnchorLayout(editor: Editor | null, enabled = true) {
         ".comment-anchor[data-comment-ids]",
       );
       const measurements = getCommentAnchorMeasurements(
-        anchorElements,
+        [...anchorElements].map((anchor) => ({
+          dataset: anchor.dataset,
+          getBoundingClientRect: () => getVisibleAnchorRect(anchor),
+        })),
         editorRect.top,
         1,
       );
@@ -94,6 +98,7 @@ export function useCommentAnchorLayout(editor: Editor | null, enabled = true) {
 
     editor.on("update", handleEditorUpdate);
     editor.on("selectionUpdate", handleEditorUpdate);
+    editor.on("detailsToggle", handleEditorUpdate);
     window.addEventListener("resize", handleEditorUpdate);
 
     if (document.fonts) {
@@ -104,6 +109,7 @@ export function useCommentAnchorLayout(editor: Editor | null, enabled = true) {
       resizeObserver.disconnect();
       editor.off("update", handleEditorUpdate);
       editor.off("selectionUpdate", handleEditorUpdate);
+      editor.off("detailsToggle", handleEditorUpdate);
       window.removeEventListener("resize", handleEditorUpdate);
     };
   }, [editor, enabled, measureLayout]);

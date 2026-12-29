@@ -10,6 +10,8 @@ import TurndownService from "turndown";
 import { parse as parseYaml } from "yaml";
 
 export const rawMarkdownBlockAttribute = "data-markdown-raw-block";
+export const detailsAttribute = "data-markdown-details";
+export const detailsSourceAttribute = "data-markdown-details-source";
 
 export interface MarkdownOptions {
   resolveFileUrl?: (path: string) => string | null;
@@ -61,23 +63,215 @@ function createRawMarkdownBlock(markdown: string): string {
   )}"></div>\n`;
 }
 
-const rawBlockPattern =
-  /^ {0,3}(?:<details\b[\s\S]*?<\/details>|<!--[\s\S]*?-->)[ \t]*(?:\n|$)/i;
-const rawBlockStartPattern = /\n(?= {0,3}<(?:details\b|!--))/i;
+const htmlCommentPattern = /^ {0,3}<!--[\s\S]*?-->[ \t]*(?:\n|$)/;
+
+/** Where the next line that `linePattern` matches starts, for marked. */
+function nextLineStart(src: string, linePattern: RegExp): number | undefined {
+  const index = src.search(new RegExp(`\\n(?=${linePattern.source})`, "i"));
+  return index < 0 ? undefined : index + 1;
+}
 
 /** HTML the editor can't edit. It is shown as written and saved as written. */
 const rawMarkdownBlockExtension: TokenizerAndRendererExtension = {
   name: "rawMarkdownBlock",
   level: "block",
-  start(src) {
-    const match = rawBlockStartPattern.exec(src);
-    return match ? match.index + 1 : undefined;
-  },
+  start: (src) => nextLineStart(src, / {0,3}<!--/),
   tokenizer(src) {
-    const raw = rawBlockPattern.exec(src)?.[0];
+    const raw = htmlCommentPattern.exec(src)?.[0];
     return raw ? { type: "rawMarkdownBlock", raw } : undefined;
   },
   renderer: (token) => createRawMarkdownBlock(token.raw),
+};
+
+/** How the author wrote the tags of a details block, so a save can repeat it. */
+interface DetailsSource {
+  /** From `<details` up to the heading's text. */
+  opening: string;
+  /** From the end of the heading's text through `</summary>`. */
+  closing: string;
+  /** HTML tags used in the heading, such as `b`. */
+  tags: string[];
+}
+
+function encodeDetailsSource(source: DetailsSource): string {
+  return encodeURIComponent(JSON.stringify(source));
+}
+
+function decodeDetailsSource(encoded: string | null): DetailsSource {
+  // Pasted HTML can carry anything here.
+  try {
+    const { opening, closing, tags } = JSON.parse(
+      decodeURIComponent(encoded ?? ""),
+    );
+    if (
+      typeof opening === "string" &&
+      typeof closing === "string" &&
+      Array.isArray(tags)
+    ) {
+      return { opening, closing, tags };
+    }
+  } catch {}
+  return { opening: "<details>", closing: "", tags: [] };
+}
+
+const detailsStartPattern = /^ {0,3}(?=<details[\s>])/i;
+const htmlTagPattern = /<\/?([a-z][a-z0-9-]*)(?=[\s/>])[^>]*>/gi;
+/** Text where a tag is only an example: fences, comments and code spans. */
+const literalTextPattern =
+  /\n[ \t>]*(?<fence>`{3,}|~{3,})[^\n]*(?:\n[^\n]*)*?\n[ \t>]*\k<fence>[`~]*[ \t]*(?=\n|$)|\{>>[\s\S]*?<<\}|<!--[\s\S]*?-->|(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|<))[\s\S])*?(?<!`)\k<ticks>(?!`)/;
+const detailsTagPattern = new RegExp(
+  `${literalTextPattern.source}|<(?<slash>/?)(?<tag>details|summary)(?=[\\s>])(?:"[^"]*"|'[^']*'|[^'">])*>`,
+  "gi",
+);
+
+/** Finds the parts of the details block that `src` starts with. */
+function splitDetails(src: string) {
+  let depth = 0;
+  let opening = "";
+  let headingStart: number | null = null;
+  let headingEnd: number | null = null;
+  let bodyStart = 0;
+
+  for (const match of src.matchAll(detailsTagPattern)) {
+    const { slash, tag } = match.groups ?? {};
+    if (!tag) continue;
+
+    const end = match.index + match[0].length;
+    if (tag.toLowerCase() === "summary") {
+      if (depth !== 1) continue;
+      if (slash && headingStart !== null && headingEnd === null) {
+        headingEnd = match.index;
+        bodyStart = end;
+      } else if (
+        !slash &&
+        headingStart === null &&
+        !src.slice(bodyStart, match.index).trim()
+      ) {
+        headingStart = end;
+        opening = src.slice(0, end);
+      }
+      continue;
+    }
+
+    depth += slash ? -1 : 1;
+    if (depth === 1 && !slash && !opening) {
+      opening = src.slice(0, end);
+      bodyStart = end;
+    }
+    if (depth > 0) continue;
+
+    const lineEnd = /^[ \t]*(?:\n|$)/.exec(src.slice(end));
+    if (!lineEnd || (headingStart !== null && headingEnd === null)) return null;
+    return {
+      raw: src.slice(0, end + lineEnd[0].length),
+      opening,
+      heading: src.slice(headingStart ?? 0, headingEnd ?? 0),
+      closing: src.slice(headingEnd ?? bodyStart, bodyStart),
+      body: src.slice(bodyStart, match.index),
+    };
+  }
+  return null;
+}
+
+/**
+ * Splits tags and `#` marks around the whole heading from its text. The heading
+ * already looks like one, so `<b>` or `<h3>` around it has nothing to add.
+ */
+function unwrapDetailsHeading(heading: string) {
+  let start = 0;
+  let end = heading.length;
+
+  while (true) {
+    const text = heading.slice(start, end);
+    const wrapper =
+      /^\s*<(b|strong|em|i|span|div|p|h[1-6])(?:\s[^>]*)?>([\s\S]*)<\/\1>\s*$/i.exec(
+        text,
+      );
+    if (!wrapper) break;
+    const [, tag, inner] = wrapper;
+    // `<b>One</b> and <b>two</b>` isn't wrapped as a whole.
+    if (new RegExp(`</?${tag}[\\s>]`, "i").test(inner)) break;
+    start += text.indexOf(">") + 1;
+    end = start + inner.length;
+  }
+
+  const [before] = /^\s*(?:#{1,6}[ \t]+)?/.exec(heading.slice(start, end)) ?? [
+    "",
+  ];
+  start += before.length;
+  end = start + heading.slice(start, end).trimEnd().length;
+  return {
+    before: heading.slice(0, start),
+    text: heading.slice(start, end),
+    after: heading.slice(end),
+  };
+}
+
+/** Tags that can be in a heading. Others would end it where they start. */
+const inlineHtmlTags = new Set(
+  "a b br code del em i kbd mark s small span strike strong sub sup u".split(
+    " ",
+  ),
+);
+
+/**
+ * A `<details>` block, with its body read as Markdown. When the heading holds
+ * something that isn't a line of text, such as an image, the whole block is
+ * shown as written.
+ */
+const detailsExtension: TokenizerAndRendererExtension = {
+  name: "details",
+  level: "block",
+  start: (src) => nextLineStart(src, / {0,3}<details[\s>]/),
+  tokenizer(src) {
+    const indent = detailsStartPattern.exec(src)?.[0];
+    if (indent === undefined) return undefined;
+    const parts = splitDetails(src.slice(indent.length));
+    if (!parts) return undefined;
+
+    const { before, text, after } = unwrapDetailsHeading(parts.heading);
+    const markup = text.replace(new RegExp(literalTextPattern, "g"), "");
+    const tags = [
+      ...new Set(
+        [...markup.matchAll(htmlTagPattern)].map(([, tag]) =>
+          tag.toLowerCase(),
+        ),
+      ),
+    ];
+    if (
+      tags.some((tag) => !inlineHtmlTags.has(tag)) ||
+      /!\[|\n[ \t]*\n/.test(markup) ||
+      text.includes("<!--")
+    ) {
+      return { type: "rawMarkdownBlock", raw: indent + parts.raw };
+    }
+
+    const { top } = this.lexer.state;
+    this.lexer.state.top = true;
+    const heading = this.lexer.inline(text);
+    const tokens = this.lexer.blockTokens(parts.body);
+    this.lexer.state.top = top;
+
+    return {
+      type: "details",
+      raw: indent + parts.raw,
+      source: {
+        opening: parts.opening + before,
+        closing: after + parts.closing,
+        tags,
+      } satisfies DetailsSource,
+      heading,
+      tokens,
+    };
+  },
+  renderer(token) {
+    return `<details open ${detailsAttribute}><summary ${detailsSourceAttribute}="${encodeDetailsSource(
+      token.source,
+    )}">${this.parser.parseInline(token.heading)}</summary>\n${this.parser.parse(
+      token.tokens ?? [],
+    )}</details>\n`;
+  },
+  childTokens: ["heading", "tokens"],
 };
 
 // As on GitHub, a backslash right before a pipe always escapes it, even when
@@ -171,7 +365,7 @@ function tokenizeTable(
 
 /** Block parsing that keeps everything in the file visible in rich text. */
 export const richTextBlockExtension: MarkedExtension = {
-  extensions: [rawMarkdownBlockExtension],
+  extensions: [rawMarkdownBlockExtension, detailsExtension],
   tokenizer: { table: tokenizeTable },
 };
 
@@ -452,12 +646,59 @@ export function createMarkedRenderer(options?: MarkdownOptions) {
   return renderer;
 }
 
+/** Markdown for a details block or its heading, or null for anything else. */
+function detailsToMarkdown(content: string, element: Element): string | null {
+  if (element.hasAttribute(detailsAttribute)) {
+    return `\n\n${content.trim()}\n\n</details>\n\n`;
+  }
+  if (!element.hasAttribute(detailsSourceAttribute)) return null;
+
+  const { opening, closing } = decodeDetailsSource(
+    element.getAttribute(detailsSourceAttribute),
+  );
+  const heading = content.trim();
+  const written =
+    heading && !closing
+      ? `${opening}\n<summary>${heading}</summary>`
+      : `${opening}${heading}${closing}`;
+  return `\n\n${written}\n\n`;
+}
+
+const headingMarkTags: Record<string, string[]> = {
+  STRONG: ["strong", "b"],
+  EM: ["em", "i"],
+  CODE: ["code"],
+  S: ["s", "del", "strike"],
+  A: ["a"],
+  BR: ["br"],
+};
+
+/**
+ * GitHub shows Markdown inside `<summary>` as plain text, so formatting the
+ * author wrote there with a tag is saved with the same tag.
+ */
+function detailsHeadingTag(element: Element): string | undefined {
+  const names = headingMarkTags[element.nodeName];
+  const heading = names && element.closest(`[${detailsSourceAttribute}]`);
+  if (!heading) return undefined;
+
+  const { tags } = decodeDetailsSource(
+    heading.getAttribute(detailsSourceAttribute),
+  );
+  return element.nodeName === "BR"
+    ? "br"
+    : names.find((name) => tags.includes(name));
+}
+
 export function createTurndownService(): TurndownService {
   const service = new TurndownService({
     headingStyle: "atx",
     codeBlockStyle: "fenced",
     bulletListMarker: "-",
-    blankReplacement(_content, node) {
+    blankReplacement(content, node) {
+      const details = detailsToMarkdown(content, node as unknown as Element);
+      if (details !== null) return details;
+
       if (node.hasAttribute(rawMarkdownBlockAttribute)) {
         return `\n\n${decodeRawMarkdownBlock(
           node.getAttribute(rawMarkdownBlockAttribute) ?? "",
@@ -630,6 +871,31 @@ export function createTurndownService(): TurndownService {
     },
   });
 
+  service.addRule("details", {
+    filter: (node) =>
+      node.hasAttribute(detailsAttribute) ||
+      node.hasAttribute(detailsSourceAttribute),
+    replacement: (content, node) =>
+      detailsToMarkdown(content, node as Element) ?? content,
+  });
+
+  service.addRule("detailsHeadingHtml", {
+    filter: (node) => detailsHeadingTag(node) !== undefined,
+    replacement(content, node) {
+      const element = node as HTMLElement;
+      const tag = detailsHeadingTag(element);
+      if (tag === "br") return "<br>";
+      if (tag === "code") return `<code>${escapeHtml(content)}</code>`;
+      if (tag !== "a") return `<${tag}>${content}</${tag}>`;
+
+      const href =
+        element.getAttribute("data-markdown-src") ||
+        element.getAttribute("href") ||
+        "";
+      return `<a href="${escapeHtml(href)}">${content}</a>`;
+    },
+  });
+
   service.addRule("rawMarkdownBlock", {
     filter: (node) =>
       node.nodeType === 1 &&
@@ -655,8 +921,12 @@ const turndown = createTurndownService();
  */
 export function normalizeBlockSpacing(md: string): string {
   let normalized = md.replace(/\n{3,}/g, "\n\n");
-  // Remove blank line immediately before a heading.
-  normalized = normalized.replace(/\n\n(#{1,6} )/g, "\n$1");
+  // Remove blank line immediately before a heading. After a details block's
+  // tags it has to stay, or GitHub reads the heading as part of the HTML.
+  normalized = normalized.replace(
+    /(?<!<\/?summary>|<details[^\n>]*>)\n\n(#{1,6} )/gi,
+    "\n$1",
+  );
   // Remove blank line immediately after a heading line.
   normalized = normalized.replace(/(^#{1,6} [^\n]+)\n\n/gm, "$1\n");
   return normalized;
