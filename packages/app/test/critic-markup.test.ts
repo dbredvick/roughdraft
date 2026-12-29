@@ -11,6 +11,9 @@ import {
   criticMarkdownToRenderedHtml,
   editorStateToCriticMarkdown,
   getCommentDescendantIds,
+  getResolution,
+  isResolved,
+  withResolved,
 } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
@@ -282,6 +285,73 @@ describe("CriticMarkup comments", () => {
       expect(typeAndSave(`Cap at ${comment} per room.\n`)).toBe(
         `Edited. Cap at ${comment} per room.\n`,
       );
+    });
+  });
+
+  describe("when the reviewer changes whether a comment is resolved", () => {
+    const formats = {
+      inline: (extra: Record<string, string>) =>
+        `Cap at {==five==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"${Object.entries(
+          extra,
+        )
+          .map(([key, value]) => ` ${key}="${value}"`)
+          .join("")}} per room.\n`,
+      YAML: (extra: Record<string, string>) =>
+        [
+          "Cap at {==five==}{>>Why?<<}{#c1} per room.",
+          "",
+          "---",
+          "comments:",
+          "  c1:",
+          "    by: user",
+          "    at: 2026-12-28T10:00:00.000Z",
+          ...Object.entries(extra).map(
+            ([key, value]) => `    ${key}: ${value}`,
+          ),
+          "",
+        ].join("\n"),
+    };
+
+    function saveWithResolved(markdown: string, resolved: boolean) {
+      const state = criticMarkdownToEditorState(markdown);
+      const comment = state.comments.get("c1");
+      if (!comment) throw new Error("c1 was not read from the document");
+      const comments = new Map(state.comments).set("c1", {
+        ...comment,
+        extraMetadata: withResolved(comment.extraMetadata, resolved),
+      });
+      return editorStateToCriticMarkdown(state.doc, comments, state);
+    }
+
+    describe.each(Object.entries(formats))("with %s details", (_, write) => {
+      it("reads the status and the summary", () => {
+        const { comments } = criticMarkdownToEditorState(
+          write({ status: "resolved", resolved: "Now three." }),
+        );
+        const metadata = comments.get("c1")?.extraMetadata;
+
+        expect(isResolved(metadata)).toBe(true);
+        expect(getResolution(metadata)).toBe("Now three.");
+      });
+
+      it("reopening leaves the comment as if it had never been resolved", () => {
+        expect(
+          saveWithResolved(
+            write({
+              priority: "high",
+              status: "resolved",
+              resolved: "Now three.",
+            }),
+            false,
+          ),
+        ).toBe(write({ priority: "high" }));
+      });
+
+      it("resolving an open comment marks it resolved", () => {
+        expect(saveWithResolved(write({}), true)).toBe(
+          write({ status: "resolved" }),
+        );
+      });
     });
   });
 

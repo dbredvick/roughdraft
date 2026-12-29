@@ -2,6 +2,7 @@ import {
   buildCommentThreads,
   type CriticComment,
   flattenCommentThreads,
+  isResolved,
 } from "./critic-markup";
 
 interface CommentAnchorMeasurement {
@@ -131,6 +132,16 @@ export function getRootThreadIdForCommentId(
   }
 
   return comments.has(commentId) ? commentId : null;
+}
+
+/** Every comment in a thread whose first comment is resolved. */
+export function getResolvedThreadCommentIds(
+  comments: ReadonlyMap<string, CriticComment>,
+): string[] {
+  return [...comments.keys()].filter((commentId) => {
+    const rootId = getRootThreadIdForCommentId(commentId, comments);
+    return rootId !== null && isResolved(comments.get(rootId)?.extraMetadata);
+  });
 }
 
 export function getCommentAnchorMeasurements(

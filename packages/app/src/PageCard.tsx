@@ -15,12 +15,17 @@ import {
   criticMarkdownToEditorState,
   editorStateToCriticMarkdown,
   getCommentDescendantIds,
+  withResolved,
 } from "./critic-markup";
 import {
   type CriticChangeRailItem,
   DocumentReviewRail,
 } from "./DocumentReviewRail";
-import { getPreferredCommentId, parseCommentIds } from "./document-comments";
+import {
+  getPreferredCommentId,
+  getResolvedThreadCommentIds,
+  parseCommentIds,
+} from "./document-comments";
 import { EditorContextMenu } from "./EditorContextMenu";
 import {
   commentHighlightPluginKey,
@@ -579,6 +584,33 @@ function addCommentIdsToCriticChange(
 
   editor.view.dispatch(tr);
   return true;
+}
+
+function setCriticChangeResolved(
+  editor: Editor,
+  changeId: string,
+  resolved: boolean,
+) {
+  const tr = editor.state.tr;
+
+  editor.state.doc.descendants((node, pos) => {
+    for (const mark of node.isText ? node.marks : []) {
+      if (mark.type.name !== "criticChange") continue;
+      if (mark.attrs.changeId !== changeId) continue;
+
+      // Adding a mark replaces the one of the same type already there.
+      tr.addMark(
+        pos,
+        pos + node.nodeSize,
+        mark.type.create({
+          ...mark.attrs,
+          extraMetadata: withResolved(mark.attrs.extraMetadata, resolved),
+        }),
+      );
+    }
+  });
+
+  editor.view.dispatch(tr);
 }
 
 export function shouldDismissCommentThread(target: EventTarget | null) {
@@ -1330,9 +1362,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       editor.state.tr.setMeta(commentHighlightPluginKey, {
         selectedCommentId,
         hoveredCommentId: effectiveHoveredCommentId,
+        resolvedCommentIds: getResolvedThreadCommentIds(comments),
       }),
     );
-  }, [editor, hoveredCommentId, selectedCommentId]);
+  }, [comments, editor, hoveredCommentId, selectedCommentId]);
 
   useEffect(() => {
     if (!editor) return;
@@ -1636,6 +1669,24 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     [emitMarkdownChange],
   );
 
+  const setCommentResolved = useCallback(
+    (commentId: string, resolved: boolean) => {
+      updateComment(commentId, (current) => ({
+        ...current,
+        extraMetadata: withResolved(current.extraMetadata, resolved),
+      }));
+    },
+    [updateComment],
+  );
+
+  const setSuggestionResolved = useCallback(
+    (changeId: string, resolved: boolean) => {
+      if (!editorRef.current) return;
+      setCriticChangeResolved(editorRef.current, changeId, resolved);
+    },
+    [],
+  );
+
   const replyToComment = useCallback(
     (commentId: string) => {
       const currentEditor = editorRef.current;
@@ -1932,6 +1983,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                 }));
               }}
               onReplyComment={replyToComment}
+              onSetCommentResolved={setCommentResolved}
               onSelectComment={selectComment}
               onHoverComment={setHoveredCommentId}
               pendingFocusCommentId={pendingFocusCommentId}
@@ -1998,12 +2050,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             }));
           }}
           onReplyComment={replyToComment}
+          onSetCommentResolved={setCommentResolved}
           onSelectComment={selectComment}
           onFocusComment={focusComment}
           onHoverComment={setHoveredCommentId}
           onAcceptSuggestion={acceptSuggestion}
           onRejectSuggestion={rejectSuggestion}
           onReplySuggestion={replyToSuggestion}
+          onSetSuggestionResolved={setSuggestionResolved}
           onSelectSuggestion={selectSuggestion}
           onFocusSuggestion={focusSuggestion}
           onHoverSuggestion={setHoveredChangeId}

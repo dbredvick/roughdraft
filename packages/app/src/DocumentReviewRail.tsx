@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/react";
-import { Check, Reply, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import {
   type CSSProperties,
   useCallback,
@@ -61,12 +61,14 @@ interface DocumentReviewRailProps {
   onDeleteComment: (commentId: string) => void;
   onUpdateComment: (commentId: string, nextContent: string) => void;
   onReplyComment: (commentId: string) => void;
+  onSetCommentResolved: (commentId: string, resolved: boolean) => void;
   onSelectComment: (commentId: string) => void;
   onFocusComment: (commentId: string) => void;
   onHoverComment: (commentId: string | null) => void;
   onAcceptSuggestion: (changeId: string) => void;
   onRejectSuggestion: (changeId: string) => void;
   onReplySuggestion: (changeId: string) => void;
+  onSetSuggestionResolved: (changeId: string, resolved: boolean) => void;
   onSelectSuggestion: (changeId: string) => void;
   onFocusSuggestion: (changeId: string) => void;
   onHoverSuggestion: (changeId: string | null) => void;
@@ -113,6 +115,7 @@ function getSuggestionRootComment(
     createdAt: suggestion.change.createdAt,
     authorType: suggestion.change.authorType,
     authorId: suggestion.change.authorId,
+    extraMetadata: suggestion.change.extraMetadata,
   };
 }
 
@@ -197,12 +200,14 @@ export function DocumentReviewRail({
   onDeleteComment,
   onUpdateComment,
   onReplyComment,
+  onSetCommentResolved,
   onSelectComment,
   onFocusComment,
   onHoverComment,
   onAcceptSuggestion,
   onRejectSuggestion,
   onReplySuggestion,
+  onSetSuggestionResolved,
   onSelectSuggestion,
   onFocusSuggestion,
   onHoverSuggestion,
@@ -473,11 +478,13 @@ export function DocumentReviewRail({
                   variant="rail"
                   className={cn(!isExpanded && "pointer-events-none")}
                   interactive={isExpanded}
+                  collapseResolved={!isExpanded}
                   selectedCommentId={selectedCommentId}
                   hoveredCommentId={hoveredCommentId}
                   onDeleteComment={onDeleteComment}
                   onUpdateComment={onUpdateComment}
                   onReplyComment={onReplyComment}
+                  onSetCommentResolved={onSetCommentResolved}
                   onSelectComment={onSelectComment}
                   onFocusComment={onFocusComment}
                   onHoverComment={onHoverComment}
@@ -632,16 +639,11 @@ export function DocumentReviewRail({
                       onRejectSuggestion(suggestion.changeId);
                     },
                   },
-                  {
-                    key: "reply",
-                    label: "Reply",
-                    icon: <Reply className="size-3.5" />,
-                    compact: true,
-                    onClick: (event) => {
-                      event.stopPropagation();
-                      onReplySuggestion(suggestion.changeId);
-                    },
-                  },
+                  // Reply while it's open, Reopen once it's resolved. The change
+                  // is still pending in the text either way.
+                  ...defaultActions.filter(
+                    ({ key }) => key === "reply" || key === "reopen",
+                  ),
                 ]
               : defaultActions;
 
@@ -670,6 +672,10 @@ export function DocumentReviewRail({
               <CommentEditorList
                 comments={suggestionThreadComments}
                 variant="rail"
+                collapseResolved={
+                  !isSelected &&
+                  !suggestion.commentIds.includes(selectedCommentId ?? "")
+                }
                 selectedCommentId={
                   selectedCommentId ?? (isSelected ? suggestion.changeId : null)
                 }
@@ -685,6 +691,14 @@ export function DocumentReviewRail({
                   }
 
                   onReplyComment(commentId);
+                }}
+                onSetCommentResolved={(commentId, resolved) => {
+                  if (commentId === suggestion.changeId) {
+                    onSetSuggestionResolved(suggestion.changeId, resolved);
+                    return;
+                  }
+
+                  onSetCommentResolved(commentId, resolved);
                 }}
                 onSelectComment={(commentId) => {
                   if (commentId === suggestion.changeId) {
