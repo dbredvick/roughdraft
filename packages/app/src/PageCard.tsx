@@ -40,12 +40,14 @@ import {
   isReviewable,
   SUGGESTED_PARAGRAPH_SENTINEL,
   selectsText,
+  touchesCode,
 } from "./editor-extensions";
 import { keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
+import { SuggestionHint, type SuggestionHintTarget } from "./SuggestionHint";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
   MarkdownFileConflictError,
@@ -612,6 +614,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   >(null);
   const [newCommentDraftIds, setNewCommentDraftIds] = useState<string[]>([]);
   const [commentDockDismissed, setCommentDockDismissed] = useState(false);
+  const [suggestionHint, setSuggestionHint] =
+    useState<SuggestionHintTarget | null>(null);
+  const hideSuggestionHint = useCallback(() => setSuggestionHint(null), []);
 
   const resolveFileUrl = useCallback(
     (path: string) => backend.resolveFileUrl(path),
@@ -649,6 +654,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
   useEffect(() => {
     interactionModeRef.current = interactionMode;
+    setSuggestionHint(null);
   }, [interactionMode]);
 
   useEffect(() => {
@@ -676,6 +682,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const assets = await Promise.all(
         files.map((file) => backend.saveAsset(file)),
       );
+      if (currentEditor.isDestroyed || interactionModeRef.current !== "editing")
+        return;
       const markdown = assets
         .map((asset, index) => {
           const file = files[index];
@@ -699,6 +707,16 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     },
     [backend, resolveFileUrl, resolveLinkUrl],
   );
+
+  function handleAttachments(files: FileList | undefined, position?: number) {
+    if (!files?.length) return false;
+    if (interactionModeRef.current === "suggesting") {
+      setSuggestionHint({ kind: "attachment", position });
+    } else if (interactionModeRef.current === "editing") {
+      void insertFiles(Array.from(files));
+    }
+    return true;
+  }
 
   const refreshCriticChangesNow = useCallback(() => {
     if (criticChangeFrameRef.current != null) {
@@ -753,47 +771,82 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             event.clipboardData?.setData("text/html", dom.innerHTML);
             event.clipboardData?.setData("text/plain", text);
 
-            const tr = suggestDeletion(
-              view.state,
-              selection.from,
-              selection.to,
-            );
+            const tr = view.state.tr;
+            suggestDeletion(tr, selection.from, selection.to);
             view.dispatch(tr.scrollIntoView());
             return true;
           },
         },
-        handleDrop: (_view, event) => {
-          const files = Array.from(event.dataTransfer?.files ?? []);
-          if (files.length === 0) return false;
-          event.preventDefault();
-          void insertFiles(files);
-          return true;
-        },
-        handlePaste: (view, event, slice) => {
-          const files = Array.from(event.clipboardData?.files ?? []);
-          if (files.length > 0) {
+        handleDrop: (view, event, slice, moved) => {
+          const target = view.posAtCoords({
+            left: event.clientX,
+            top: event.clientY,
+          })?.pos;
+          if (handleAttachments(event.dataTransfer?.files, target)) return true;
+          if (interactionModeRef.current !== "suggesting") return false;
+          if (target === undefined) return true;
+
+          const { doc, selection } = view.state;
+          const dropsInCode = touchesCode(doc, { from: target, to: target });
+          if (dropsInCode || (moved && touchesCode(doc, selection))) {
             event.preventDefault();
-            void insertFiles(files);
+            // The hint opens at the cursor, so bring it to the code.
+            if (dropsInCode) {
+              view.dispatch(
+                view.state.tr.setSelection(TextSelection.create(doc, target)),
+              );
+            }
+            view.focus();
+            setSuggestionHint({ kind: "code" });
             return true;
           }
 
+          // A move is a cut and paste in one undoable transaction.
+          if (moved && target >= selection.from && target <= selection.to)
+            return true;
+          const pasted = getPastedContent(slice);
+          if (!pasted.length || !doc.resolve(target).parent.inlineContent)
+            return true;
+          const tr = view.state.tr;
+          if (moved) suggestDeletion(tr, selection.from, selection.to);
+          const position = tr.mapping.map(target);
+          // A drop stays independently reviewable even beside another addition.
+          insertSuggestion(
+            tr,
+            position,
+            pasted,
+            view.state.schema.marks.criticChange.create(
+              createCriticChange("addition", undefined, {
+                existingChanges: getDocumentCriticChanges(tr.doc),
+              }),
+            ),
+          );
+          view.dispatch(tr.scrollIntoView());
+          view.focus();
+          return true;
+        },
+        handlePaste: (view, event, slice) => {
+          if (handleAttachments(event.clipboardData?.files)) return true;
           if (interactionModeRef.current !== "suggesting") return false;
+          if (touchesCode(view.state.doc, view.state.selection)) {
+            event.preventDefault();
+            setSuggestionHint({ kind: "code" });
+            return true;
+          }
 
           const text = event.clipboardData?.getData("text/plain");
           const isFromEditor = event.clipboardData
             ?.getData("text/html")
             .includes("data-pm-slice");
-          const pasted = isFromEditor
-            ? getPastedContent(slice)
-            : text
-              ? [view.state.schema.text(text)]
-              : [];
-          if (pasted.length === 0) return false;
+          const pasted =
+            isFromEditor || !text
+              ? getPastedContent(slice)
+              : [view.state.schema.text(text)];
+          if (pasted.length === 0) return true;
 
           event.preventDefault();
-
-          const { from, to } = view.state.selection;
-          const { tr } = suggestContent(view.state, from, to, pasted);
+          const { selection, tr } = view.state;
+          suggestContent(tr, selection.from, selection.to, pasted);
           view.dispatch(tr.scrollIntoView());
           return true;
         },
@@ -801,9 +854,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           if (interactionModeRef.current !== "suggesting") return false;
           if (!text) return false;
 
-          const { tr } = suggestContent(view.state, from, to, [
-            view.state.schema.text(text),
-          ]);
+          const tr = view.state.tr;
+          suggestContent(tr, from, to, [view.state.schema.text(text)]);
           view.dispatch(tr.scrollIntoView());
           return true;
         },
@@ -813,9 +865,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           if (event.key === "Enter") {
             event.preventDefault();
 
-            const currentEditor = editorRef.current;
-            if (!currentEditor) return true;
-
             const { selection } = view.state;
             if (!selection.empty) return true;
 
@@ -824,9 +873,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             if ($from.parentOffset !== $from.parent.content.size) return true;
 
             const change = createCriticChange("addition", undefined, {
-              existingChanges: getDocumentCriticChanges(
-                currentEditor.state.doc,
-              ),
+              existingChanges: getDocumentCriticChanges(view.state.doc),
             });
             const mark = view.state.schema.marks.criticChange.create(change);
             const tr = view.state.tr.split(selection.from);
@@ -899,7 +946,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
           event.preventDefault();
 
-          const tr = suggestDeletion(view.state, from, to);
+          const tr = view.state.tr;
+          suggestDeletion(tr, from, to);
+
           const basePos = event.key === "Backspace" ? from : to;
           const mappedPos = tr.mapping.map(basePos, -1);
           tr.setSelection(TextSelection.create(tr.doc, mappedPos));
@@ -1256,7 +1305,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
     if (draftSuggestion.type === "insertion") {
       const { from } = draftSuggestion;
-      const { tr, changeId } = suggestContent(currentEditor.state, from, from, [
+      const { tr } = currentEditor.state;
+      const changeId = suggestContent(tr, from, from, [
         currentEditor.schema.text(nextText),
       ]);
       currentEditor.view.dispatch(tr);
@@ -1700,6 +1750,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               className={cn(contentCardClass, "px-10 py-10 sm:px-14 sm:py-14")}
             >
               <EditorContextMenu
+                interactionMode={interactionMode}
                 editor={editor}
                 backend={backend}
                 resolveLinkUrl={resolveLinkUrl}
@@ -1726,6 +1777,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   <EditorContent editor={editor} />
                 </div>
               </EditorContextMenu>
+              {editor && suggestionHint ? (
+                <SuggestionHint
+                  {...suggestionHint}
+                  editor={editor}
+                  onClose={hideSuggestionHint}
+                />
+              ) : null}
             </div>
           </div>
           {textComments.length > 0 ? (

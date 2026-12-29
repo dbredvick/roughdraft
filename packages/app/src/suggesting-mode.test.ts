@@ -1,9 +1,5 @@
 import { Editor } from "@tiptap/core";
-import {
-  type EditorState,
-  TextSelection,
-  type Transaction,
-} from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import {
   createCriticChange,
@@ -95,7 +91,9 @@ describe("feedback on HTML in the middle of a line", () => {
 function suggestingType(editor: Editor, text: string) {
   const { from, to } = editor.state.selection;
   const content = [editor.schema.text(text)];
-  editor.view.dispatch(suggestContent(editor.state, from, to, content).tr);
+  const { tr } = editor.state;
+  suggestContent(tr, from, to, content);
+  editor.view.dispatch(tr);
 }
 
 /**
@@ -117,7 +115,8 @@ function suggestingBackspace(editor: Editor) {
 
   if (from === to) return;
 
-  const tr = suggestDeletion(state, from, to);
+  const { tr } = state;
+  suggestDeletion(tr, from, to);
   const mappedPos = tr.mapping.map(from, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -146,7 +145,8 @@ function suggestingCtrlBackspace(editor: Editor) {
 
   if (from === to) return;
 
-  const tr = suggestDeletion(state, from, to);
+  const { tr } = state;
+  suggestDeletion(tr, from, to);
   const mappedPos = tr.mapping.map(from, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -172,7 +172,8 @@ function suggestingCtrlDelete(editor: Editor) {
 
   if (from === to) return;
 
-  const tr = suggestDeletion(state, from, to);
+  const { tr } = state;
+  suggestDeletion(tr, from, to);
   const mappedPos = tr.mapping.map(to, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -194,7 +195,8 @@ function suggestingCut(editor: Editor) {
   const from = selection.from;
   const to = selection.to;
 
-  const tr = suggestDeletion(state, from, to);
+  const { tr } = state;
+  suggestDeletion(tr, from, to);
   editor.view.dispatch(tr.scrollIntoView());
 }
 
@@ -563,7 +565,7 @@ describe("suggesting mode in commented text", () => {
   function edit(
     markdown: string,
     place: string,
-    run: (state: EditorState, from: number, to: number) => Transaction,
+    run: (tr: Transaction, from: number, to: number) => void,
   ) {
     const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
     const editor = new Editor({
@@ -575,7 +577,9 @@ describe("suggesting mode in commented text", () => {
     const to = place.indexOf("]");
     expect(editor.state.doc.textContent).toBe(place.replace(/[[\]]/g, ""));
 
-    editor.view.dispatch(run(editor.state, from, to));
+    const { tr } = editor.state;
+    run(tr, from, to);
+    editor.view.dispatch(tr);
     const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
     editor.destroy();
 
@@ -587,11 +591,8 @@ describe("suggesting mode in commented text", () => {
   }
 
   const typeX = (markdown: string, place: string) =>
-    edit(
-      markdown,
-      place,
-      (state, from, to) =>
-        suggestContent(state, from, to, [state.schema.text("X")]).tr,
+    edit(markdown, place, (tr, from, to) =>
+      suggestContent(tr, from, to, [tr.doc.type.schema.text("X")]),
     );
 
   it.each([
@@ -659,38 +660,73 @@ describe("suggesting mode in commented text", () => {
     const deleted =
       "{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={--three--}{s2} four==}{>>How?<<}{c2}\n";
 
-    it("splits a replacement so both comments keep their words", () => {
-      expect(typeX(twoComments, "one [two three] four")).toBe(
+    /** Opens a saved file and rejects every suggestion in it. */
+    const rejectAll = (markdown: string) => {
+      const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
+      const editor = new Editor({
+        element: document.createElement("div"),
+        extensions: createEditorExtensions(""),
+        content: doc,
+      });
+      for (const [, id] of markdown.matchAll(/\{(s\d)\}/g)) {
+        editor.commands.rejectCriticChange(id);
+      }
+      const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
+      editor.destroy();
+      return shorten(saved);
+    };
+
+    it.each([
+      [
+        "part of both",
+        "one [two three] four",
         "{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={~~three~>X~~}{s2} four==}{>>How?<<}{c2}\n",
-      );
+      ],
+      [
+        "part of the first and all of the second",
+        "one [two three four]",
+        "{==one {--two--}{s1}==}{>>Why?<<}{c1} {~~three four~>X~~}{s2}{>>How?<<}{c2}\n",
+      ],
+      [
+        "all of the first and part of the second",
+        "[one two three] four",
+        "{--one two--}{s1}{>>Why?<<}{c1} {=={~~three~>X~~}{s2} four==}{>>How?<<}{c2}\n",
+      ],
+      [
+        "all of both",
+        "[one two three four]",
+        "{--one two--}{s1}{>>Why?<<}{c1} {~~three four~>X~~}{s2}{>>How?<<}{c2}\n",
+      ],
+    ])("splits a replacement of %s, and rejecting it puts both comments back on their own words", (_, place, expected) => {
+      expect(typeX(twoComments, place)).toBe(expected);
+      expect(rejectAll(expected)).toBe(twoComments);
     });
 
     it("splits a deletion so both comments keep their words", () => {
       expect(edit(twoComments, "one [two three] four", suggestDeletion)).toBe(
         deleted,
       );
+      expect(rejectAll(deleted)).toBe(twoComments);
     });
 
     it("starts a second deletion when deleting a character at a time", () => {
-      const deleteForward = (state: EditorState, from: number, to: number) => {
-        let next = state;
-        const all = state.tr;
-        for (let position = from; position < to; position += 1) {
-          const tr = suggestDeletion(next, position, position + 1);
-          for (const step of tr.steps) all.step(step);
-          next = next.apply(tr);
-        }
-        return all;
-      };
-
-      expect(edit(twoComments, "one [two three] four", deleteForward)).toBe(
-        deleted,
-      );
+      expect(
+        edit(twoComments, "one [two three] four", (tr, from, to) => {
+          for (let position = from; position < to; position += 1) {
+            suggestDeletion(tr, position, position + 1);
+          }
+        }),
+      ).toBe(deleted);
     });
 
-    it("keeps one deletion when both comments are deleted whole", () => {
-      expect(edit(twoComments, "[one two three four]", suggestDeletion)).toBe(
-        "{--one two three four--}{s1}{>>Why?<<}{c1}{>>How?<<}{c2}\n",
+    it("splits once for each further comment", () => {
+      expect(
+        typeX(
+          "{==one==}{>>A<<}{c1} and {==two==}{>>B<<}{c2} {==three==}{>>C<<}{c3} four\n",
+          "[one and two three four]",
+        ),
+      ).toBe(
+        "{--one and--}{s1}{>>A<<}{c1} {--two--}{s2}{>>B<<}{c2} {~~three four~>X~~}{s3}{>>C<<}{c3}\n",
       );
     });
   });

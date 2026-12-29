@@ -3,11 +3,7 @@ import {
   type Mark as ProseMirrorMark,
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
-import {
-  type EditorState,
-  TextSelection,
-  type Transaction,
-} from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { type CriticChangeAttrs, createCriticChange } from "./critic-markup";
 import { isReviewable } from "./editor-extensions";
 
@@ -103,14 +99,6 @@ interface Range {
   to: number;
 }
 
-/** The comments on the text at both sides of `position`. */
-function getCommentIdsAcross(doc: ProseMirrorNode, position: number) {
-  const { nodeBefore, nodeAfter } = doc.resolve(position);
-  const before: string[] = findCommentMark(nodeBefore)?.attrs.commentIds ?? [];
-  const after: string[] = findCommentMark(nodeAfter)?.attrs.commentIds ?? [];
-  return before.filter((id) => after.includes(id));
-}
-
 /**
  * A suggestion is saved inside one highlight, and highlights can't overlap. So
  * a range that runs out of one comment and into another is split where the
@@ -121,22 +109,22 @@ function splitBetweenComments(
   { from, to }: Range,
 ): Range[] {
   const splits: number[] = [];
+  let covered: string[] = [];
 
-  doc.nodesBetween(from, to, (block, pos) => {
-    if (!block.isTextblock) return;
-    const start = Math.max(from, pos + 1);
-    const end = Math.min(to, pos + 1 + block.content.size);
-    const entering = getCommentIdsAcross(doc, start);
-    const leaving = getCommentIdsAcross(doc, end);
-    if (entering.every((id) => leaving.includes(id))) return;
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isInline) {
+      covered = [];
+      return;
+    }
 
-    const next = leaving.filter((id) => !entering.includes(id));
-    let split: number | null = null;
-    doc.nodesBetween(start, end, (node, nodePos) => {
-      const ids: string[] = findCommentMark(node)?.attrs.commentIds ?? [];
-      if (next.some((id) => ids.includes(id))) split ??= nodePos;
-    });
-    if (split !== null && split > start) splits.push(split);
+    const ids: string[] = findCommentMark(node)?.attrs.commentIds ?? [];
+    const entersComment = ids.some((id) => !covered.includes(id));
+    const leftComment = covered.some((id) => !ids.includes(id));
+    if (entersComment && leftComment) {
+      splits.push(pos);
+      covered = [];
+    }
+    covered = [...covered, ...ids];
   });
 
   return [from, ...splits].map((start, index) => ({
@@ -235,35 +223,32 @@ function deleteSuggestedInsertions(
 }
 
 /** Deleting or cutting in suggesting mode. */
-export function suggestDeletion(
-  state: EditorState,
-  from: number,
-  to: number,
-): Transaction {
-  const { tr } = state;
+export function suggestDeletion(tr: Transaction, from: number, to: number) {
   const range = deleteSuggestedInsertions(tr, { from, to });
-  if (!range.hasOriginal) return tr;
+  if (!range.hasOriginal) return;
 
   for (const removal of createRemovals(tr.doc, range, "deletion")) {
     addChangeMark(
       tr,
       removal,
       findDeletionToJoin(tr.doc, removal) ??
-        state.schema.marks.criticChange.create(removal.change),
+        tr.doc.type.schema.marks.criticChange.create(removal.change),
     );
   }
-  return tr;
 }
 
-/** Typing or pasting in suggesting mode, over a range or at a caret. */
+/**
+ * Typing or pasting in suggesting mode, over a range or at a caret. Returns the
+ * id of the suggestion that holds the content.
+ */
 export function suggestContent(
-  state: EditorState,
+  tr: Transaction,
   from: number,
   to: number,
   content: ProseMirrorNode[],
-): { tr: Transaction; changeId: string } {
-  const { doc, tr } = state;
-  const criticMarkType = state.schema.marks.criticChange;
+): string {
+  const { doc } = tr;
+  const criticMarkType = doc.type.schema.marks.criticChange;
   const range = deleteSuggestedInsertions(tr, { from, to });
 
   if (range.hasOriginal) {
@@ -280,7 +265,7 @@ export function suggestContent(
         criticMarkType.create({ ...change, kind: "substitution-new" }),
       );
     }
-    return { tr, changeId };
+    return changeId;
   }
 
   // Read from the document as it was: the text just removed can be all there
@@ -295,5 +280,5 @@ export function suggestContent(
       }),
     );
   insertSuggestion(tr, from, content, changeMark, { doc, position: from });
-  return { tr, changeId: changeMark.attrs.changeId };
+  return changeMark.attrs.changeId;
 }

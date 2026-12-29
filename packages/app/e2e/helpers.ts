@@ -67,49 +67,47 @@ export async function appendInCodeEditor(page: Page, text: string) {
 /** Selects `text`, or everything from it through `endText` further on. */
 export async function selectRichText(page: Page, text: string, endText = text) {
   await richTextEditor(page).focus();
-  await page.evaluate(
-    ([startText, endText]) => {
-      const editor = document.querySelector(".ProseMirror");
-      if (!editor) {
-        throw new Error("Could not find rich-text editor");
-      }
+  return richTextPoint(page, text, { endText, select: true });
+}
 
+// Measuring a drop target must not move the selection or its floating menu.
+export function richTextPoint(
+  page: Page,
+  text: string,
+  { endText = text, select = false } = {},
+) {
+  return richTextEditor(page).evaluate(
+    (editor, { startText, endText, select }) => {
       const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
       let node = walker.nextNode();
       let started = false;
-
       while (node) {
-        const start = started
-          ? -1
-          : (node.textContent?.indexOf(startText) ?? -1);
+        const content = node.textContent ?? "";
+        const start = started ? 0 : content.indexOf(startText);
         if (start >= 0) {
-          range.setStart(node, start);
+          if (!started) range.setStart(node, start);
           started = true;
+          const end = content.indexOf(endText, start);
+          if (end >= 0) {
+            range.setEnd(node, end + endText.length);
+            if (select) {
+              const selection = window.getSelection();
+              selection?.removeAllRanges();
+              selection?.addRange(range);
+              document.dispatchEvent(
+                new Event("selectionchange", { bubbles: true }),
+              );
+            }
+            const rect = range.getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+          }
         }
-
-        const end = started
-          ? (node.textContent?.indexOf(endText, Math.max(start, 0)) ?? -1)
-          : -1;
-        if (end >= 0) {
-          range.setEnd(node, end + endText.length);
-
-          const selection = window.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-
-          document.dispatchEvent(
-            new Event("selectionchange", { bubbles: true }),
-          );
-          return;
-        }
-
         node = walker.nextNode();
       }
-
       throw new Error(`Could not find text "${started ? endText : startText}"`);
     },
-    [text, endText] as const,
+    { startText: text, endText, select },
   );
 }
 

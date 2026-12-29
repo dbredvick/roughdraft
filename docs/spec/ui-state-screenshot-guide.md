@@ -193,7 +193,10 @@ comments:
 | Editor | Selection menu | Select text in rich editor | `selection-menu` | Capture formatting buttons and comment/suggestion actions. |
 | Editor | Selection menu on suggestion | Select existing suggestion text | `selection-menu-action-accept-suggestion`, `selection-menu-action-reject-suggestion` | Requires review fixture. |
 | Editor | Link popover | Click a link or choose Link from selection menu | `link-popover`, `link-url-input`, `link-action-open`, `link-action-delete` | Use the plain fixture link, then the linked code and the linked badge. Linked code takes the link color, and the badge stays inside its line. |
-| Editor | Context menu | Right-click in rich editor | `editor-context-menu` | Capture comment, suggestion, paste, and paste-markdown actions. |
+| Editor | Context menu | Right-click in rich editor | `editor-context-menu` | Paste is available in Suggesting and Editing. Paste Markdown is available only in Editing. Both are disabled in Viewing. |
+| Editor | Clipboard access denied | Block clipboard access and choose Paste | `editor-context-menu-paste-error` | The menu suggests using the keyboard and the selected word stays ready to replace. |
+| Editor | Pasting into code | In Suggesting, right-click a selected word inside a fence and choose Paste | `code-suggestion-hint` | The hint appears below the selection. The code stays unchanged. |
+| Editor | Adding an attachment | In Suggesting, paste a screenshot over selected prose or drop a file elsewhere in the editor | `attachment-suggestion-hint` | The hint points to the selection or drop site and explains how to add files in Editing. The selected words stay intact. |
 | Review rail | Comments | Open review fixture in rich mode | `document-review-rail`, `comment-thread-root` | Thread containers use `data-comment-thread-container="true"`. |
 | Review rail | Suggestions | Open review fixture in rich mode | `suggestion-thread-s1`, `suggestion-thread-s2`, `suggestion-thread-s3` | Thread containers use `data-suggestion-thread-container="true"`. |
 | Review rail | Suggestion inside commented text | Comment on a sentence, then type over a word in it | `suggestion-thread-s1`, `comment-thread-root` | The comment and the replacement each have a card. Replying to the replacement adds to its card only. |
