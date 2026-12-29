@@ -1513,6 +1513,45 @@ describe("leaving the blocks a reader didn't touch alone", () => {
     );
   });
 
+  describe("with text that looks like a link definition", () => {
+    const source = "See [guide].\n\nOne\n\nTwo\n\n- Three\n  - Four\n";
+    const definition = paragraph("[guide]: /new");
+
+    it.each<[string, (content: JSONContent[]) => void, string]>([
+      [
+        "a new last paragraph",
+        (content) => content.push(definition),
+        `${source}\n\\[guide]: /new\n`,
+      ],
+      [
+        "a rewritten paragraph",
+        (content) => content.splice(2, 1, definition),
+        source.replace("Two", "\\[guide]: /new"),
+      ],
+      [
+        "the label of a nested list",
+        (content) => content[3].content?.[0].content?.splice(0, 1, definition),
+        source.replace("Three", "\\[guide]: /new"),
+      ],
+    ])("keeps it as text in %s", (_name, edit, expected) => {
+      const saved = save(source, (doc) => edit(doc.content ?? []));
+      expect(saved).toBe(expected);
+      const { doc } = criticMarkdownToEditorState(saved);
+      expect(textOf(doc)).toContain("[guide]: /new");
+      expect(JSON.stringify(doc)).not.toContain('"link"');
+    });
+  });
+
+  it.each([
+    ["between paragraphs", "Two\n\n[guide]: /old\n\nThree", 2],
+    ["in a list", "- Two\n\n  [guide]: /old", 1],
+  ])("keeps a link definition when the text around it is deleted, %s", (_name, text, count) => {
+    const source = `See [guide].\n\nOne\n\n${text}\n\nFour\n`;
+    expect(save(source, (doc) => doc.content?.splice(2, count))).toBe(
+      "See [guide].\n\nOne\n\n[guide]: /old\n\nFour\n",
+    );
+  });
+
   it.each([4, 5, 6])("shows and keeps a level %i heading", (level) => {
     const marks = "#".repeat(level);
     const source = `${marks} Title\n\nWrapped\ntext.\n`;

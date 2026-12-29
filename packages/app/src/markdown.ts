@@ -1250,6 +1250,28 @@ function escapeTagStarts(text: string): string {
   return text.replace(tagStartPattern, "$1$1\\<");
 }
 
+/** Link definitions such as `[guide]: ./guide.md`, which the editor doesn't show. */
+export function findLinkDefinitions(markdown: string): string[] {
+  const definitions: string[] = [];
+  if (markdown.includes("]:")) {
+    marked.walkTokens(Lexer.lex(markdown), (token) => {
+      if (token.type === "def") definitions.push(token.raw.trim());
+    });
+  }
+  return definitions;
+}
+
+/**
+ * Text that looks like a link definition would vanish from the page, and turn
+ * `[guide]` into a link wherever else it is in the file.
+ */
+function escapeLinkDefinitions(text: string): string {
+  if (!text.includes("]:")) return text;
+  return Lexer.lex(text)
+    .map(({ type, raw }) => (type === "def" ? raw.replace("[", "\\[") : raw))
+    .join("");
+}
+
 /** Attributes in the order given, leaving out those with no value. */
 function writeAttributes(attributes: Record<string, string | null>): string {
   return Object.entries(attributes)
@@ -1422,12 +1444,15 @@ export function createTurndownService(): TurndownService {
       (node.nodeName === "UL" || node.nodeName === "OL") && isInListItem(node),
     replacement: (content) => `\n${content}\n`,
   });
-  service.addRule("compactNestedListLabel", {
-    filter: (node) =>
-      node.nodeName === "P" &&
-      isInListItem(node) &&
-      /^[OU]L$/.test(node.nextElementSibling?.nodeName ?? ""),
-    replacement: (content) => `\n\n${content}\n`,
+  service.addRule("paragraph", {
+    filter: "p",
+    replacement(content, node) {
+      const isNestedListLabel =
+        isInListItem(node) &&
+        /^[OU]L$/.test(node.nextElementSibling?.nodeName ?? "");
+      const text = escapeLinkDefinitions(content);
+      return `\n\n${text}${isNestedListLabel ? "\n" : "\n\n"}`;
+    },
   });
 
   // Asked for every cell, which is slow to look up each time in a large table.

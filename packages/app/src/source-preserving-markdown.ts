@@ -10,7 +10,7 @@ import {
   hasCommentAcrossCode,
   serializeReviewEndmatter,
 } from "./critic-markup";
-import { textElementTag } from "./markdown";
+import { findLinkDefinitions, textElementTag } from "./markdown";
 
 type EditorState = ReturnType<typeof criticMarkdownToEditorState>;
 
@@ -406,7 +406,11 @@ export function createSourcePreservingSerializer(
     return regions;
   };
 
-  /** Writes a region, or returns null if it only makes sense with more text. */
+  /**
+   * Writes a region, or returns null if it only makes sense with more text.
+   * Its link definitions stay, as links elsewhere can depend on them and the
+   * reader can't see that they are there.
+   */
   const writeRegion = (
     { from, to, nodes }: Region,
     comments: Map<string, CriticComment>,
@@ -426,6 +430,7 @@ export function createSourcePreservingSerializer(
       );
 
     let markdown = "";
+    const definitions = findLinkDefinitions(body.slice(start, end));
     const own = before.slice(
       blocks[from]?.fromNode ?? 0,
       blocks[to - 1]?.toNode ?? 0,
@@ -439,6 +444,8 @@ export function createSourcePreservingSerializer(
       start = previous?.end ?? next.start;
       end = start;
       markdown = previous ? `\n\n${markdown}` : `${markdown}\n\n`;
+    } else if (canCutOut && nodes.every(isEmptyParagraph) && definitions[0]) {
+      markdown = definitions.join("\n");
     } else if (canCutOut && nodes.every(isEmptyParagraph)) {
       // One of the gaps around the deleted text goes with it.
       const gapStart = previous?.end ?? 0;
@@ -457,6 +464,9 @@ export function createSourcePreservingSerializer(
         { ...state, comments: original.comments },
         endmatter && (nextEndmatter ?? endmatter),
       )({ type: "doc", content: nodes }, comments).replace(/\n$/, "");
+      const kept = findLinkDefinitions(markdown);
+      const lost = definitions.filter((text) => !kept.includes(text));
+      if (lost.length > 0) markdown += `\n\n${lost.join("\n")}`;
     }
 
     const between = (content: JSONContent[]) =>
