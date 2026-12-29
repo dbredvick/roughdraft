@@ -79,7 +79,13 @@ Highlighted text MAY contain suggestions, each with its own metadata:
 {==Use one {++two++}{#s1} three.==}{>>Is this the right order?<<}{#c1}
 ```
 
-Implementations MUST keep all of the highlighted text and read the suggestions inside it as they would anywhere else. A comment on a suggestion alone follows the suggestion directly, without a highlight.
+Implementations MUST keep all of the highlighted text and read the suggestions inside it as they would anywhere else. A comment on a suggestion alone follows the suggestion directly, without a highlight. That includes a suggestion inside highlighted text:
+
+```markdown
+{==Use one {++two++}{#s1}{>>Is two needed?<<}{#c2} three.==}{>>Is this the right order?<<}{#c1}
+```
+
+Writers SHOULD write a comment once, with one highlight around all of its text, even when suggestions or replies are added inside it.
 
 A standalone highlight is valid CriticMarkup. Roughdraft 0.1 reserves it as review syntax, but standalone highlights are not required to produce a review-thread item unless an implementation explicitly supports highlight-only annotations.
 

@@ -63,6 +63,15 @@ export function isReviewable(node: ProseMirrorNode): boolean {
   return node.isText || node.type.name === "image";
 }
 
+function readCommentIds(element: Element): string[] {
+  try {
+    const ids = JSON.parse(element.getAttribute("data-comment-ids") ?? "[]");
+    return Array.isArray(ids) ? ids : [];
+  } catch {
+    return [];
+  }
+}
+
 const CommentRef = Mark.create({
   name: "commentRef",
   priority: 1100,
@@ -73,16 +82,18 @@ const CommentRef = Mark.create({
     return {
       commentIds: {
         default: [],
+        // Text has one mark for all of its comments, so a comment on part of
+        // a commented text also names the ones around it.
         parseHTML: (element) => {
-          const ids = element.getAttribute("data-comment-ids");
-
-          if (!ids) return [];
-
-          try {
-            return JSON.parse(ids);
-          } catch {
-            return [];
+          const commentIds = new Set<string>();
+          for (
+            let anchor: Element | null | undefined = element;
+            anchor;
+            anchor = anchor.parentElement?.closest("[data-comment-ids]")
+          ) {
+            for (const id of readCommentIds(anchor)) commentIds.add(id);
           }
+          return [...commentIds];
         },
         renderHTML: (attributes) =>
           attributes.commentIds?.length

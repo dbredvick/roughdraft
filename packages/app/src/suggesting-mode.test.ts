@@ -2,8 +2,13 @@ import { Editor } from "@tiptap/core";
 import type { Mark as ProseMirrorMark } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
-import { createCriticChange } from "./critic-markup";
+import {
+  createCriticChange,
+  criticMarkdownToEditorState,
+  editorStateToCriticMarkdown,
+} from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
+import { suggestContent } from "./suggesting-mode";
 
 /**
  * Helper: build a tiptap Editor in JSDOM with the standard Roughdraft
@@ -20,45 +25,11 @@ function createTestEditor(html?: string): Editor {
   });
 }
 
-/**
- * Helper: simulate one character of text input in suggesting mode.
- *
- * Mirrors the `handleTextInput` logic in PageCard.tsx — when the cursor
- * is a collapsed caret the character is wrapped in an addition mark that
- * reuses an adjacent addition/substitution-new mark when possible.
- */
-function suggestingTypeChar(editor: Editor, char: string) {
-  const { state } = editor.view;
-  const from = state.selection.from;
-  const to = state.selection.to;
-  const tr = state.tr;
-  const markType = state.schema.marks.criticChange;
-
-  const isReusable = (m: ProseMirrorMark) =>
-    m.type === markType &&
-    (m.attrs.kind === "addition" || m.attrs.kind === "substitution-new");
-
-  const $pos = state.doc.resolve(from);
-  const reusableMark =
-    $pos.nodeBefore?.marks.find(isReusable) ??
-    $pos.nodeAfter?.marks.find(isReusable) ??
-    null;
-
-  if (from !== to) {
-    throw new Error("suggestingTypeChar does not support range selections");
-  }
-
-  const mark =
-    reusableMark ??
-    markType.create(
-      createCriticChange("addition", undefined, {
-        existingChanges: [],
-      }),
-    );
-
-  tr.insert(from, state.schema.text(char, [mark]));
-  tr.setSelection(TextSelection.create(tr.doc, from + char.length));
-  editor.view.dispatch(tr);
+/** Types over the selection, or at the caret, in suggesting mode. */
+function suggestingType(editor: Editor, text: string) {
+  const { from, to } = editor.state.selection;
+  const content = [editor.schema.text(text)];
+  editor.view.dispatch(suggestContent(editor.state, from, to, content).tr);
 }
 
 /**
@@ -321,89 +292,6 @@ function suggestingCut(editor: Editor) {
   editor.view.dispatch(tr.scrollIntoView());
 }
 
-/**
- * Helper: simulate type-with-selection in suggesting mode.
- *
- * Mirrors the handleTextInput logic from PageCard.tsx when from !== to.
- * Addition/substitution-new text is truly deleted; original text gets
- * substitution-old mark.
- */
-function suggestingTypeWithSelection(editor: Editor, text: string) {
-  const { state } = editor.view;
-  const { selection } = state;
-  const from = selection.from;
-  const to = selection.to;
-  const tr = state.tr;
-  const criticMarkType = state.schema.marks.criticChange;
-
-  const isAdditionKind = (m: ProseMirrorMark) =>
-    m.type === criticMarkType &&
-    (m.attrs.kind === "addition" || m.attrs.kind === "substitution-new");
-
-  type Segment = { from: number; to: number; isAddition: boolean };
-  const segments: Segment[] = [];
-  state.doc.nodesBetween(from, to, (node, pos) => {
-    if (!node.isText) return;
-    const segFrom = Math.max(pos, from);
-    const segTo = Math.min(pos + node.nodeSize, to);
-    if (segFrom >= segTo) return;
-    const isAdd = node.marks.some(isAdditionKind);
-    const prev = segments[segments.length - 1];
-    if (prev && prev.isAddition === isAdd && prev.to === segFrom) {
-      prev.to = segTo;
-    } else {
-      segments.push({ from: segFrom, to: segTo, isAddition: isAdd });
-    }
-  });
-
-  const hasOriginalText = segments.some((s) => !s.isAddition);
-
-  if (hasOriginalText) {
-    const oldChange = createCriticChange("substitution-old", undefined, {
-      existingChanges: [],
-    });
-    const newMark = criticMarkType.create({
-      ...oldChange,
-      kind: "substitution-new",
-    });
-
-    for (const seg of [...segments].reverse()) {
-      if (seg.isAddition) {
-        tr.delete(seg.from, seg.to);
-      } else {
-        tr.addMark(seg.from, seg.to, criticMarkType.create(oldChange));
-      }
-    }
-
-    const insertPos = tr.mapping.map(to, -1);
-    tr.insert(insertPos, state.schema.text(text, [newMark]));
-    tr.setSelection(TextSelection.create(tr.doc, insertPos + text.length));
-  } else {
-    for (const seg of [...segments].reverse()) {
-      tr.delete(seg.from, seg.to);
-    }
-    const insertPos = tr.mapping.map(from, -1);
-
-    const isReusable = (m: ProseMirrorMark) =>
-      m.type === criticMarkType &&
-      (m.attrs.kind === "addition" || m.attrs.kind === "substitution-new");
-    const $pos = state.doc.resolve(from);
-    const reusableMark =
-      $pos.nodeBefore?.marks.find(isReusable) ??
-      $pos.nodeAfter?.marks.find(isReusable) ??
-      null;
-    const mark =
-      reusableMark ??
-      criticMarkType.create(
-        createCriticChange("addition", undefined, { existingChanges: [] }),
-      );
-    tr.insert(insertPos, state.schema.text(text, [mark]));
-    tr.setSelection(TextSelection.create(tr.doc, insertPos + text.length));
-  }
-
-  editor.view.dispatch(tr.scrollIntoView());
-}
-
 function getMarks(editor: Editor): Array<{ text: string; kind: string }> {
   const marks: Array<{ text: string; kind: string }> = [];
   editor.state.doc.descendants((node) => {
@@ -426,7 +314,7 @@ describe("suggesting mode type-over inside an insertion", () => {
     );
 
     for (const char of " threr") {
-      suggestingTypeChar(editor, char);
+      suggestingType(editor, char);
     }
     expect(editor.state.doc.textContent).toBe("Hello threr world");
 
@@ -436,7 +324,7 @@ describe("suggesting mode type-over inside an insertion", () => {
       ),
     );
 
-    suggestingTypeWithSelection(editor, "ere");
+    suggestingType(editor, "ere");
 
     expect(editor.state.doc.textContent).toBe("Hello there world");
 
@@ -461,7 +349,7 @@ describe("suggesting mode type-over inside an insertion", () => {
       ),
     );
 
-    suggestingTypeWithSelection(editor, "planet");
+    suggestingType(editor, "planet");
 
     expect(editor.state.doc.textContent).toBe("Hello worldplanet");
 
@@ -484,7 +372,7 @@ describe("suggesting mode backspace inside an insertion", () => {
 
     // Type " there" in suggesting mode → creates an addition mark
     for (const char of " there") {
-      suggestingTypeChar(editor, char);
+      suggestingType(editor, char);
     }
 
     // Verify the addition mark exists
@@ -571,7 +459,7 @@ describe("suggesting mode backspace inside an insertion", () => {
     );
 
     // Type "X" in suggesting mode
-    suggestingTypeChar(editor, "X");
+    suggestingType(editor, "X");
     expect(editor.state.doc.textContent).toBe("HelloX world");
 
     // Backspace "X" — should completely remove it
@@ -658,7 +546,7 @@ describe("Cut in suggesting mode should delete addition text, not mark it", () =
       editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 6)),
     );
     for (const char of " new") {
-      suggestingTypeChar(editor, char);
+      suggestingType(editor, char);
     }
     expect(editor.state.doc.textContent).toBe("Hello new world");
 
@@ -691,7 +579,7 @@ describe("Cut in suggesting mode should delete addition text, not mark it", () =
       editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 6)),
     );
     for (const char of " new") {
-      suggestingTypeChar(editor, char);
+      suggestingType(editor, char);
     }
     expect(editor.state.doc.textContent).toBe("Hello new world");
 
@@ -728,7 +616,7 @@ describe("Type-with-selection should delete addition text, not mark as substitut
       editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 6)),
     );
     for (const char of " new") {
-      suggestingTypeChar(editor, char);
+      suggestingType(editor, char);
     }
     expect(editor.state.doc.textContent).toBe("Hello new world");
 
@@ -740,7 +628,7 @@ describe("Type-with-selection should delete addition text, not mark as substitut
     );
 
     // Type " replaced" over the selection
-    suggestingTypeWithSelection(editor, " replaced");
+    suggestingType(editor, " replaced");
 
     // The addition text should be replaced, not marked as substitution-old
     const marks = getMarks(editor);
@@ -751,5 +639,93 @@ describe("Type-with-selection should delete addition text, not mark as substitut
     expect(editor.state.doc.textContent).toContain("replaced");
 
     editor.destroy();
+  });
+});
+
+describe("suggesting mode in commented text", () => {
+  const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
+  // Items are written {s1} or {c2 re="s1"} here, and in full in the file.
+  const expand = (markdown: string) =>
+    markdown.replace(/\{([sc]\d)( re="\w+")?\}/g, `{id="$1" ${by}$2}`);
+  const shorten = (markdown: string) =>
+    markdown.replace(
+      /\{id="(\w+)" by="user" at="[^"]+"( re="\w+")?\}/g,
+      "{$1$2}",
+    );
+
+  /** Types X over the text between the brackets, or at the caret in `[]`. */
+  function typeX(markdown: string, place: string) {
+    const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
+    const editor = new Editor({
+      element: document.createElement("div"),
+      extensions: createEditorExtensions(""),
+      content: doc,
+    });
+    const from = place.indexOf("[") + 1;
+    const to = place.indexOf("]");
+    expect(editor.state.doc.textContent).toBe(place.replace(/[[\]]/g, ""));
+
+    const content = [editor.schema.text("X")];
+    editor.view.dispatch(suggestContent(editor.state, from, to, content).tr);
+    const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
+    editor.destroy();
+
+    const reread = criticMarkdownToEditorState(saved);
+    expect(editorStateToCriticMarkdown(reread.doc, reread.comments)).toBe(
+      saved,
+    );
+    return shorten(saved);
+  }
+
+  it.each([
+    [
+      "a new insertion",
+      "{==Use one two.==}{>>Why?<<}{c1}\n",
+      "Use one[] two.",
+      "{==Use one{++X++}{s1} two.==}{>>Why?<<}{c1}\n",
+    ],
+    [
+      "a replacement of its last word",
+      "Use {==one two==}{>>Why?<<}{c1} three.\n",
+      "Use one [two] three.",
+      "Use {==one {~~two~>X~~}{s1}==}{>>Why?<<}{c1} three.\n",
+    ],
+    [
+      "a replacement that starts before it",
+      "Use {==one two==}{>>Why?<<}{c1} three.\n",
+      "[Use one] two three.",
+      "{=={~~Use one~>X~~}{s1} two==}{>>Why?<<}{c1} three.\n",
+    ],
+    [
+      "more text in a suggestion that has a reply",
+      '{==Use {++one++}{s1}{>>Sure<<}{c2 re="s1"} two.==}{>>Why?<<}{c1}\n',
+      "Use one[] two.",
+      '{==Use {++oneX++}{s1}{>>Sure<<}{c2 re="s1"} two.==}{>>Why?<<}{c1}\n',
+    ],
+    [
+      "a suggestion typed over from start to end",
+      '{==Use {++one++}{s1}{>>Sure<<}{c2 re="s1"} two.==}{>>Why?<<}{c1}\n',
+      "Use [one] two.",
+      '{==Use {++X++}{s1}{>>Sure<<}{c2 re="s1"} two.==}{>>Why?<<}{c1}\n',
+    ],
+  ])("writes the comment once around %s", (_, markdown, place, expected) => {
+    expect(typeX(markdown, place)).toBe(expected);
+  });
+
+  it("leaves text typed at the edge of a comment out of it", () => {
+    expect(typeX("Use {==one==}{>>Why?<<}{c1} two.\n", "Use one[] two.")).toBe(
+      "Use {==one==}{>>Why?<<}{c1}{++X++}{s1} two.\n",
+    );
+  });
+
+  it("writes both comments once when a replacement runs from one to the other", () => {
+    expect(
+      typeX(
+        "{==one two==}{>>Why?<<}{c1} {==three four==}{>>How?<<}{c2}\n",
+        "one [two three] four",
+      ),
+    ).toBe(
+      "{==one {~~two three~>X~~}{s1}==}{>>Why?<<}{c1} {==four==}{>>How?<<}{c2}\n",
+    );
   });
 });

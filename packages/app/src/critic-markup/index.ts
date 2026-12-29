@@ -1632,12 +1632,95 @@ export function editorStateToCriticMarkdown(
   );
 }
 
+function getMarkAttrs(node: JSONContent, type: string) {
+  return node.marks?.find((mark) => mark.type === type)?.attrs;
+}
+
+/**
+ * The editor gives each piece of text one list of its comments, so a comment on
+ * a suggestion breaks up the list of a wider comment around it. Give the
+ * suggestion's own comments a mark inside the wider one, which then stays in
+ * one piece and is written once.
+ */
+function nestSuggestionComments(
+  node: JSONContent,
+  comments: ReadonlyMap<string, CriticComment>,
+): JSONContent {
+  const content = node.content;
+  if (!content) return node;
+  if (!content.some((child) => getMarkAttrs(child, "commentRef"))) {
+    return {
+      ...node,
+      content: content.map((child) => nestSuggestionComments(child, comments)),
+    };
+  }
+
+  // A suggestion is written as one piece, so a comment on any of it is on all
+  // of it. A comment without a highlight is a piece of its own as well.
+  const pieces: Array<{ key: unknown; nodes: JSONContent[]; ids: string[] }> =
+    [];
+  for (const child of content) {
+    const key =
+      getMarkAttrs(child, "criticChange")?.changeId ??
+      (child.text === unanchoredCommentSentinel ? child : null);
+    const ids = (
+      (getMarkAttrs(child, "commentRef")?.commentIds ?? []) as string[]
+    ).filter((id) => comments.has(id));
+    const previous = pieces.at(-1);
+    if (key && previous && previous.key === key) {
+      previous.nodes.push(child);
+      previous.ids = [...new Set([...previous.ids, ...ids])];
+    } else {
+      pieces.push({ key, nodes: [child], ids });
+    }
+  }
+
+  let lastShared: string[] = [];
+  return {
+    ...node,
+    content: pieces.flatMap(({ key, nodes, ids }, index) => {
+      const before = pieces[index - 1]?.ids ?? [];
+      const after = pieces[index + 1]?.ids ?? [];
+      let shared = ids;
+      let own: string[] = [];
+      if (key) {
+        own = ids.filter((id) => !before.includes(id) && !after.includes(id));
+        shared = ids.filter((id) => before.includes(id));
+        // Highlights can't overlap. Where one comment ends on a suggestion and
+        // another starts on it, the second starts after it instead.
+        if (shared.every((id) => after.includes(id))) {
+          shared = ids.filter((id) => !own.includes(id));
+        }
+      }
+      // Neighbors with the same comments only join up if the order matches.
+      if (
+        shared.length === lastShared.length &&
+        shared.every((id) => lastShared.includes(id))
+      ) {
+        shared = lastShared;
+      }
+      lastShared = shared;
+
+      const commentMarks = [shared, own]
+        .filter((commentIds) => commentIds.length > 0)
+        .map((commentIds) => ({ type: "commentRef", attrs: { commentIds } }));
+      return nodes.map((child) => ({
+        ...child,
+        marks: [
+          ...commentMarks,
+          ...(child.marks ?? []).filter((mark) => mark.type !== "commentRef"),
+        ],
+      }));
+    }),
+  };
+}
+
 export function editorStateToCriticBody(
   doc: JSONContent,
   comments: Map<string, CriticComment>,
   useEndmatter: boolean,
 ): string {
-  const html = generateHTML(doc, extensions);
+  const html = generateHTML(nestSuggestionComments(doc, comments), extensions);
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, useEndmatter);

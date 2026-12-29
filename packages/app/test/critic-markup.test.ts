@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 import {
   createCriticChange,
+  createCriticComment,
   createNextChangeId,
   createNextCommentId,
   criticMarkdownHasReviewRail,
@@ -1186,6 +1187,14 @@ const command = "{==roughdraft open==}{>>test<<}{id="c1" by="user" at="2026-04-2
       `Use {=={--one--}{id="s1" ${by}}{++two++}{id="s2" ${by}}==}{>>Why?<<}{id="c1" ${by}} three.\n`,
     ],
     [
+      "a suggestion with a reply among other words",
+      `{==Use one {++two++}{id="s1" ${by}}{>>Sure<<}{id="c2" ${by} re="s1"} three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+    ],
+    [
+      "a comment without a highlight",
+      `{==Use one {>>Sure<<}{id="c2" ${by}}two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+    ],
+    [
       "a suggestion among other words, with details in YAML",
       `{==Use one {++two++}{#s1} three.==}{>>Why?<<}{#c1}
 
@@ -1204,6 +1213,42 @@ suggestions:
     const { doc, comments } = criticMarkdownToEditorState(input);
 
     expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
+  });
+
+  it("writes a wider comment once when a reply inside it is kept in YAML", () => {
+    const input = `{==Use one {++two++}{#s1} three.==}{>>Why?<<}{#c1}
+
+---
+comments:
+  c1:
+    by: user
+    at: "2024-01-15T10:30:00.000Z"
+suggestions:
+  s1:
+    by: user
+    at: "2024-01-15T10:30:00.000Z"
+`;
+    const { doc, comments } = criticMarkdownToEditorState(input);
+    const reply = createCriticComment({
+      id: "c2",
+      content: "Sure",
+      parentCommentId: "s1",
+    });
+    comments.set(reply.id, reply);
+    // Replying in the editor puts the reply on the suggestion's text.
+    for (const node of doc.content?.[0]?.content ?? []) {
+      if (node.text !== "two") continue;
+      for (const mark of node.marks ?? []) {
+        if (mark.type === "commentRef") {
+          mark.attrs = { commentIds: ["c1", "c2"] };
+        }
+      }
+    }
+
+    const saved = editorStateToCriticMarkdown(doc, comments);
+
+    expect(saved.split("\n")[0]).toBe(input.split("\n")[0]);
+    expect(saved).toContain("body: Sure");
   });
 
   it("keeps a comment beside its suggestion when it also covers the space after it", () => {
