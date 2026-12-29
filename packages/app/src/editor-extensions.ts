@@ -33,6 +33,10 @@ import {
   sourceSectionAttribute,
   sourceTagAttribute,
 } from "./markdown";
+import {
+  createSuggestionPartsPlugin,
+  getSuggestionId,
+} from "./suggestion-parts";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -44,8 +48,8 @@ declare module "@tiptap/core" {
     criticChange: {
       setCriticChange: (attributes: CriticChangeAttrs) => ReturnType;
       unsetCriticChange: () => ReturnType;
-      acceptCriticChange: (changeId: string) => ReturnType;
-      rejectCriticChange: (changeId: string) => ReturnType;
+      acceptCriticChange: (suggestionId: string) => ReturnType;
+      rejectCriticChange: (suggestionId: string) => ReturnType;
     };
   }
 
@@ -261,7 +265,7 @@ function readCriticChangeAttrs(element: HTMLElement): CriticChangeAttrs | null {
   };
 }
 
-function collectCriticChangeRanges(doc: ProseMirrorNode, changeId: string) {
+function collectCriticChangeRanges(doc: ProseMirrorNode, suggestionId: string) {
   const markType = doc.type.schema.marks.criticChange;
   const ranges: Array<{
     from: number;
@@ -273,12 +277,13 @@ function collectCriticChangeRanges(doc: ProseMirrorNode, changeId: string) {
   if (!markType) return ranges;
 
   doc.descendants((node, pos) => {
-    if (!isReviewable(node)) return;
+    if (!node.isInline) return;
 
     const mark = node.marks.find(
       (candidate) =>
         candidate.type === markType &&
-        candidate.attrs.changeId === changeId &&
+        getSuggestionId(candidate.attrs as CriticChangeAttrs) ===
+          suggestionId &&
         isCriticChangeKind(candidate.attrs.kind),
     );
 
@@ -404,6 +409,9 @@ const CriticChange = Mark.create({
                 "data-critic-change-extra": JSON.stringify(
                   attributes.extraMetadata,
                 ),
+                ...(attributes.extraMetadata.with && {
+                  "data-critic-change-with": attributes.extraMetadata.with,
+                }),
               }
             : {},
       },
@@ -424,6 +432,10 @@ const CriticChange = Mark.create({
     ];
   },
 
+  addProseMirrorPlugins() {
+    return [createSuggestionPartsPlugin()];
+  },
+
   addCommands() {
     return {
       setCriticChange:
@@ -435,12 +447,12 @@ const CriticChange = Mark.create({
         ({ commands }) =>
           commands.unsetMark(this.name),
       acceptCriticChange:
-        (changeId) =>
+        (suggestionId) =>
         ({ state, dispatch }) => {
           const markType = state.schema.marks.criticChange;
           if (!markType) return false;
 
-          const ranges = collectCriticChangeRanges(state.doc, changeId);
+          const ranges = collectCriticChangeRanges(state.doc, suggestionId);
           if (ranges.length === 0) return false;
 
           const tr = state.tr;
@@ -475,12 +487,12 @@ const CriticChange = Mark.create({
           return true;
         },
       rejectCriticChange:
-        (changeId) =>
+        (suggestionId) =>
         ({ state, dispatch }) => {
           const markType = state.schema.marks.criticChange;
           if (!markType) return false;
 
-          const ranges = collectCriticChangeRanges(state.doc, changeId);
+          const ranges = collectCriticChangeRanges(state.doc, suggestionId);
           if (ranges.length === 0) return false;
 
           const tr = state.tr;
@@ -689,7 +701,7 @@ function createCriticChangeHighlightDecorations(
         node.marks.flatMap((mark: ProseMirrorMark) =>
           mark.type === changeMarkType &&
           typeof mark.attrs.changeId === "string"
-            ? [mark.attrs.changeId]
+            ? [getSuggestionId(mark.attrs as CriticChangeAttrs)]
             : [],
         ),
       ),
@@ -705,10 +717,7 @@ function createCriticChangeHighlightDecorations(
 
     const changeKind = node.marks.find(
       (mark) =>
-        mark.type === changeMarkType &&
-        typeof mark.attrs.changeId === "string" &&
-        changeIds.includes(mark.attrs.changeId) &&
-        isCriticChangeKind(mark.attrs.kind),
+        mark.type === changeMarkType && isCriticChangeKind(mark.attrs.kind),
     )?.attrs.kind as CriticChangeKind | undefined;
     decorations.push(
       Decoration.inline(pos, pos + node.nodeSize, {

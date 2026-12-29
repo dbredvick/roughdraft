@@ -44,6 +44,7 @@ import {
   type YamlDocumentMetadataSplit,
 } from "../markdown";
 import { convertMarkdownEscapes, markdownEscapes } from "../markdown-escapes";
+import { createNextChangeId } from "../suggestion-parts";
 import {
   readCommentText,
   unindentCommentLines,
@@ -541,24 +542,6 @@ export function createNextCommentId(
   }
 
   return `c${maxId + 1}`;
-}
-
-export function createNextChangeId(
-  existingChanges: Iterable<Pick<CriticChangeAttrs, "changeId">>,
-): string {
-  let maxId = 0;
-
-  for (const change of existingChanges) {
-    const match = change.changeId.match(/^s(\d+)$/);
-    if (!match) continue;
-
-    const parsed = Number.parseInt(match[1] || "0", 10);
-    if (parsed > maxId) {
-      maxId = parsed;
-    }
-  }
-
-  return `s${maxId + 1}`;
 }
 
 function createCommentWithContext(

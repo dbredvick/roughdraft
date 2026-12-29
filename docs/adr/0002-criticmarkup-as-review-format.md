@@ -8,6 +8,8 @@ Review feedback must remain portable in the Markdown file and readable outside t
 
 Roughdraft uses CriticMarkup for comments, highlights, insertions, deletions, substitutions, and threaded metadata. The app may render richer controls, but the saved representation is Markdown plus CriticMarkup.
 
+A CriticMarkup marker is read within one paragraph, list item or table cell, but a reader can select across several and press one key. Each part is saved as an ordinary suggestion with its own id, and later parts name the first in `with`. The app shows them as one card. Unlinked suggestions were considered and rejected, because one deletion would then have to be accepted once for each paragraph. A tool that doesn't know `with` still reads valid suggestions.
+
 ## Consequences
 
 Agents can leave review feedback without depending on Roughdraft-specific sidecar files. Parser and editor changes must preserve CriticMarkup predictably, including escaped metadata and literal examples in code spans or fenced code blocks.

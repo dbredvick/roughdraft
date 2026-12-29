@@ -13,6 +13,7 @@ import type {
   CriticComment,
 } from "./critic-markup";
 import { SUGGESTED_PARAGRAPH_SENTINEL } from "./editor-extensions";
+import type { Range } from "./suggesting-mode";
 
 const SUGGESTION_QUOTE_PREVIEW_LIMIT = 140;
 
@@ -31,8 +32,8 @@ export interface DraftSuggestionState {
   /** Tells one draft from the next, so each takes focus as it opens. */
   startedAt: number;
   type: "insertion" | "replacement";
-  from: number;
-  to: number;
+  /** The text to replace, one range for each table cell, or a caret. */
+  ranges: Range[];
   sourceText: string;
   text: string;
 }

@@ -3,28 +3,13 @@ import {
   type Mark as ProseMirrorMark,
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
-import { TextSelection, type Transaction } from "@tiptap/pm/state";
+import { Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { type CriticChangeAttrs, createCriticChange } from "./critic-markup";
-import { isReviewable } from "./editor-extensions";
-
-export function getDocumentCriticChanges(
-  doc: ProseMirrorNode,
-): Array<Pick<CriticChangeAttrs, "changeId">> {
-  const changeIds = new Set<string>();
-
-  doc.descendants((node) => {
-    if (!isReviewable(node)) return;
-
-    for (const mark of node.marks) {
-      if (mark.type.name !== "criticChange") continue;
-      if (typeof mark.attrs.changeId !== "string") continue;
-
-      changeIds.add(mark.attrs.changeId);
-    }
-  });
-
-  return [...changeIds].map((changeId) => ({ changeId }));
-}
+import {
+  asPartOf,
+  getDocumentCriticChanges,
+  getSuggestionId,
+} from "./suggestion-parts";
 
 const isSuggestedInsertion = (mark: ProseMirrorMark) =>
   mark.type.name === "criticChange" &&
@@ -40,7 +25,7 @@ const isStruckOut = (mark: ProseMirrorMark) =>
 const findCommentMark = (node: ProseMirrorNode | null) =>
   node?.marks.find((mark) => mark.type.name === "commentRef");
 
-interface Range {
+export interface Range {
   from: number;
   to: number;
 }
@@ -211,7 +196,7 @@ function splitAroundStruckOut(
   let continues = false;
 
   doc.nodesBetween(from, to, (node, pos) => {
-    if (!isReviewable(node)) return;
+    if (!node.isInline) return;
     if (node.marks.some(isStruckOut)) {
       continues = false;
       return;
@@ -226,27 +211,77 @@ function splitAroundStruckOut(
   return parts;
 }
 
+/** Narrows a range to the text in it, so nothing new lands outside a line. */
+function trimToText(doc: ProseMirrorNode, { from, to }: Range): Range {
+  let start: number | undefined;
+  let end = from;
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isInline) return;
+    start ??= Math.max(from, pos);
+    end = Math.min(to, pos + node.nodeSize);
+  });
+  return { from: start ?? from, to: end };
+}
+
+/** The ranges that have text, or a caret near the first if none do. */
+function getTextRanges(doc: ProseMirrorNode, ranges: Range[]): Range[] {
+  const withText = ranges
+    .map((range) => trimToText(doc, range))
+    .filter(({ from, to }) => from < to);
+  if (withText.length > 0) return withText;
+
+  const { from } = Selection.near(doc.resolve(ranges[0].from));
+  return [{ from, to: from }];
+}
+
+/** The text a selection covers: one range, or one for each table cell. */
+export function getSelectedRanges({ $from, ranges }: Selection): Range[] {
+  return getTextRanges(
+    $from.doc,
+    ranges
+      .map((range) => ({ from: range.$from.pos, to: range.$to.pos }))
+      .sort((left, right) => left.from - right.from),
+  );
+}
+
+/** Where ranges are after an edit, without the text it added at their edges. */
+export function mapRanges(
+  ranges: Range[],
+  { doc, mapping }: Transaction,
+): Range[] {
+  return getTextRanges(
+    doc,
+    ranges.map((range) => {
+      const from = mapping.map(range.from, 1);
+      return { from, to: Math.max(from, mapping.map(range.to, -1)) };
+    }),
+  );
+}
+
 /**
- * The suggestions it takes to remove a range: one, unless comments or text that
- * is struck out already split it. With a replacement, the last one is where the
- * new text goes.
+ * The parts of a suggestion to remove these ranges: one for each, or more if
+ * comments or text that is struck out already split it. With a replacement, the
+ * last is where the new text goes.
  */
 function createRemovals(
   doc: ProseMirrorNode,
-  range: Range,
+  ranges: Range[],
   lastKind: "deletion" | "substitution-old",
 ): Array<Range & { change: CriticChangeAttrs }> {
   const existingChanges = getDocumentCriticChanges(doc);
-  const ranges = splitAroundStruckOut(doc, range).flatMap((part) =>
-    splitBetweenComments(doc, part),
-  );
+  const parts = ranges
+    .flatMap((range) => splitAroundStruckOut(doc, range))
+    .flatMap((range) => splitBetweenComments(doc, range));
+  let first: CriticChangeAttrs | undefined;
 
-  return ranges.map((part, index) => {
-    const change = createCriticChange(
-      index === ranges.length - 1 ? lastKind : "deletion",
+  return parts.map((part, index) => {
+    const created = createCriticChange(
+      index === parts.length - 1 ? lastKind : "deletion",
       undefined,
       { existingChanges },
     );
+    const change = first ? asPartOf(first.changeId, created) : created;
+    first ??= change;
     existingChanges.push(change);
     return { ...part, change };
   });
@@ -285,93 +320,113 @@ function addChangeMark(
   mark: ProseMirrorMark,
 ) {
   tr.doc.nodesBetween(from, to, (node, pos) => {
-    if (!isReviewable(node)) return;
+    if (!node.isInline) return;
     tr.addMark(Math.max(pos, from), Math.min(pos + node.nodeSize, to), mark);
   });
 }
 
 /**
- * Really removes what was itself only suggested, and says whether that leaves
- * anything to strike out.
+ * Really removes what was itself only suggested. Returns the ranges that have
+ * original text left in them to strike out.
  */
-function deleteSuggestedInsertions(
-  tr: Transaction,
-  { from, to }: Range,
-): Range & { hasOriginal: boolean } {
-  if (from === to) return { from, to, hasOriginal: false };
-
+function deleteSuggestedInsertions(tr: Transaction, ranges: Range[]): Range[] {
   const insertions: Range[] = [];
-  let hasOriginal = false;
+  const withOriginal = ranges.filter(({ from, to }) => {
+    let hasOriginal = false;
+    if (from === to) return false;
 
-  tr.doc.nodesBetween(from, to, (node, pos) => {
-    if (!isReviewable(node)) return;
-    if (node.marks.some(isSuggestedInsertion)) {
-      insertions.push({
-        from: Math.max(pos, from),
-        to: Math.min(pos + node.nodeSize, to),
-      });
-    } else if (!node.marks.some(isStruckOut)) {
-      hasOriginal = true;
-    }
+    tr.doc.nodesBetween(from, to, (node, pos) => {
+      if (!node.isInline) return;
+      if (node.marks.some(isSuggestedInsertion)) {
+        insertions.push({
+          from: Math.max(pos, from),
+          to: Math.min(pos + node.nodeSize, to),
+        });
+      } else if (!node.marks.some(isStruckOut)) {
+        hasOriginal = true;
+      }
+    });
+    return hasOriginal;
   });
 
+  const before = tr.mapping.maps.length;
   for (const insertion of insertions.reverse()) {
     tr.delete(insertion.from, insertion.to);
   }
-  return { from, to: tr.mapping.map(to, -1), hasOriginal };
+  const mapping = tr.mapping.slice(before);
+  return withOriginal.map(({ from, to }) => ({
+    from: mapping.map(from),
+    to: mapping.map(to, -1),
+  }));
 }
 
 /** Deleting or cutting in suggesting mode. */
-export function suggestDeletion(tr: Transaction, from: number, to: number) {
-  const range = deleteSuggestedInsertions(tr, { from, to });
-  if (!range.hasOriginal) return;
+export function suggestDeletion(tr: Transaction, ranges: Range[]) {
+  const removals = createRemovals(
+    tr.doc,
+    deleteSuggestedInsertions(tr, ranges),
+    "deletion",
+  );
+  const { criticChange } = tr.doc.type.schema.marks;
+  // The text can continue a deletion beside it, or be on both sides of one.
+  // Parts that each joined a different one would no longer be accepted together.
+  const [beside, ...others] = removals.map((removal) =>
+    findDeletionToJoin(tr.doc, removal),
+  );
+  const joined =
+    beside &&
+    others.every((mark) => mark?.eq(beside)) &&
+    splitBetweenComments(tr.doc, {
+      from: removals[0].from,
+      to: removals[removals.length - 1].to,
+    }).length === 1
+      ? beside
+      : undefined;
 
-  for (const removal of createRemovals(tr.doc, range, "deletion")) {
-    addChangeMark(
-      tr,
-      removal,
-      findDeletionToJoin(tr.doc, removal) ??
-        tr.doc.type.schema.marks.criticChange.create(removal.change),
-    );
+  for (const { change, ...range } of removals) {
+    addChangeMark(tr, range, joined ?? criticChange.create(change));
   }
 }
 
 /**
- * Typing or pasting in suggesting mode, over a range or at a caret. Returns the
- * id of the suggestion that holds the content.
+ * Typing or pasting in suggesting mode, over a selection or at a caret. Returns
+ * the id of the suggestion that holds the content.
  */
 export function suggestContent(
   tr: Transaction,
-  from: number,
-  to: number,
+  ranges: Range[],
   content: ProseMirrorNode[],
 ): string {
   const { doc } = tr;
   const criticMarkType = doc.type.schema.marks.criticChange;
-  const range = deleteSuggestedInsertions(tr, { from, to });
+  const before = tr.mapping.maps.length;
+  const originals = deleteSuggestedInsertions(tr, ranges);
 
-  if (range.hasOriginal) {
-    let changeId = "";
-    for (const removal of createRemovals(tr.doc, range, "substitution-old")) {
-      const { change } = removal;
-      changeId = change.changeId;
-      addChangeMark(tr, removal, criticMarkType.create(change));
+  if (originals.length > 0) {
+    const removals = createRemovals(tr.doc, originals, "substitution-old");
+    for (const { change, ...range } of removals) {
+      addChangeMark(tr, range, criticMarkType.create(change));
       if (change.kind !== "substitution-old") continue;
       insertSuggestion(
         tr,
-        removal.to,
+        range.to,
         content,
         criticMarkType.create({ ...change, kind: "substitution-new" }),
-        { doc: tr.doc, from: removal.from, to: removal.to },
+        { doc: tr.doc, ...range },
       );
     }
-    return changeId;
+    return getSuggestionId(removals[0].change);
   }
 
   // Struck-out text stays whole, with the new text after it. Otherwise, read
   // from the document as it was: the text just removed can be all there was of
   // the suggestion being retyped.
-  const position = positionAfterSuggestion(tr.doc, range.to, isStruckOut);
+  const { from, to } = trimToText(doc, ranges[0]);
+  const position = positionAfterSuggestion(
+    tr.doc,
+    tr.mapping.slice(before).map(to, -1),
+    isStruckOut,
+  );
   const context =
     position === from
       ? { doc, from, to }
@@ -386,5 +441,5 @@ export function suggestContent(
       }),
     );
   insertSuggestion(tr, position, content, changeMark, context);
-  return changeMark.attrs.changeId;
+  return getSuggestionId(changeMark.attrs as CriticChangeAttrs);
 }
