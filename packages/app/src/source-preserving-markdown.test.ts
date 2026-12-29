@@ -2,18 +2,24 @@ import { getSchema, type JSONContent } from "@tiptap/core";
 import { Transform } from "@tiptap/pm/transform";
 import { describe, expect, it } from "vitest";
 import {
+  type CriticChangeKind,
   createCriticChange,
   createCriticComment,
   criticMarkdownToEditorState,
   editorStateToCriticMarkdown,
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
+import type { MarkdownOptions } from "./markdown";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 
 /** Opens `source`, lets `edit` change the editor's document, and saves it. */
-function save(source: string, edit: (doc: JSONContent) => void = () => {}) {
-  const original = criticMarkdownToEditorState(source);
+function save(
+  source: string,
+  edit: (doc: JSONContent) => void = () => {},
+  options?: MarkdownOptions,
+) {
+  const original = criticMarkdownToEditorState(source, options);
   const doc = structuredClone(original.doc);
   edit(doc);
   return createSourcePreservingSerializer(source, original)(
@@ -1287,6 +1293,22 @@ suggestions:
       ).toBe(`# {==Head one==}${comment}\n\n{==Body two==}{#c1}\n`);
     });
 
+    it("leaves the rest of the file alone when a paragraph is added", () => {
+      const file = `${source}\n---\n\nWrapped\nlines.\n`;
+      expect(
+        save(file, (doc) => doc.content?.splice(1, 0, paragraph("New."))),
+      ).toBe(file.replace("Use one", "New.\n\nUse one"));
+    });
+
+    it("moves it past a block in between that it doesn't cover", () => {
+      const file = source.replace("\n\n{==Three", "\n\n***\n\n{==Three");
+      const saved = save(file, (doc) => {
+        doc.content?.[1].content?.splice(1, 1);
+      });
+      expect(saved).toContain(`\n\n{==Three==}${comment} four.\n\n*  five\n`);
+      expect(saved).toContain("#  Title\n\nUse one\n\n");
+    });
+
     it("moves it to the later block when its words in the first are deleted", () => {
       const saved = save(source, (doc) => {
         const first = doc.content?.[1];
@@ -1439,6 +1461,191 @@ suggestions:
   });
 });
 
+/** Formatting that the editor would write differently, in every block. */
+const wrapped = `# Release
+
+See the [runbook](docs/runbook.md) for how
+we ship, and __who__ to ask.
+
+#### Steps
+
+* Build
+* Tag
+
+| Step  | Owner |
+|-------|-------|
+| Build | Drew  |
+
+Then tell
+everyone.
+`;
+
+describe("leaving the blocks a reader didn't touch alone", () => {
+  // The app shows local links as addresses it can open.
+  const options: MarkdownOptions = {
+    resolveFileUrl: (path) => `http://127.0.0.1/api/asset?path=${path}`,
+    resolveLinkUrl: (path) => `/?path=/docs/${path}`,
+  };
+  const saveInApp = (edit: (content: JSONContent[]) => void) =>
+    save(
+      wrapped,
+      (doc) => {
+        doc.content ??= [];
+        edit(doc.content);
+      },
+      options,
+    );
+
+  it("keeps a wrapped line with a local link when a word on it changes", () => {
+    expect(
+      saveInApp((content) => content.forEach(replaceText("ship", "go"))),
+    ).toBe(wrapped.replace("ship", "go"));
+  });
+
+  it.each([
+    ["first", 0, `New.\n\n${wrapped}`],
+    ["in the middle", 4, wrapped.replace("| Step  ", "New.\n\n| Step  ")],
+    ["last", 6, `${wrapped}\nNew.\n`],
+  ])("adds a paragraph that comes %s", (_, index, expected) => {
+    expect(
+      saveInApp((content) => content.splice(index, 0, paragraph("New."))),
+    ).toBe(expected);
+  });
+
+  it.each([
+    ["first", 0, wrapped.replace("# Release\n\n", "")],
+    ["middle", 3, wrapped.replace("* Build\n* Tag\n\n", "")],
+    ["last", 5, wrapped.replace("\nThen tell\neveryone.\n", "")],
+  ])("deletes the %s block and one gap", (_, index, expected) => {
+    expect(saveInApp((content) => content.splice(index, 1))).toBe(expected);
+  });
+
+  it("moves a block without rewriting the ones it passes", () => {
+    expect(saveInApp((content) => content.push(...content.splice(1, 1)))).toBe(
+      wrapped.replace(/See the[\s\S]*ask\.\n\n/, "") +
+        "\nSee the [runbook](./docs/runbook.md) for how we ship, and **who** to ask.\n",
+    );
+  });
+
+  it("splits one paragraph and saves edits in two places at once", () => {
+    expect(
+      saveInApp((content) => {
+        replaceText("Release", "Launch")(content[0]);
+        content.splice(5, 1, paragraph("Then tell"), paragraph("everyone."));
+      }),
+    ).toBe(wrapped.replace("Release", "Launch").replace("tell\n", "tell\n\n"));
+  });
+
+  it("keeps the blank line before a suggestion when the heading above changed", () => {
+    const source = "# Lunch\n\nOrder by ten.\n";
+    const change = createCriticChange("substitution-old", { changeId: "s1" });
+    const suggested = (text: string, kind: CriticChangeKind): JSONContent => ({
+      type: "text",
+      text,
+      marks: [{ type: "criticChange", attrs: { ...change, kind } }],
+    });
+    const saved = save(source, (doc) => {
+      replaceText("Lunch", "Team lunch")(doc);
+      if (doc.content?.[1])
+        doc.content[1].content = [
+          suggested("Order by", "substitution-old"),
+          suggested("Eat at", "substitution-new"),
+          { type: "text", text: " ten." },
+        ];
+    });
+    expect(saved.replace(/\{id="s1"[^}]*\}/, "")).toBe(
+      "# Team lunch\n\n{~~Order by~>Eat at~~} ten.\n",
+    );
+  });
+
+  it("ignores empty paragraphs, which a file can't hold", () => {
+    expect(
+      saveInApp((content) => content.splice(2, 0, { type: "paragraph" })),
+    ).toBe(wrapped);
+  });
+
+  it("writes new Markdown as typed without touching other blocks", () => {
+    expect(
+      saveInApp((content) => content.splice(1, 0, paragraph("**Now** ask "))),
+    ).toBe(wrapped.replace("See the", "**Now** ask\n\nSee the"));
+  });
+
+  it("rewrites indented code only when it would join the code above it", () => {
+    const source = "Run:\n\n    one\n\nThen:\n\n    two\n\nLast\nwords.\n";
+    expect(save(source, (doc) => doc.content?.splice(2, 1))).toBe(
+      "Run:\n\n```\none\n```\n\n```\ntwo\n```\n\nLast\nwords.\n",
+    );
+  });
+
+  it("keeps links by reference in a file that defines them at the end", () => {
+    const source =
+      "Read the\n[guide][g].\n\n* One\n\nTwo\nlines.\n\n[g]: https://a.com/g\n";
+    expect(save(source, replaceText("lines", "rows"))).toBe(
+      source.replace("lines", "rows"),
+    );
+  });
+
+  describe("with text that looks like a link definition", () => {
+    const source = "See [guide].\n\nOne\n\nTwo\n\n- Three\n  - Four\n";
+    const definition = paragraph("[guide]: /new");
+
+    it.each<[string, (content: JSONContent[]) => void, string]>([
+      [
+        "a new last paragraph",
+        (content) => content.push(definition),
+        `${source}\n\\[guide]: /new\n`,
+      ],
+      [
+        "a rewritten paragraph",
+        (content) => content.splice(2, 1, definition),
+        source.replace("Two", "\\[guide]: /new"),
+      ],
+      [
+        "the label of a nested list",
+        (content) => content[3].content?.[0].content?.splice(0, 1, definition),
+        source.replace("Three", "\\[guide]: /new"),
+      ],
+    ])("keeps it as text in %s", (_name, edit, expected) => {
+      const saved = save(source, (doc) => edit(doc.content ?? []));
+      expect(saved).toBe(expected);
+      const { doc } = criticMarkdownToEditorState(saved);
+      expect(textOf(doc)).toContain("[guide]: /new");
+      expect(JSON.stringify(doc)).not.toContain('"link"');
+    });
+  });
+
+  it.each([
+    ["between paragraphs", "Two\n\n[guide]: /old\n\nThree", 2],
+    ["in a list", "- Two\n\n  [guide]: /old", 1],
+  ])("keeps a link definition when the text around it is deleted, %s", (_name, text, count) => {
+    const source = `See [guide].\n\nOne\n\n${text}\n\nFour\n`;
+    expect(save(source, (doc) => doc.content?.splice(2, count))).toBe(
+      "See [guide].\n\nOne\n\n[guide]: /old\n\nFour\n",
+    );
+  });
+
+  it("doesn't take a line of a deleted comment for a link definition", () => {
+    const source =
+      "See [guide].\n\nOne\n\n{==Two==}{>>Add\n\n[guide]: /new<<}{#c1}\n\nThree\n";
+    expect(save(source, (doc) => doc.content?.splice(2, 1))).toBe(
+      "See [guide].\n\nOne\n\nThree\n",
+    );
+  });
+
+  it.each([4, 5, 6])("shows and keeps a level %i heading", (level) => {
+    const marks = "#".repeat(level);
+    const source = `${marks} Title\n\nWrapped\ntext.\n`;
+    const { doc } = criticMarkdownToEditorState(source);
+    expect(doc.content?.[0]).toMatchObject({
+      type: "heading",
+      attrs: { level },
+    });
+    expect(save(source, replaceText("Title", "Name"))).toBe(
+      source.replace("Title", "Name"),
+    );
+  });
+});
+
 describe("comments with several lines", () => {
   const details = '{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}';
   const text = "one\n\n- two\n- three";
@@ -1578,5 +1785,69 @@ describe("comments with several lines", () => {
     expect(save(source, replaceText("Then", "Next"))).toBe(
       source.replace("Then", "Next"),
     );
+  });
+});
+
+describe("resolving a comment whose details other YAML depends on", () => {
+  const at = '    at: "2026-12-28T10:00:00.000Z"\n';
+  const entry = (id: string, by: string) =>
+    `  ${id}:\n    body: Note ${id}\n    by: ${by}\n${at}`;
+  const withBody = (yaml: string) =>
+    `# Review\n\nThese  notes.\n\n---\n${yaml}`;
+  const resolve = (source: string) => {
+    const original = criticMarkdownToEditorState(source);
+    const comments = new Map(original.comments);
+    const comment = comments.get("c1");
+    if (comment)
+      comments.set("c1", {
+        ...comment,
+        extraMetadata: { ...comment.extraMetadata, status: "resolved" },
+      });
+    const saved = createSourcePreservingSerializer(source, original)(
+      original.doc,
+      comments,
+    );
+    const [body] = source.split("---\n");
+    expect(saved.startsWith(`${body}---\n`)).toBe(true);
+    return { saved, comments: criticMarkdownToEditorState(saved).comments };
+  };
+
+  it.each([
+    [
+      "an anchor in it",
+      `comments:\n${entry("c1", "&author sam")}${entry("c2", "*author")}`,
+    ],
+    [
+      "one of two anchors with the same name",
+      `comments:\n${entry("c0", "&author kim")}${entry("c1", "&author sam")}${entry("c2", "*author")}`,
+    ],
+    [
+      "the whole entry",
+      `comments:\n  c1: &first\n    body: Note c1\n    by: sam\n${at}  c2:\n    <<: *first\n    by: sam\n${at}    body: Note c2\n`,
+    ],
+  ])("keeps every author when it is %s", (_name, yaml) => {
+    const { comments } = resolve(withBody(yaml));
+    expect(comments.get("c1")?.extraMetadata?.status).toBe("resolved");
+    expect(comments.get("c2")).toMatchObject({
+      content: "Note c2",
+      authorId: "sam",
+    });
+    expect(comments.get("c2")?.extraMetadata?.status).toBeUndefined();
+  });
+
+  it("keeps other keys that use it", () => {
+    const { saved } = resolve(
+      withBody(`comments:\n${entry("c1", "&author sam")}owner: *author\n`),
+    );
+    expect(saved).toContain("owner: sam\n");
+  });
+
+  it.each([
+    ["a comment", "    by: 'sam' # on call\n"],
+    ["a comment on code", "    quote: 'ship'\n    by: 'sam' # on call\n"],
+  ])("still leaves %s that nothing refers to as it was written", (_name, by) => {
+    const other = `  c2:\n${by}${at}`;
+    const source = `# Review\n\n\`\`\`\nship()\n\`\`\`\n\n{>>Now?<<}{#c2}\n\n---\ncomments:\n${entry("c1", "sam")}${other}`;
+    expect(resolve(source).saved).toContain(other);
   });
 });

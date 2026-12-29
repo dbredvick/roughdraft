@@ -497,7 +497,7 @@ const htmlTextBlockExtension: TokenizerAndRendererExtension = {
     return (token.parts as Tokens.Generic[])
       .map(({ type, raw, element, tokens }) => {
         if (type === "structure") return raw;
-        const tag = /^<(h[1-3])\b/i.exec(element.opening)?.[1] ?? "p";
+        const tag = /^<(h[1-6])\b/i.exec(element.opening)?.[1] ?? "p";
         const source = encodeRawMarkdownBlock(JSON.stringify(element));
         return `<${tag} ${sourceElementAttribute}="${escapeHtml(source)}">${this.parser.parseInline(tokens ?? [])}</${tag}>\n`;
       })
@@ -1250,6 +1250,28 @@ function escapeTagStarts(text: string): string {
   return text.replace(tagStartPattern, "$1$1\\<");
 }
 
+/** Link definitions such as `[guide]: ./guide.md`, which the editor doesn't show. */
+export function findLinkDefinitions(markdown: string): string[] {
+  const definitions: string[] = [];
+  if (markdown.includes("]:")) {
+    marked.walkTokens(Lexer.lex(markdown), (token) => {
+      if (token.type === "def") definitions.push(token.raw.trim());
+    });
+  }
+  return definitions;
+}
+
+/**
+ * Text that looks like a link definition would vanish from the page, and turn
+ * `[guide]` into a link wherever else it is in the file.
+ */
+function escapeLinkDefinitions(text: string): string {
+  if (!text.includes("]:")) return text;
+  return Lexer.lex(text)
+    .map(({ type, raw }) => (type === "def" ? raw.replace("[", "\\[") : raw))
+    .join("");
+}
+
 /** Attributes in the order given, leaving out those with no value. */
 function writeAttributes(attributes: Record<string, string | null>): string {
   return Object.entries(attributes)
@@ -1287,9 +1309,9 @@ function fitSourceElement(
   nodeName: string,
 ): SourceElement {
   const name = tagNamePattern.exec(opening)?.[0].slice(1).toUpperCase() ?? "";
-  // The editor shows `<div>` and `<h4>` as paragraphs too.
+  // The editor shows `<div>` as a paragraph too.
   const fits =
-    nodeName === "P" ? !/^H[1-3]$/.test(name) : !name || name === nodeName;
+    nodeName === "P" ? !/^H[1-6]$/.test(name) : !name || name === nodeName;
   if (fits) return { opening, closing };
   const next = nodeName.toLowerCase();
   return {
@@ -1436,13 +1458,26 @@ export function createTurndownService(): TurndownService {
       (node.nodeName === "UL" || node.nodeName === "OL") && isInListItem(node),
     replacement: (content) => `\n${content}\n`,
   });
-  service.addRule("compactNestedListLabel", {
-    filter: (node) =>
-      node.nodeName === "P" &&
-      isInListItem(node) &&
-      /^[OU]L$/.test(node.nextElementSibling?.nodeName ?? ""),
-    replacement: (content) => `\n\n${content}\n`,
+  service.addRule("paragraph", {
+    filter: "p",
+    replacement(content, node) {
+      const isNestedListLabel =
+        isInListItem(node) &&
+        /^[OU]L$/.test(node.nextElementSibling?.nodeName ?? "");
+      const text = escapeLinkDefinitions(content);
+      return `\n\n${text}${isNestedListLabel ? "\n" : "\n\n"}`;
+    },
   });
+
+  // Asked for every cell, which is slow to look up each time in a large table.
+  const nestedTables = new WeakMap<HTMLTableElement, boolean>();
+  const holdsTable = (table: HTMLTableElement) => {
+    const known = nestedTables.get(table);
+    if (known !== undefined) return known;
+    const holds = table.querySelector("table") !== null;
+    nestedTables.set(table, holds);
+    return holds;
+  };
 
   // The plugin's own rule writes "a || b" as "a \\| b".
   service.addRule("losslessTableCell", {
@@ -1454,7 +1489,7 @@ export function createTurndownService(): TurndownService {
         table?.rows.length === 1 && table.rows[0]?.cells.length === 1;
       if (
         !table ||
-        table.querySelector("table") ||
+        holdsTable(table) ||
         (isWholeTable && cell.tagName === "TD")
       ) {
         return content;

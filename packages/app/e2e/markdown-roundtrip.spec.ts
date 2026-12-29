@@ -592,6 +592,57 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("changes nothing around a new paragraph and a comment @smoke", async ({
+    page,
+  }) => {
+    const original = [
+      "# Release",
+      "",
+      "Read the [runbook](runbook.md) first, it is wrapped",
+      "by hand.",
+      "",
+      "#### Owners",
+      "",
+      "| Step  | Owner |",
+      "|-------|-------|",
+      "| Build | Drew  |",
+      "",
+      "* Ship on Friday",
+      "* Tell __everyone__",
+      "",
+    ].join("\n");
+    const filePath = writeProjectFile(projectDir, "release.md", original);
+    const read = () => readProjectFile(projectDir, "release.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await expect(
+      editor.getByRole("heading", { name: "Owners", level: 4 }),
+    ).toBeVisible();
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+
+    await selectRichText(page, "hand.");
+    await page.keyboard.type("hand.");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Then tag it.");
+    const edited = original.replace("by hand.\n", "by hand.\n\nThen tag it.\n");
+    await expect.poll(read).toBe(edited);
+
+    await selectRichText(page, "Friday");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why Friday?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect.poll(read).toContain("{==Friday==}{>>Why Friday?<<}");
+    logE2eEvent("markdown-roundtrip.new-paragraph", { saved: read() });
+    expect(
+      read().replace(
+        /\{==(Friday)==\}\{>>Why Friday\?<<\}\{id="c1"[^}]*\}/,
+        "$1",
+      ),
+    ).toBe(edited);
+  });
+
   test("keeps an HTML comment and tags in the middle of a line when another word is edited @smoke", async ({
     page,
   }) => {
@@ -1100,7 +1151,7 @@ After.
     await page.keyboard.press("ControlOrMeta+v");
     await expect
       .poll(saved)
-      .toBe(`See {--${badge}--} today.\n\nMoved:{++${badge}++}\n`);
+      .toBe(`See {--${badge}--} today.\n\nMoved:{++${badge}++} \n`);
   });
 
   for (const { name, anchor, selected } of [

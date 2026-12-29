@@ -14,7 +14,11 @@ import {
   type Tokens,
 } from "marked";
 import type TurndownService from "turndown";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import {
+  parseDocument,
+  parse as parseYaml,
+  stringify as stringifyYaml,
+} from "yaml";
 import {
   type CodeQuote,
   createCodeQuote,
@@ -155,7 +159,7 @@ const unanchoredCommentSentinel = "\u2060";
 interface ParsedEndmatter {
   comments: Map<string, Record<string, unknown>>;
   suggestions: Map<string, Record<string, unknown>>;
-  data: Record<string, unknown> | null;
+  data?: Record<string, unknown>;
 }
 
 const interpretedMetadataKeys = new Set(["id", "by", "at", "re"]);
@@ -296,21 +300,24 @@ function serializeChangeMetadata(change: CriticChangeAttrs): string {
   });
 }
 
+const withoutYamlMarker = (endmatter: string) =>
+  endmatter.replace(/^---[ \t]*(?:\r\n|\n)/, "");
+
 function parseReviewEndmatter(endmatter?: string | null): ParsedEndmatter {
   if (!endmatter) {
-    return { comments: new Map(), suggestions: new Map(), data: null };
+    return { comments: new Map(), suggestions: new Map() };
   }
 
-  const yamlText = endmatter.replace(/^---[ \t]*(?:\r\n|\n)/, "");
+  const yamlText = withoutYamlMarker(endmatter);
   let parsed: unknown;
   try {
     parsed = parseYaml(yamlText);
   } catch {
-    return { comments: new Map(), suggestions: new Map(), data: null };
+    return { comments: new Map(), suggestions: new Map() };
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { comments: new Map(), suggestions: new Map(), data: null };
+    return { comments: new Map(), suggestions: new Map() };
   }
 
   const record = parsed as Record<string, unknown>;
@@ -509,21 +516,66 @@ export function serializeReviewEndmatter(
     return existingEndmatter;
   }
 
-  const data: Record<string, unknown> = { ...(parsed.data ?? {}) };
-  if (commentEntries.size > 0) {
-    data.comments = Object.fromEntries(commentEntries);
-  } else {
-    delete data.comments;
+  const data = { ...parsed.data };
+  for (const [section, entries] of [
+    ["comments", commentEntries],
+    ["suggestions", suggestionEntries],
+  ] as const) {
+    // In the order they had, with new ones at the end.
+    const existing = parsed[section];
+    const kept = [...existing.keys()].filter((id) => entries.has(id));
+    const ids = new Set([...kept, ...entries.keys()]);
+    data[section] = Object.fromEntries(
+      [...ids].map((id) => {
+        const [current, entry] = [existing.get(id), entries.get(id) ?? {}];
+        const isSame = current && areEndmatterEntriesEqual(current, entry);
+        return [id, isSame ? current : entry];
+      }),
+    );
+    if (ids.size === 0) delete data[section];
   }
-  if (suggestionEntries.size > 0) {
-    data.suggestions = Object.fromEntries(suggestionEntries);
-  } else {
-    delete data.suggestions;
-  }
-
   if (Object.keys(data).length === 0) return null;
 
-  return `---\n${stringifyYaml(data)}`;
+  const yaml =
+    updateYaml(withoutYamlMarker(existingEndmatter), parsed, data) ??
+    stringifyYaml(data);
+  return `---\n${yaml}`;
+}
+
+/**
+ * Changes only the entries that differ, so that the others keep their quotes
+ * and comments. Returns null if that doesn't give `data`: other YAML can refer
+ * to an entry with an alias, and would lose its value or get another one.
+ */
+function updateYaml(
+  yaml: string,
+  before: ParsedEndmatter,
+  data: Record<string, unknown>,
+): string | null {
+  const document = parseDocument(yaml);
+  try {
+    for (const section of ["comments", "suggestions"] as const) {
+      if (!data[section]) {
+        document.delete(section);
+        continue;
+      }
+      const entries = parseEndmatterMap(data[section]);
+      for (const id of before[section].keys()) {
+        if (!entries.has(id)) document.deleteIn([section, id]);
+      }
+      for (const [id, entry] of entries) {
+        if (entry !== before[section].get(id)) {
+          document.setIn([section, id], document.createNode(entry));
+        }
+      }
+    }
+    const updated = document.toString();
+    const isAsExpected =
+      JSON.stringify(parseYaml(updated)) === JSON.stringify(data);
+    return isAsExpected ? updated : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createNextCommentId(
@@ -1309,7 +1361,7 @@ interface CommentFold {
  * Puts comments written over several lines on one line, the way they are saved
  * now. Otherwise a blank line in one would end its paragraph and lose it.
  */
-function foldCommentLines(source: string) {
+export function foldCommentLines(source: string) {
   const body = source.replaceAll("\r\n", "\n");
   const folds: CommentFold[] = [];
   if (!/\{>>(?:(?!<<\})[^\n])*\n/.test(body)) return { markdown: body, folds };
@@ -1591,7 +1643,7 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
     if (!body.startsWith(token.raw, offset)) return null;
     const start = offset;
     offset += token.raw.length;
-    if (token.type === "space") continue;
+    if (token.type === "space" || token.type === "def") continue;
 
     // Comments below a code block are highlights on its code in the editor,
     // so they belong to the same block. Lost ones have a paragraph as well.
@@ -1662,6 +1714,10 @@ export function criticMarkdownToEditorState(
   comments: Map<string, CriticComment>;
   frontmatter: string | null;
   endmatter: string | null;
+  /** Reads other Markdown with the same options, so that links come out alike. */
+  reread: (
+    markdown: string | YamlDocumentMetadataSplit,
+  ) => ReturnType<typeof criticMarkdownToEditorState>;
 } {
   const { frontmatter, body, endmatter } =
     typeof markdown === "string"
@@ -1704,7 +1760,9 @@ export function criticMarkdownToEditorState(
       start: toSource(block.start),
       end: toSource(block.end),
     })) ?? null;
-  return { doc, comments, frontmatter, endmatter, blocks };
+  const reread = (other: string | YamlDocumentMetadataSplit) =>
+    criticMarkdownToEditorState(other, options);
+  return { doc, comments, frontmatter, endmatter, blocks, reread };
 }
 
 function collectCriticChangesFromDoc(
@@ -1842,24 +1900,6 @@ function placeCommentsBelowCode(
   };
 
   return { doc: visit(doc), comments: quotedComments };
-}
-
-/**
- * Whether a comment covers more than one block. It is written in only one of
- * them, so they can't be serialized separately.
- */
-export function hasCommentAcrossBlocks(doc: JSONContent): boolean {
-  const blockByComment = new Map<string, JSONContent>();
-  const isAlsoElsewhere = (node: JSONContent, block: JSONContent): boolean => {
-    for (const id of getCommentIds(node)) {
-      if ((blockByComment.get(id) ?? block) !== block) return true;
-      blockByComment.set(id, block);
-    }
-    return Boolean(
-      node.content?.some((child) => isAlsoElsewhere(child, block)),
-    );
-  };
-  return Boolean(doc.content?.some((block) => isAlsoElsewhere(block, block)));
 }
 
 export function editorStateToCriticMarkdown(

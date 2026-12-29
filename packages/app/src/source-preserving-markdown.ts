@@ -1,16 +1,16 @@
-import { diffArrays } from "diff";
 import type { JSONContent } from "@tiptap/core";
+import { diffArrays } from "diff";
 import {
   attributeMetadataBlock,
   type CriticComment,
   criticCommentText,
-  criticMarkdownToEditorState,
+  type criticMarkdownToEditorState,
   editorStateToCriticBody,
   editorStateToCriticMarkdown,
-  hasCommentAcrossBlocks,
+  foldCommentLines,
   serializeReviewEndmatter,
 } from "./critic-markup";
-import { textElementTag } from "./markdown";
+import { findLinkDefinitions, textElementTag } from "./markdown";
 
 type EditorState = ReturnType<typeof criticMarkdownToEditorState>;
 
@@ -86,90 +86,43 @@ const isBlank = (line: string | undefined) => !line?.trim();
 
 /**
  * Applies the reader's edits and the author's formatting to the lines they
- * both started from. Where the two meet, the edit wins. `reach` widens that to
- * formatting within so many lines of an edit.
+ * both started from. Where the two meet, the edit wins.
  */
 function mergeLines(
   base: string[],
   formatting: Hunk[],
   edits: Hunk[],
-  reach: number,
 ): string[] {
-  const kept = formatting.filter(
-    (hunk) =>
-      !edits.some(
-        (edit) =>
-          hunk.start < edit.end + reach && hunk.end > edit.start - reach,
-      ),
-  );
-  // A blank line the author put right beside an edit is only a separator, so
-  // it is offered on both sides and used where the lines don't have one yet.
-  const separators = new Map<number, string[]>();
   const hunks = [...edits];
-  for (const hunk of kept) {
-    // Within a line, indentation goes before anything the edit puts there. So
-    // does a blank line above, if the edit only adds to the start of the line.
-    const previous = base[hunk.start - 1] ?? "\n";
-    const addsToLine = edits.some(
-      (edit) =>
-        edit.start === hunk.start &&
-        edit.end === hunk.start &&
-        !edit.lines.includes("\n"),
-    );
-    if (
-      previous === "\n" &&
-      hunk.start === hunk.end &&
-      (addsToLine ? /^\s+$/ : /^[^\S\n]+$/).test(hunk.lines.join(""))
-    ) {
-      // It goes with its line when that is deleted.
-      const isDeleted = edits.some(
-        (edit) =>
-          edit.start === hunk.start &&
-          edit.lines.length === 0 &&
-          (base[edit.end - 1] === "\n" || base[edit.end] === "\n"),
-      );
-      if (!isDeleted) hunks.unshift(hunk);
-      continue;
+  for (const hunk of formatting) {
+    if (edits.some((edit) => overlaps(hunk, edit))) continue;
+    // Between words, a blank line or indentation before a text goes before
+    // anything the edit puts there, and indentation goes with a deleted line.
+    const startsLine = (base[hunk.start - 1] ?? "\n") === "\n";
+    const space = hunk.start === hunk.end ? hunk.lines.join("") : "";
+    const edit = edits.find((candidate) => candidate.start === hunk.start);
+    if (startsLine && /^\s+$/.test(space)) {
+      const isDeleted =
+        edit?.lines.length === 0 &&
+        !space.includes("\n") &&
+        (base[edit.end - 1] === "\n" || base[edit.end] === "\n");
+      if (isDeleted) continue;
+      if (edit?.lines.length || !space.includes("\n")) {
+        hunks.unshift(hunk);
+        continue;
+      }
     }
-    const touchesEdit = edits.some(
-      (edit) => hunk.start === edit.start || hunk.start === edit.end,
-    );
-    if (touchesEdit && hunk.start === hunk.end && hunk.lines.every(isBlank)) {
-      separators.set(hunk.start, hunk.lines);
-    } else {
-      hunks.push(hunk);
-    }
+    hunks.push(hunk);
   }
   hunks.sort((a, b) => a.start - b.start || a.end - b.end);
 
   const merged: string[] = [];
-  let pendingSeparator: string[] | undefined;
-  const push = (lines: string[]) => {
-    if (lines.length === 0) return;
-    if (pendingSeparator && !isBlank(merged.at(-1)) && !isBlank(lines[0])) {
-      merged.push(...pendingSeparator);
-    }
-    pendingSeparator = undefined;
-    for (const line of lines) merged.push(line);
-  };
-
   let position = 0;
-  const copyBaseUntil = (end: number) => {
-    for (; position < end; position += 1) {
-      pendingSeparator = separators.get(position) ?? pendingSeparator;
-      push(base.slice(position, position + 1));
-    }
-    pendingSeparator = separators.get(end) ?? pendingSeparator;
-  };
-
   for (const hunk of hunks) {
-    copyBaseUntil(hunk.start);
-    push(hunk.lines);
+    merged.push(...base.slice(position, hunk.start), ...hunk.lines);
     position = hunk.end;
   }
-  copyBaseUntil(base.length);
-
-  return merged;
+  return [...merged, ...base.slice(position)];
 }
 
 const overlaps = (a: Hunk, b: Hunk) => a.start < b.end && a.end > b.start;
@@ -288,7 +241,7 @@ function editWithinLines(
       diffLines(words, formatted),
       wordEdits,
     );
-    let text = mergeLines(words, wordFormatting, wordEdits, 0).join("");
+    let text = mergeLines(words, wordFormatting, wordEdits).join("");
     // Deleting the last text can take the author's blank line with it, but
     // Markdown right below a tag would be read as HTML.
     if (text && /\n\n$/.test(formatted.join("")) && !/\n\n$/.test(text)) {
@@ -348,30 +301,69 @@ const withoutTimestamps = (markdown: string) =>
   markdown.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, "");
 
 /**
+ * What a document looks like once it is saved and opened again: without the
+ * spaces at the edges of a text, and without the empty paragraphs of a page.
+ */
+function comparable(nodes: JSONContent[]): string {
+  const trim = (node: JSONContent): JSONContent => {
+    if (!node.content || node.type === "codeBlock") return node;
+    const content = node.content.map(trim);
+    const [first, last] = [content[0], content.at(-1)];
+    if (first?.text) first.text = first.text.trimStart();
+    if (last?.text) last.text = last.text.trimEnd();
+    return { ...node, content: content.filter((child) => child.text !== "") };
+  };
+  const written = withoutTimestamps(
+    JSON.stringify(
+      structuredClone(nodes)
+        .map(trim)
+        .filter((node) => !isEmptyParagraph(node)),
+    ),
+  );
+  // The editor writes a local path as `./a.md`, and the author perhaps `a.md`.
+  return written.replaceAll('"dataMarkdownSrc":"./', '"dataMarkdownSrc":"');
+}
+
+const isEmptyParagraph = (node: JSONContent) =>
+  node.type === "paragraph" && !node.content?.length;
+
+/** The blocks `from` up to `to` of the file, and the nodes they are now. */
+interface Region {
+  from: number;
+  to: number;
+  nodes: JSONContent[];
+}
+
+/** Which node of `after` each node of `before` still is, if any. */
+function findKeptNodes(before: string[], after: string[]): number[] {
+  const kept: number[] = [];
+  let position = 0;
+  for (const { added, removed, value } of diffArrays(before, after)) {
+    for (const _ of value) {
+      if (!added) kept.push(removed ? -1 : position);
+      if (!removed) position += 1;
+    }
+  }
+  return kept;
+}
+
+/**
  * Turns the rich text editor's document back into Markdown without reformatting
  * what the reader didn't touch (ADR 0003).
  *
- * The editor knows nothing of the author's formatting, such as blank lines
- * around headings, table padding, bullet style or escapes. So this compares
- * the document with how it would have been written before any edit, and applies
- * only that difference to the original file. No difference means the original
- * file, byte for byte.
+ * Blocks that are the same as when the file was opened are copied from the file,
+ * byte for byte. Only the blocks in between are written anew, and each of those
+ * is checked by reading it back along with the blocks next to it.
  */
 export function createSourcePreservingSerializer(
   source: string,
   original: EditorState,
 ): (doc: JSONContent, comments: Map<string, CriticComment>) => string {
   const serializeAll = createLineSerializer(source, original);
-  const { blocks, frontmatter, endmatter } = original;
+  const { blocks, frontmatter, endmatter, reread } = original;
   const before = original.doc.content;
   const crlf = source.includes("\r\n");
-  if (
-    !blocks ||
-    blocks.length < 2 ||
-    !before ||
-    (crlf && /(^|[^\r])\n/.test(source)) ||
-    hasCommentAcrossBlocks(original.doc)
-  ) {
+  if (!blocks?.length || !before || (crlf && /(^|[^\r])\n/.test(source))) {
     return serializeAll;
   }
 
@@ -379,82 +371,188 @@ export function createSourcePreservingSerializer(
   const body = source
     .slice(frontmatter?.length ?? 0, source.length - (endmatter?.length ?? 0))
     .replaceAll("\r\n", "\n");
-  const originalKeys = blocks.map(({ fromNode, toNode }) =>
-    JSON.stringify(before.slice(fromNode, toNode)),
-  );
+  const beforeKeys = before.map((node) => JSON.stringify(node));
+  const commentIds = before.map(findCommentIds);
+
+  /** Finds the blocks that changed. Those in `rewritten` count as changed. */
+  const findRegions = (
+    after: JSONContent[],
+    keptNodes: number[],
+    rewritten: Set<number>,
+  ): Region[] => {
+    const regions: Region[] = [];
+    let from = 0;
+    let fromAfter = 0;
+    const addRegion = (to: number, toAfter: number) => {
+      const nodes = after.slice(fromAfter, toAfter);
+      if (from < to || nodes.some((node) => !isEmptyParagraph(node))) {
+        regions.push({ from, to, nodes });
+      }
+    };
+    for (const [index, { fromNode, toNode }] of blocks.entries()) {
+      const first = keptNodes[fromNode];
+      const isKept =
+        !rewritten.has(index) &&
+        first >= 0 &&
+        keptNodes
+          .slice(fromNode, toNode)
+          .every((position, offset) => position === first + offset);
+      if (!isKept) continue;
+      addRegion(index, first);
+      from = index + 1;
+      fromAfter = first + toNode - fromNode;
+    }
+    addRegion(blocks.length, after.length);
+    return regions;
+  };
+
+  /**
+   * Writes a region, or returns null if it only makes sense with more text.
+   * Its link definitions stay, as links elsewhere can depend on them and the
+   * reader can't see that they are there.
+   */
+  const writeRegion = (
+    { from, to, nodes }: Region,
+    comments: Map<string, CriticComment>,
+    nextEndmatter: string | null,
+  ) => {
+    const previous = blocks[from - 1];
+    const next = blocks[to];
+    let start = blocks[from]?.start ?? body.length;
+    let end = blocks[to - 1]?.end ?? 0;
+    const read = (markdown: string) =>
+      readBlock(reread, markdown, nextEndmatter ?? endmatter);
+    const write = (content: JSONContent[]) =>
+      editorStateToCriticBody(
+        { type: "doc", content },
+        comments,
+        Boolean(endmatter),
+      );
+
+    let markdown = "";
+    // An older comment can have a line that looks like a definition.
+    const definitions = findLinkDefinitions(
+      foldCommentLines(body.slice(start, end)).markdown,
+    );
+    const own = before.slice(
+      blocks[from]?.fromNode ?? 0,
+      blocks[to - 1]?.toNode ?? 0,
+    );
+    // The tags around a deleted text can belong to more than that text.
+    const canCutOut = !own.some(
+      ({ attrs }) => attrs?.sourceElement || attrs?.sourceTag,
+    );
+    if (from === to) {
+      markdown = write(nodes).trim();
+      start = previous?.end ?? next.start;
+      end = start;
+      markdown = previous ? `\n\n${markdown}` : `${markdown}\n\n`;
+    } else if (canCutOut && nodes.every(isEmptyParagraph) && definitions[0]) {
+      markdown = definitions.join("\n");
+    } else if (canCutOut && nodes.every(isEmptyParagraph)) {
+      // One of the gaps around the deleted text goes with it.
+      const gapStart = previous?.end ?? 0;
+      const gapEnd = next?.start ?? body.length;
+      if (next && isBlank(body.slice(end, gapEnd))) end = gapEnd;
+      else if (previous && isBlank(body.slice(gapStart, start)))
+        start = gapStart;
+    } else {
+      const part = body.slice(start, end);
+      const state = readBlock(reread, part, endmatter);
+      if (JSON.stringify(state.doc.content) !== JSON.stringify(own)) {
+        return null;
+      }
+      markdown = createLineSerializer(
+        part,
+        { ...state, comments: original.comments },
+        endmatter && (nextEndmatter ?? endmatter),
+      )({ type: "doc", content: nodes }, comments).replace(/\n$/, "");
+      const kept = findLinkDefinitions(markdown);
+      const lost = definitions.filter((text) => !kept.includes(text));
+      if (lost.length > 0) markdown += `\n\n${lost.join("\n")}`;
+    }
+
+    const between = (content: JSONContent[]) =>
+      comparable([
+        ...before.slice(previous?.fromNode ?? 0, previous?.toNode ?? 0),
+        ...content,
+        ...before.slice(next?.fromNode ?? 0, next?.toNode ?? 0),
+      ]);
+    const actual = comparable(
+      read(
+        body.slice(previous?.start ?? start, start) +
+          markdown +
+          body.slice(end, next?.end ?? end),
+      ).doc.content ?? [],
+    );
+    // Typed Markdown such as `**` is read back as formatting, however the
+    // blocks around it are written.
+    const isAsExpected =
+      actual === between(nodes) ||
+      actual === between(read(write(nodes)).doc.content ?? []);
+    return isAsExpected ? { start, end, markdown } : null;
+  };
+
   // A long review can touch many blocks. Reuse their verified Markdown on
   // later saves, unless the inline feedback stored outside the doc changes.
-  const edits = new Map<number, { key: string; markdown: string }>();
+  type WrittenRegions = Map<string, ReturnType<typeof writeRegion>>;
+  let previouslyWritten: WrittenRegions = new Map();
   let previousComments = original.comments;
 
   return (doc, comments) => {
     const after = doc.content;
     if (!after) return serializeAll(doc, comments);
-    // Tiptap adds a trailing empty paragraph after a final table.
-    const trailing =
-      after.length === before.length + 1 &&
-      after.at(-1)?.type === "paragraph" &&
-      !after.at(-1)?.content;
-    if (!trailing && after.length !== before.length) {
-      return serializeAll(doc, comments);
-    }
-    if (hasCommentAcrossBlocks(doc)) return serializeAll(doc, comments);
 
-    // References in a single block need the entire review's metadata. Build
-    // it once from all marks, including suggestions in untouched blocks.
+    // Build the metadata once from all marks, including untouched blocks.
     const nextEndmatter = serializeReviewEndmatter(endmatter, comments, doc);
-    if (endmatter && !nextEndmatter) return serializeAll(doc, comments);
 
     if (comments !== previousComments) {
-      edits.clear();
+      previouslyWritten.clear();
       previousComments = comments;
     }
-    let result = "";
-    let cursor = 0;
-    for (const [index, { start, end, fromNode, toNode }] of blocks.entries()) {
-      const nodes = after.slice(fromNode, toNode);
-      const key = JSON.stringify(nodes);
-      if (
-        key === originalKeys[index] &&
-        (comments === original.comments || !nodes.some(hasComment))
-      ) {
-        continue;
-      }
-      if (nodes.some((node, i) => node.type !== before[fromNode + i].type)) {
-        return serializeAll(doc, comments);
-      }
+    // An anchor doesn't show that the text of its comment has changed.
+    const changedIds = findChangedThreads(original.comments, comments);
+    const keptNodes = findKeptNodes(
+      beforeKeys,
+      after.map((node) => JSON.stringify(node)),
+    ).map((position, index) =>
+      commentIds[index].some((id) => changedIds.has(id)) ? -1 : position,
+    );
+    rewriteSharedComments(keptNodes, commentIds, after.map(findCommentIds));
 
-      let edit = edits.get(index);
-      if (edit?.key !== key) {
-        // Check both sides in isolation. If a block depends on surrounding
-        // Markdown, leave the decision to the whole-file round trip.
-        const part = body.slice(start, end);
-        const state = readBlock(part, endmatter);
-        if (JSON.stringify(state.doc.content) !== originalKeys[index]) {
-          return serializeAll(doc, comments);
+    const written: WrittenRegions = new Map();
+    const rewritten = new Set<number>();
+    let result: string | null = null;
+    while (result === null) {
+      result = "";
+      let cursor = 0;
+      for (const region of findRegions(after, keptNodes, rewritten)) {
+        const { from, to, nodes } = region;
+        const key = JSON.stringify([from, to, nodes]);
+        let edit = previouslyWritten.get(key);
+        if (edit === undefined) {
+          edit = writeRegion(region, comments, nextEndmatter);
         }
-        const serializeBlock = createLineSerializer(
-          part,
-          { ...state, comments: original.comments },
-          nextEndmatter,
-        );
-        const markdown = serializeBlock(
-          { type: "doc", content: nodes },
-          comments,
-        ).replace(/\n$/, "");
-        if (
-          JSON.stringify(readBlock(markdown, nextEndmatter).doc.content) !== key
-        ) {
-          return serializeAll(doc, comments);
+        written.set(key, edit);
+        if (!edit) {
+          if (from === 0 && to === blocks.length) {
+            return serializeAll(doc, comments);
+          }
+          // Text next to it changes its meaning, so write that anew as well.
+          const reach = Math.max(1, to - from);
+          for (let index = from - reach; index < to + reach; index += 1) {
+            rewritten.add(index);
+          }
+          result = null;
+          break;
         }
-        edit = { key, markdown };
-        edits.set(index, edit);
+        result += body.slice(cursor, edit.start) + edit.markdown;
+        cursor = edit.end;
       }
-      result += body.slice(cursor, start) + edit.markdown;
-      cursor = end;
+      if (result !== null) result += body.slice(cursor);
     }
+    previouslyWritten = written;
 
-    result += body.slice(cursor);
     // A legacy inline comment with a YAML reply would acquire a new YAML
     // entry on serialization. Undo must restore the actual source bytes.
     if (
@@ -464,6 +562,7 @@ export function createSourcePreservingSerializer(
           serializeReviewEndmatter(endmatter, original.comments, original.doc))
     )
       return source;
+    if (endmatter && !nextEndmatter) result = result.trimEnd();
     const edited = (
       result + (nextEndmatter ?? "").replaceAll("\r\n", "\n")
     ).replace(/\n?$/, "\n");
@@ -473,17 +572,78 @@ export function createSourcePreservingSerializer(
   };
 }
 
-function readBlock(body: string, endmatter: string | null) {
-  return criticMarkdownToEditorState(
-    endmatter ? { body, endmatter, frontmatter: null } : body,
-  );
+function readBlock(
+  reread: EditorState["reread"],
+  body: string,
+  endmatter: string | null,
+) {
+  return reread(endmatter ? { body, endmatter, frontmatter: null } : body);
 }
 
-function hasComment(node: JSONContent): boolean {
-  return Boolean(
-    node.marks?.some((mark) => mark.type === "commentRef") ||
-      node.content?.some(hasComment),
-  );
+function findCommentIds(node: JSONContent): string[] {
+  return [
+    ...(node.marks ?? [])
+      .filter((mark) => mark.type === "commentRef")
+      .flatMap((mark) => mark.attrs?.commentIds ?? []),
+    ...(node.content ?? []).flatMap(findCommentIds),
+  ];
+}
+
+/**
+ * A comment on several blocks is written in the first and referred to in the
+ * others. If one of them changes, all of them are written anew, together with
+ * what is in between. Takes the comments of each node before and after.
+ */
+function rewriteSharedComments(
+  keptNodes: number[],
+  before: string[][],
+  after: string[][],
+) {
+  const shared = [...new Set([...before.flat(), ...after.flat()])]
+    .map((id) =>
+      [before, after].map((nodes) =>
+        nodes.flatMap((ids, index) => (ids.includes(id) ? index : [])),
+      ),
+    )
+    .filter((places) => places.some((indexes) => indexes.length > 1));
+  const isBetween = (index: number, places: number[]) =>
+    index >= places[0] && index <= places[places.length - 1];
+
+  // Writing one comment's blocks anew can take in a block of another comment.
+  for (let isDone = false; !isDone; ) {
+    isDone = true;
+    for (const [from, to] of shared) {
+      const isKept =
+        from.every((index) => keptNodes[index] >= 0) &&
+        to.every((index) => keptNodes.includes(index));
+      if (isKept) continue;
+      for (const [index, position] of keptNodes.entries()) {
+        if (position < 0) continue;
+        if (!isBetween(index, from) && !isBetween(position, to)) continue;
+        keptNodes[index] = -1;
+        isDone = false;
+      }
+    }
+  }
+}
+
+/** The comments that were added, changed or removed, and those they reply to. */
+function findChangedThreads(
+  before: Map<string, CriticComment>,
+  after: Map<string, CriticComment>,
+): Set<string> {
+  const changed = new Set<string>();
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    if (JSON.stringify(before.get(id)) === JSON.stringify(after.get(id))) {
+      continue;
+    }
+    let next: string | null | undefined = id;
+    while (next && !changed.has(next)) {
+      changed.add(next);
+      next = (after.get(next) ?? before.get(next))?.parentCommentId;
+    }
+  }
+  return changed;
 }
 
 function createLineSerializer(
@@ -509,7 +669,7 @@ function createLineSerializer(
         );
   // What the editor would read back from a file, in its own formatting.
   const reread = (markdown: string) => {
-    const state = readBlock(markdown, blockEndmatter);
+    const state = readBlock(original.reread, markdown, blockEndmatter);
     return {
       doc: state.doc,
       markdown: withoutTimestamps(serialize(state.doc, state.comments, state)),
@@ -539,44 +699,35 @@ function createLineSerializer(
     if (next === base.markdown) return source;
 
     const { lines, formatting } = base;
-    const edits = diffLines(lines, next.split("\n"));
+    const edits = diffLines(lines, next.split("\n"), keysByWords);
     const expected = withoutTimestamps(next);
-    let rereadNext: string | undefined;
-    const merge = (changes: Hunk[], reach: number) => {
-      const markdown = mergeLines(lines, formatting, changes, reach).join("\n");
-      return {
-        markdown,
-        file: usesCrlf ? markdown.replaceAll("\n", "\r\n") : markdown,
-      };
-    };
+    const merge = (changes: Hunk[]) =>
+      mergeLines(lines, formatting, changes).join("\n");
+    const toFile = (markdown: string) =>
+      usesCrlf ? markdown.replaceAll("\n", "\r\n") : markdown;
 
     // Within a line, the author's escapes can land on the edit's own markup, so
     // the document has to match too, not only the way it is written.
     const wordEdits = editWithinLines(lines, formatting, edits);
     if (wordEdits.some((edit, index) => edit !== edits[index])) {
-      const { markdown, file } = merge(wordEdits, 0);
+      const markdown = merge(wordEdits);
       const actual = reread(markdown);
       if (
         withoutTextElements(actual.markdown) ===
           withoutTextElements(expected) &&
         outline(actual.doc) === outline(doc)
       ) {
-        return file;
+        return toFile(markdown);
       }
     }
 
     // The author's formatting beside an edit can change what the edit means: a
-    // "- " item in a "* " list starts a second list. Give up formatting further
-    // out until the file reads the same as the editor. At the furthest reach
-    // all of it is gone and the result is `next`.
-    for (let reach = 0; ; reach = reach === 0 ? 4 : reach * 4) {
-      const { markdown, file } = merge(edits, reach);
-      if (markdown === next) return file;
-
-      const actual = reread(markdown).markdown;
-      if (actual === expected) return file;
-      rereadNext ??= reread(next).markdown;
-      if (actual === rereadNext) return file;
-    }
+    // "- " item in a "* " list starts a second list. Then the editor's own
+    // formatting is used.
+    const markdown = merge(edits);
+    const actual = reread(markdown).markdown;
+    const isAsExpected =
+      actual === expected || actual === reread(next).markdown;
+    return toFile(isAsExpected ? markdown : next);
   };
 }
