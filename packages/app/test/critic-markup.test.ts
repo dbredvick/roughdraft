@@ -1427,6 +1427,41 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(row(cell))).toBe(row(saved));
   });
 
+  const cellTexts = (markdown: string, row: number) =>
+    criticMarkdownToEditorState(markdown).doc.content?.[0]?.content?.[
+      row
+    ]?.content?.map((cell) => cell.content?.[0]?.content?.[0]?.text ?? "");
+
+  it.each([
+    ["code", "`x | y`", "x | y"],
+    ["code after a backslash", "C:\\\\`x` or `y`", "C:\\"],
+    [
+      "a comment",
+      '{==Day==}{>>Fri | Mon?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}',
+      "Day",
+    ],
+  ])("keeps %s in its own column when the row is short", (_name, cell, text) => {
+    const table = `| One | Two | Three |\n| --- | --- | --- |\n| Launch | ${cell} |\n`;
+
+    expect(cellTexts(table, 1)).toEqual(["Launch", text, ""]);
+  });
+
+  it("keeps a header whose cells only fit when split inside backticks", () => {
+    const table = "| `a | b` |\n| --- | --- |\n| c | d |\n";
+
+    expect(cellTexts(table, 0)).toEqual(["`a", "b`"]);
+  });
+
+  it("keeps the cell after a path that ends in a backslash", () => {
+    const table = String.raw`| Path | Day |
+| --- | --- |
+| C:\ | Friday |
+`;
+
+    expect(cellTexts(table, 1)).toEqual(["C:\\", "Friday"]);
+    expect(richTextRoundTrip(table)).toBe(table);
+  });
+
   it("keeps text past a table's last column", () => {
     const input = "| One | Two |\n| --- | --- |\n| a | b | c |\n";
 

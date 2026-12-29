@@ -12,7 +12,7 @@ The rich text editor does not keep the author's formatting, so a save does not s
 
 A reader must not approve a file without knowing what is in it. `<details>` blocks and HTML comments on their own lines, which rich text can't edit, are shown as written.
 
-A table row can have more cells than its table because of a pipe with no backslash in a code span or comment. GFM would split the cell and drop the extra text. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.
+Authors often leave out the backslash before a pipe in a code span or comment in a table. GFM would split the cell there. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.
 
 ## Consequences
 

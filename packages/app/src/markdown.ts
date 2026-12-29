@@ -80,10 +80,12 @@ const rawMarkdownBlockExtension: TokenizerAndRendererExtension = {
   renderer: (token) => createRawMarkdownBlock(token.raw),
 };
 
+// As on GitHub, a backslash right before a pipe always escapes it, even when
+// another backslash comes first: `a\\|b` in a cell is the text `a\|b`.
 const cellPipePattern = /\\\||\|/g;
 /** The same, but skipping pipes in code spans, CriticMarkup and its details. */
 const cellPipeOutsideSpansPattern =
-  /\\[|`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\{>>.*?<<\}|\{==.*?==\}|\{\+\+.*?\+\+\}|\{--.*?--\}|\{~~.*?~~\}|\{(?:\s*[A-Za-z][\w-]*="(?:\\.|[^"\\])*")+\s*\}|\|/g;
+  /\\\\(?!\|)|\\[|`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\{>>.*?<<\}|\{==.*?==\}|\{\+\+.*?\+\+\}|\{--.*?--\}|\{~~.*?~~\}|\{(?:\s*[A-Za-z][\w-]*="(?:\\.|[^"\\])*")+\s*\}|\|/g;
 
 function splitAtPipes(row: string, pattern: RegExp): string[] {
   const cells: string[] = [];
@@ -102,15 +104,11 @@ function splitAtPipes(row: string, pattern: RegExp): string[] {
 }
 
 /**
- * GFM ends a cell at every pipe without a backslash, even one in a code span,
- * and drops the cells a row has too many of. Authors forget the backslash, so
- * when a row has too many cells, take pipes inside a span as part of the text.
+ * GFM ends a cell at every pipe without a backslash, even one in a code span.
+ * Authors forget the backslash, so take a pipe inside a span as part of the text.
  */
-function splitTableRow(row: string, columnCount: number): string[] {
-  const cells = splitAtPipes(row, cellPipePattern);
-  return cells.length > columnCount
-    ? splitAtPipes(row, cellPipeOutsideSpansPattern)
-    : cells;
+function splitTableRow(row: string): string[] {
+  return splitAtPipes(row, cellPipeOutsideSpansPattern);
 }
 
 /** Fits a row to its table. Text past the last column stays in the last cell. */
@@ -141,7 +139,11 @@ function tokenizeTable(
   const align = splitAtPipes(match[2], cellPipePattern).map(
     tableColumnAlignment,
   );
-  const headerCells = splitTableRow(match[1], align.length);
+  // A header has to fit the divider, or GFM doesn't see a table at all.
+  const headerCells =
+    [splitTableRow(match[1]), splitAtPipes(match[1], cellPipePattern)].find(
+      (cells) => cells.length === align.length,
+    ) ?? [];
   if (headerCells.length !== align.length) return false;
 
   const toCells = (cells: string[], header: boolean): Tokens.TableCell[] =>
@@ -162,10 +164,7 @@ function tokenizeTable(
     align,
     header: toCells(headerCells, true),
     rows: rows.map((row: string) =>
-      toCells(
-        fitToColumns(splitTableRow(row, align.length), align.length),
-        false,
-      ),
+      toCells(fitToColumns(splitTableRow(row), align.length), false),
     ),
   };
 }
