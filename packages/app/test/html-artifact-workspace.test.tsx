@@ -94,6 +94,7 @@ describe("HtmlArtifactWorkspace", () => {
       });
     });
     vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", undefined);
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal(
       "ResizeObserver",

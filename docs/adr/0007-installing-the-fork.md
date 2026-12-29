@@ -31,6 +31,10 @@ Reviews take minutes to hours, and agents' shell commands get cut off. So:
 - A command that goes away stops counting as a waiting agent. Before, the reviewer was told "sent" when nobody had received anything.
 - The reviewer can send without an agent waiting. The review is marked `saved`, and the next `roughdraft watch` or `roughdraft open` that will wait gets it immediately. If the page or a thread has changed since, the agent has already acted on it, so `open` starts the next round as usual.
 
+### 4. Open documents listen over a WebSocket
+
+Each open document kept two event streams going, and browsers allow a site six HTTP/1.1 connections across all its tabs. The third plan someone had open never loaded. Agents that plan in HTML by default leave more tabs open than that, so the app now reads the same streams through a WebSocket, which browsers count separately (`packages/server/src/live-events.ts`). The server accepts one only from its own pages. The HTTP endpoints are unchanged, and the app falls back to them where WebSockets don't get through.
+
 ## What This Explicitly Does Not Mean
 
 - Markdown handoffs are not stored. Their comments are in the file, so an agent that missed the event reads it there.

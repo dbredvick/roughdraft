@@ -54,6 +54,7 @@ import {
 } from "./document-comments";
 import { HtmlArtifactWorkspace } from "./html-artifact/HtmlArtifactWorkspace";
 import { cn } from "./lib/utils";
+import { openLiveEvents } from "./live-events";
 import type { DocumentSaveState } from "./PageCard";
 import { PreviewBackend } from "./preview-backend";
 import { RoughdraftFormatDemo } from "./RoughdraftFormatDemo";
@@ -1568,10 +1569,10 @@ export function App() {
       sourceUrl.searchParams.set("path", requestedPathState.rawPath);
     }
 
-    const source = new EventSource(`${sourceUrl.pathname}${sourceUrl.search}`);
-    const handleOpenRequest = (event: Event) => {
+    const source = openLiveEvents(`${sourceUrl.pathname}${sourceUrl.search}`);
+    const handleOpenRequest = (event: { data: string }) => {
       try {
-        const payload = JSON.parse((event as MessageEvent<string>).data) as {
+        const payload = JSON.parse(event.data) as {
           url?: unknown;
         };
         if (typeof payload.url !== "string" || !payload.url.trim()) return;
@@ -1589,7 +1590,6 @@ export function App() {
     source.addEventListener("open-request", handleOpenRequest);
 
     return () => {
-      source.removeEventListener("open-request", handleOpenRequest);
       source.close();
     };
   }, [requestedPathState.rawPath]);

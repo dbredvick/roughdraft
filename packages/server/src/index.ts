@@ -35,6 +35,7 @@ import {
   ROUGHDRAFT_PUBLIC_HOST,
   resolveBindHosts,
 } from "./network.js";
+import { serveLiveEvents } from "./live-events.js";
 import { ReviewEventQueue } from "./review-events.js";
 import { resolveUpdateStatus } from "./update-status.js";
 
@@ -1486,6 +1487,7 @@ export async function createServer(
       (host) =>
         new Promise<void>((resolve, reject) => {
           const server = createHttpServer(app);
+          serveLiveEvents(server);
 
           server.once("error", (error: NodeJS.ErrnoException) => {
             if (
