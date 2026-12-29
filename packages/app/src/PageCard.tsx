@@ -378,6 +378,37 @@ function getReusableSuggestionInputMark(
   return $position.nodeAfter?.marks.find(isReusableSuggestionMark) ?? null;
 }
 
+/** Keep typed and pasted suggestions inside the HTML element being edited. */
+function suggestionTags(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+  change: ProseMirrorMark,
+) {
+  const start = doc.resolve(from);
+  const end = doc.resolve(to);
+  if (!start.sameParent(end)) return [];
+  const before = start.nodeBefore?.marks ?? [];
+  const after = end.nodeAfter?.marks ?? [];
+  if (from === to) {
+    // Continuing a replacement at the end of a link still belongs to it.
+    for (const marks of [before, after]) {
+      if (change.isInSet(marks)) return marks.filter((m) => m.attrs.sourceTag);
+    }
+    return before.filter((m) => m.attrs.sourceTag && m.isInSet(after));
+  }
+
+  let tags = (start.nodeAfter?.marks ?? []).filter(
+    (m) => m.attrs.sourceTag && (m.isInSet(before) || m.isInSet(after)),
+  );
+  if (tags.length) {
+    doc.nodesBetween(from, to, (node) => {
+      if (node.isInline) tags = tags.filter((m) => m.isInSet(node.marks));
+    });
+  }
+  return tags;
+}
+
 function getReusableSuggestionDeletionMark(
   editor: Editor,
   from: number,
@@ -916,8 +947,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           const to = selection.to;
           const tr = view.state.tr;
           const insertPasted = (position: number, mark: ProseMirrorMark) => {
+            const tags = suggestionTags(view.state.doc, from, to, mark);
             const content = Fragment.from(
-              pasted.map((node) => node.mark(mark.addToSet(node.marks))),
+              pasted.map((node) => {
+                let marks = mark.addToSet(node.marks);
+                for (const tag of tags) {
+                  if (!tag.type.isInSet(marks)) marks = tag.addToSet(marks);
+                }
+                return node.mark(marks);
+              }),
             );
             tr.insert(position, content);
             tr.setSelection(
@@ -1029,6 +1067,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           if (!currentEditor) return false;
 
           const tr = view.state.tr;
+          const insertText = (position: number, mark: ProseMirrorMark) => {
+            const tags = suggestionTags(view.state.doc, from, to, mark);
+            tr.insert(position, view.state.schema.text(text, [mark, ...tags]));
+            tr.setSelection(
+              TextSelection.create(tr.doc, position + text.length),
+            );
+          };
 
           if (from !== to) {
             const criticMarkType = view.state.schema.marks.criticChange;
@@ -1088,11 +1133,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                 }
               }
 
-              const insertPos = tr.mapping.map(to, -1);
-              tr.insert(insertPos, view.state.schema.text(text, [newMark]));
-              tr.setSelection(
-                TextSelection.create(tr.doc, insertPos + text.length),
-              );
+              insertText(tr.mapping.map(to, -1), newMark);
             } else {
               for (const seg of [...segments].reverse()) {
                 tr.delete(seg.from, seg.to);
@@ -1109,10 +1150,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                     existingChanges: getDocumentCriticChanges(currentEditor),
                   }),
                 );
-              tr.insert(insertPos, view.state.schema.text(text, [mark]));
-              tr.setSelection(
-                TextSelection.create(tr.doc, insertPos + text.length),
-              );
+              insertText(insertPos, mark);
             }
           } else {
             const existingMark = getReusableSuggestionInputMark(
@@ -1126,8 +1164,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   existingChanges: getDocumentCriticChanges(currentEditor),
                 }),
               );
-            tr.insert(from, view.state.schema.text(text, [mark]));
-            tr.setSelection(TextSelection.create(tr.doc, from + text.length));
+            insertText(from, mark);
           }
 
           view.dispatch(tr.scrollIntoView());

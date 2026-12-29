@@ -1,4 +1,10 @@
-import { generateHTML, generateJSON, type JSONContent } from "@tiptap/core";
+import {
+  generateJSON,
+  getHTMLFromFragment,
+  getSchema,
+  type JSONContent,
+} from "@tiptap/core";
+import { Fragment, type Mark, type Node as EditorNode } from "@tiptap/pm/model";
 import {
   Marked,
   type RendererThis,
@@ -1641,13 +1647,72 @@ export function editorStateToCriticMarkdown(
   );
 }
 
+function isFeedback(mark: Mark) {
+  return mark.type.name === "commentRef" || mark.type.name === "criticChange";
+}
+
+/**
+ * The editor puts feedback first so a selection spanning several formats
+ * stays together. On save, keep an author's tag open across feedback wholly
+ * inside it. Decide for the entire range, including both halves of a
+ * substitution, so we never split the feedback itself.
+ */
+function nestFeedbackInTags(parent: EditorNode): EditorNode {
+  if (parent.isLeaf) return parent;
+  const children = parent.content.content.map(nestFeedbackInTags);
+  for (let start = 0; start < children.length; start++) {
+    const first = children[start].marks[0];
+    if (!first || !isFeedback(first)) continue;
+
+    let end = start + 1;
+    while (end < children.length) {
+      const next = children[end].marks[0];
+      if (!next || next.type !== first.type) break;
+      if (
+        first.type.name === "criticChange"
+          ? first.attrs.changeId !== next.attrs.changeId
+          : !first.eq(next)
+      )
+        break;
+      end++;
+    }
+
+    const range = children.slice(start, end);
+    const formats = children[start].marks.filter((mark) => !isFeedback(mark));
+    let count = 0;
+    for (const [index, mark] of formats.entries()) {
+      if (!range.every((node) => mark.isInSet(node.marks))) break;
+      if (
+        mark.attrs.sourceTag &&
+        (mark.isInSet(children[start - 1]?.marks ?? []) ||
+          mark.isInSet(children[end]?.marks ?? []))
+      ) {
+        count = index + 1;
+      }
+    }
+    if (count) {
+      const wrappers = formats.slice(0, count);
+      for (const [index, node] of range.entries()) {
+        children[start + index] = node.mark([
+          ...wrappers,
+          ...node.marks.filter((mark) => !mark.isInSet(wrappers)),
+        ]);
+      }
+    }
+    start = end - 1;
+  }
+  return parent.copy(Fragment.fromArray(children));
+}
+
 export function editorStateToCriticBody(
   doc: JSONContent,
   comments: Map<string, CriticComment>,
   useEndmatter: boolean,
 ): string {
+  const schema = getSchema(extensions);
+  const root = schema.nodeFromJSON(convertMarkdownEscapes(doc, "source"));
   const html = protectLineBreakTags(
-    generateHTML(convertMarkdownEscapes(doc, "source"), extensions),
+    getHTMLFromFragment(nestFeedbackInTags(root).content, schema),
   );
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);

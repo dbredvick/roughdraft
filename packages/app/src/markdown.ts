@@ -120,12 +120,6 @@ const formattingByTag: Record<string, string> = {
   strike: "del",
   code: "codespan",
 };
-/** Always held around formatting, so one inside a tag breaks it up. */
-const feedbackTypes = [
-  "criticCommentAnchor",
-  "criticStandaloneComment",
-  "criticChange",
-];
 
 function formattingOf(token: Tokens.Generic): string {
   if (token.type !== "inlineHtml") return token.type;
@@ -134,8 +128,9 @@ function formattingOf(token: Tokens.Generic): string {
 
 function fitsInside(inner: Tokens.Generic, outer: Tokens.Generic): boolean {
   const kind = formattingOf(inner);
-  if (formattingOf(outer) === "codespan") return inner.type === "text";
-  if (feedbackTypes.includes(kind)) return false;
+  if (formattingOf(outer) === "codespan") {
+    return inner.type === "text" || inner.type.startsWith("critic");
+  }
   const position = formattingOrder.indexOf(kind);
   return (
     position < 0 || position > formattingOrder.indexOf(formattingOf(outer))
@@ -168,8 +163,8 @@ function keepConflictingTags(token: Tokens.Generic) {
     if (token.asWritten || nested.asWritten || fitsInside(nested, token)) {
       return;
     }
-    // Of two tags, show the outer one: feedback inside it would split it, and
-    // the pieces of a `<b>` around another `<b>` can't be told apart.
+    // Show the outer tag since the pieces of a `<b>` around another `<b>`
+    // can't be told apart.
     if (token.name) token.asWritten = true;
     else if (nested.name) nested.asWritten = true;
   });
@@ -326,13 +321,16 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
       return withSourceTag(this.parser.renderer.link(link), token.tag);
     }
     if (token.tag) {
-      // Code can't mark which characters the author escaped, and only holds text.
-      const content =
-        token.name === "code"
-          ? (token.tokens as Tokens.Text[])
-              .map((text) => plainRenderer.text(text))
-              .join("")
-          : this.parser.parseInline(token.tokens ?? []);
+      // Code holds plain text, including inside feedback. Decode entities
+      // normally instead of applying the editor's Markdown escape marks.
+      if (token.name === "code") {
+        forEachNested(token, (nested) => {
+          if (nested.type !== "text") return;
+          nested.text = plainRenderer.text(nested as Tokens.Text);
+          nested.escaped = true;
+        });
+      }
+      const content = this.parser.parseInline(token.tokens ?? []);
       return `${withSourceTag(token.tag, token.tag)}${content}</${token.name}>`;
     }
     if (
@@ -962,8 +960,14 @@ export function createTurndownService(): TurndownService {
       const source = (node as HTMLElement).getAttribute(sourceTagAttribute);
       const tag = source ? decodeRawMarkdownBlock(source) : "<u>";
       if (node.nodeName === "BR" || node.nodeName === "IMG") return tag;
-      const text =
-        node.nodeName === "CODE" ? escapeTagsInCode(content) : content;
+      let text = content;
+      if (node.nodeName === "CODE") {
+        // The comment and substitution delimiters are markup, not code.
+        text = content
+          .split(/(\{>>[\s\S]*?<<\}|~>)/)
+          .map((part, index) => (index % 2 ? part : escapeTagsInCode(part)))
+          .join("");
+      }
       return `${tag}${text}</${tagNamePattern.exec(tag)?.[0].slice(1)}>`;
     },
   });
