@@ -1,6 +1,7 @@
 import {
   buildCommentThreads,
   type CriticComment,
+  type CriticCommentThread,
   flattenCommentThreads,
   isResolved,
 } from "./critic-markup";
@@ -132,6 +133,23 @@ export function getRootThreadIdForCommentId(
   }
 
   return comments.has(commentId) ? commentId : null;
+}
+
+/** Threads about the whole document, which have no text to sit beside. */
+export function getDocumentThreads(
+  comments: ReadonlyMap<string, CriticComment>,
+): CriticCommentThread[] {
+  return buildCommentThreads(comments.values()).filter(
+    (thread) => thread.comment.scope === "document",
+  );
+}
+
+export function isInDocumentThread(
+  commentId: string,
+  comments: ReadonlyMap<string, CriticComment>,
+): boolean {
+  const rootId = getRootThreadIdForCommentId(commentId, comments);
+  return rootId !== null && comments.get(rootId)?.scope === "document";
 }
 
 /** Every comment in a thread whose first comment is resolved. */

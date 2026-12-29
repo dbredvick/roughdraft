@@ -594,6 +594,33 @@ describe("CriticMarkup comments", () => {
     expect(output).not.toContain("{#c1}");
   });
 
+  it("moves an inline reply to a document-level comment into the YAML without leaving a marker behind", () => {
+    const input = [
+      "# Draft",
+      "",
+      'The last paragraph.{>>Added a section on it.<<}{id="c2" by="AI" at="2026-05-24T12:01:00.000Z" re="c1"}',
+      "",
+      "---",
+      "comments:",
+      "  c1:",
+      "    body: Please address the risk section.",
+      "    by: user",
+      '    at: "2026-05-24T12:00:00.000Z"',
+      "",
+    ].join("\n");
+
+    const parsed = criticMarkdownToEditorState(input);
+    const output = editorStateToCriticMarkdown(parsed.doc, parsed.comments);
+
+    expect(output).toContain("The last paragraph.\n\n---\n");
+    expect(
+      criticMarkdownToEditorState(output).comments.get("c2"),
+    ).toMatchObject({
+      content: "Added a section on it.",
+      parentCommentId: "c1",
+    });
+  });
+
   it("reserves YAML endmatter-backed unanchored comment ids for new replies", () => {
     const input = [
       "Please revisit {==this claim==}{>>This needs a source.<<}{#c1}.",

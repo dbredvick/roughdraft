@@ -628,6 +628,40 @@ describe("RFM mutation helpers", () => {
     ).toEqual(["Why five?", "Agreed, now three.", "Looks good overall."]);
   });
 
+  it.each([
+    { parentId: "c1", parent: "a whole-document comment" },
+    { parentId: "c2", parent: "a reply under a whole-document comment" },
+  ])("keeps a reply to $parent out of the document text", ({ parentId }) => {
+    const body = "# Draft\n\nThe last paragraph.\n";
+    const markdown = [
+      `${body}`,
+      "---",
+      "comments:",
+      "  c1:",
+      "    body: Please address the risk section.",
+      "    by: user",
+      '    at: "2026-05-24T12:00:00.000Z"',
+      "  c2:",
+      "    body: Which risk?",
+      "    by: AI",
+      '    at: "2026-05-24T12:01:00.000Z"',
+      "    re: c1",
+      "",
+    ].join("\n");
+
+    const updated = appendRoughdraftReply(markdown, {
+      parentId,
+      message: "Added a section on it.",
+    });
+
+    expect(updated.slice(0, updated.indexOf("---"))).toBe(`${body}\n`);
+    expect(extractRoughdraftReviewIndex(updated).items).toMatchObject([
+      { id: "c1" },
+      { id: "c2" },
+      { id: "c3", parentId, text: "Added a section on it." },
+    ]);
+  });
+
   it("rejects reply text that would close CriticMarkup early", () => {
     const markdown =
       '{>>Needs proof<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}\n';

@@ -1752,6 +1752,33 @@ describe("PageCard editor integration", () => {
     expect(has("child reply")).toBe(true);
   });
 
+  it("shows an inline reply to a whole-document comment only in that thread", async () => {
+    const rendered = await renderPageCard({
+      page: {
+        id: "doc-whole-document-inline-reply",
+        title: "Whole document inline reply",
+        content: [
+          'Last paragraph.{>>One page now.<<}{id="c2" by="AI" at="2026-12-28T10:05:00.000Z" re="c1"}',
+          "",
+          "---",
+          "comments:",
+          "  c1:",
+          "    body: Tighten it.",
+          "    by: user",
+          '    at: "2026-12-28T10:00:00.000Z"',
+          "",
+        ].join("\n"),
+      },
+      selected: true,
+    });
+    await flushAnimationFrame();
+
+    expect(
+      getByTestId(rendered.container, "comment-thread-c1").textContent,
+    ).toContain("One page now.");
+    expect(queryByTestId(rendered.container, "comment-thread-c2")).toBeNull();
+  });
+
   it("deletes a whole root comment thread from the thread action", async () => {
     const rendered = await renderPageCard({
       page: {
