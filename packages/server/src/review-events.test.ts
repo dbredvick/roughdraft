@@ -14,6 +14,7 @@ function eventInput(documentPath = "/tmp/project/draft.md") {
       suggestions: 1,
       unresolved: 2,
     },
+    feedback: [],
   };
 }
 

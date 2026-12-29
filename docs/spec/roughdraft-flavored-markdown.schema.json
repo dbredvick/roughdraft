@@ -72,11 +72,16 @@
       "properties": {
         "text": {
           "type": "string",
-          "description": "The highlighted anchor text from {==...==}."
+          "description": "The highlighted anchor text from {==...==}, or the quote of a comment on code."
         },
         "markdown": {
           "type": "string",
           "description": "The highlighted anchor content before inline Markdown rendering, when available."
+        },
+        "line": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "The line of the file where the anchor text starts. Null when the code a comment quotes can't be found."
         }
       }
     },
