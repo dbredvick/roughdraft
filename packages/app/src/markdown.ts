@@ -35,7 +35,7 @@ function isInPageAnchor(path: string): boolean {
   return path.startsWith("#");
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -589,6 +589,17 @@ export function createTurndownService(): TurndownService {
 
   // Turndown escapes far more than it needs to, which makes edits noisy.
   service.escape = escapeTagStarts;
+
+  // The editor already restored these backslashes. Treating them as typed
+  // text would turn an authored \< into \\\<. Adjacent escapes can merge.
+  service.addRule("escapedTagStart", {
+    filter: (node) =>
+      node.nodeName === "SPAN" &&
+      node.getAttribute("data-markdown-escape") === "\\<" &&
+      !node.childElementCount &&
+      /^(?:\\<)+$/.test(node.textContent ?? ""),
+    replacement: (_content, node) => node.textContent ?? "",
+  });
 
   service.addRule("markdownAwareLinks", {
     filter: "a",

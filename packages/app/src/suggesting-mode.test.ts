@@ -550,6 +550,18 @@ describe("suggesting mode in commented text", () => {
       "{=={~~Use one~>X~~}{s1} two==}{>>Why?<<}{c1} three.\n",
     ],
     [
+      "a replacement beside escaped characters",
+      "{==Use \\*one\\* &amp; two.==}{>>Why?<<}{c1}\n",
+      "Use *[one]* & two.",
+      "{==Use \\*{~~one~>X~~}{s1}\\* &amp; two.==}{>>Why?<<}{c1}\n",
+    ],
+    [
+      "a replacement of escaped characters",
+      "{==Use \\*one\\* &amp; two.==}{>>Why?<<}{c1}\n",
+      "Use [*one*] & two.",
+      "{==Use {~~\\*one\\*~>X~~}{s1} &amp; two.==}{>>Why?<<}{c1}\n",
+    ],
+    [
       "more text in a suggestion that has a reply",
       '{==Use {++one++}{s1}{>>Sure<<}{c2 re="s1"} two.==}{>>Why?<<}{c1}\n',
       "Use one[] two.",
