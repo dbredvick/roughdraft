@@ -1950,13 +1950,23 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   const activeStandaloneCommentIds = activeTextCommentIds.filter(
     (commentId) => !suggestionCommentIds.has(commentId),
   );
-  const dockedSuggestion =
+  const activeSuggestion =
     criticChanges.find(({ changeId }) => changeId === dockedChangeId) ??
     criticChanges.find(({ commentIds }) =>
       commentIds.some((commentId) => activeTextCommentIds.includes(commentId)),
     );
+  // Focusing a draft selects it, even when an older highlight overlaps it.
+  const commentId = getPreferredCommentId(
+    activeStandaloneCommentIds,
+    selectedCommentId,
+  );
+  // Leave room for the editor and Save while the keyboard is up.
+  const writingStandalone =
+    commentId &&
+    commentId === selectedCommentId &&
+    newCommentDraftIds.includes(commentId);
+  const dockedSuggestion = writingStandalone ? undefined : activeSuggestion;
   const suggestionId = dockedSuggestion?.changeId;
-  const commentId = activeStandaloneCommentIds[0];
   const getThreadRange = useCallback(
     (currentEditor: Editor) => {
       if (suggestionId)
@@ -2156,7 +2166,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               <CommentEditorList
                 {...bannerCommentProps}
                 comments={standaloneComments}
-                visibleCommentIds={activeStandaloneCommentIds}
+                visibleCommentIds={
+                  writingStandalone ? [commentId] : activeStandaloneCommentIds
+                }
                 className={dockedThreadClass}
               />
             </CommentDock>

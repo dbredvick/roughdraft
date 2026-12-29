@@ -802,13 +802,18 @@ test.describe("CriticMarkup review flows", () => {
     await expect(box).toContainText("Who pays?");
   });
 
-  for (const { place, text, resizeOnFocus } of [
+  for (const { place, text, resizeOnFocus, passage } of [
     { place: "mid-document", text: "Section 20" },
     { place: "on the last line", text: "The last words." },
     {
       place: "as the box takes focus",
       text: "The last words.",
       resizeOnFocus: true,
+    },
+    {
+      place: "at the end of a longer highlight",
+      text: "by noon",
+      passage: `{==${"Please confirm the order. ".repeat(30)}Deliver **by noon**==}{>>Who owns this?<<}{#passage}\n`,
     },
   ]) {
     test(`keeps the comment box and its text above a phone's keyboard ${place} @smoke`, async ({
@@ -838,6 +843,7 @@ test.describe("CriticMarkup review flows", () => {
         { length: 40 },
         (_, index) => `## Section ${index + 1}\n`,
       );
+      if (passage) sections.push(passage);
       const filePath = writeProjectFile(
         projectDir,
         "long-plan.md",
@@ -888,9 +894,17 @@ test.describe("CriticMarkup review flows", () => {
         await page.keyboard.press("Enter");
       }
       await expectAboveBox(target);
-      await expect(
-        page.getByTestId("comment-banner-c1-action-save"),
-      ).toBeInViewport({ ratio: 1 });
+      const save = box.getByTestId("comment-banner-c1-action-save");
+      await expect(save).toBeInViewport({ ratio: 1 });
+
+      if (passage) {
+        // Both threads are available again after saving the new comment.
+        await save.click();
+        await expect(box).toContainText("Who owns this?");
+        await expect(box).toContainText("Line 15");
+        await expectAboveBox(target);
+        return;
+      }
 
       // The rest of the document can still be read while writing.
       await page.mouse.move(200, 60);
