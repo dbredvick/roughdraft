@@ -71,6 +71,7 @@ import {
   getSelectedRanges,
   insertSuggestion,
   mapRanges,
+  positionAfterSuggestion,
   suggestContent,
   suggestDeletion,
 } from "./suggesting-mode";
@@ -173,7 +174,11 @@ function getDraftSourceText(
 ) {
   if (type === "replacement") {
     return ranges
-      .map(({ from, to }) => doc.textBetween(from, to, "\n"))
+      .map(({ from, to }) =>
+        doc.textBetween(from, to, "\n", (node) =>
+          node.type.name === "hardBreak" ? "\n" : "",
+        ),
+      )
       .join("\n");
   }
   const [{ from }] = ranges;
@@ -186,8 +191,12 @@ function getDraftSourceText(
   return `${before}▮${after}`.trim();
 }
 
-/** Stands in for an image, so offsets in the text match the document's. */
-const IMAGE_CHARACTER = "\ufffc";
+/**
+ * Stands in for what isn't text, so offsets in the text match the document's. A
+ * line break separates words, and an image doesn't.
+ */
+const getLeafCharacter = (node: ProseMirrorNode) =>
+  node.type.name === "hardBreak" ? "\n" : "\ufffc";
 
 function areCommentIdListsEqual(
   current: string[] | null | undefined,
@@ -470,7 +479,10 @@ function getDocumentCriticChangeRailItems(
     if (lastPartId !== change.changeId) existing.oldText += " ";
     lastPartIds.set(changeId, change.changeId);
 
-    const text = node.textContent || node.attrs.alt || "Image";
+    const text =
+      node.type.name === "hardBreak"
+        ? "\n"
+        : node.textContent || node.attrs.alt || "Image";
     if (change.kind === "addition" || change.kind === "substitution-new") {
       existing.newText += text;
     } else {
@@ -902,7 +914,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             return true;
           const tr = view.state.tr;
           if (moved) suggestDeletion(tr, getSelectedRanges(selection));
-          const position = tr.mapping.map(target);
+          const position = positionAfterSuggestion(
+            tr.doc,
+            tr.mapping.map(target),
+          );
           // A drop stays independently reviewable even beside another addition.
           insertSuggestion(
             tr,
@@ -1030,7 +1045,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   blockStart,
                   selection.from,
                   undefined,
-                  IMAGE_CHARACTER,
+                  getLeafCharacter,
                 );
                 const match = textBefore.match(/\S+\s*$/);
                 from = match
@@ -1045,7 +1060,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   selection.to,
                   blockEnd,
                   undefined,
-                  IMAGE_CHARACTER,
+                  getLeafCharacter,
                 );
                 const match = textAfter.match(/^\s*\S+/);
                 to = match

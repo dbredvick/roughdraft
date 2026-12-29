@@ -555,55 +555,76 @@ describe("Type-with-selection should delete addition text, not mark as substitut
   });
 });
 
-describe("suggesting mode in commented text", () => {
-  const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
-  // Items are written {s1}, {s2 with="s1"} or {c2 re="s1"} here, and in full in the file.
-  const expand = (markdown: string) =>
-    markdown.replace(/\{([sc]\d)( (?:re|with)="\w+")?\}/g, `{id="$1" ${by}$2}`);
-  const shorten = (markdown: string) =>
-    markdown.replace(
-      /\{id="(\w+)" by="user" at="[^"]+"( (?:re|with)="\w+")?\}/g,
-      "{$1$2}",
-    );
+const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
+// Items are written {s1}, {s2 with="s1"} or {c2 re="s1"} here, and in full in the
+// file.
+const expand = (markdown: string) =>
+  markdown.replace(/\{([sc]\d)( (?:re|with)="\w+")?\}/g, `{id="$1" ${by}$2}`);
+const shorten = (markdown: string) =>
+  markdown.replace(
+    /\{id="(\w+)" by="user" at="[^"]+"( (?:re|with)="\w+")?\}/g,
+    "{$1$2}",
+  );
 
-  /** Saves an edit to the text between the brackets, or at a caret in `[]`. */
-  function edit(
-    markdown: string,
-    place: string,
-    run: (tr: Transaction, from: number, to: number) => void,
-  ) {
-    const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
-    const editor = new Editor({
-      element: document.createElement("div"),
-      extensions: createEditorExtensions(""),
-      content: doc,
-    });
-    const from = place.indexOf("[") + 1;
-    const to = place.indexOf("]");
-    expect(editor.state.doc.textContent).toBe(place.replace(/[[\]]/g, ""));
+/**
+ * Saves an edit to the text between the brackets, or at a caret in `[]`. A line
+ * break is written ⏎.
+ */
+function edit(
+  markdown: string,
+  place: string,
+  run: (tr: Transaction, from: number, to: number) => void,
+) {
+  const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
+  const editor = new Editor({
+    element: document.createElement("div"),
+    extensions: createEditorExtensions(""),
+    content: doc,
+  });
+  const from = place.indexOf("[") + 1;
+  const to = place.indexOf("]");
+  expect(editor.state.doc.textContent).toBe(place.replace(/[[\]⏎]/g, ""));
 
-    const { tr } = editor.state;
-    run(tr, from, to);
-    editor.view.dispatch(tr);
-    const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
-    editor.destroy();
+  const { tr } = editor.state;
+  run(tr, from, to);
+  editor.view.dispatch(tr);
+  const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
+  editor.destroy();
 
-    const reread = criticMarkdownToEditorState(saved);
-    expect(editorStateToCriticMarkdown(reread.doc, reread.comments)).toBe(
-      saved,
-    );
-    return shorten(saved);
+  const reread = criticMarkdownToEditorState(saved);
+  expect(editorStateToCriticMarkdown(reread.doc, reread.comments)).toBe(saved);
+  return shorten(saved);
+}
+
+const typeX = (markdown: string, place: string) =>
+  edit(markdown, place, (tr, from, to) =>
+    suggestContent(tr, [{ from, to }], [tr.doc.type.schema.text("X")]),
+  );
+const remove = (markdown: string, place: string) =>
+  edit(markdown, place, (tr, from, to) => suggestDeletion(tr, [{ from, to }]));
+
+/** Opens a saved file and accepts or rejects suggestions in it: all, or `ids`. */
+function resolve(
+  markdown: string,
+  answer: "accept" | "reject",
+  ids = [...markdown.matchAll(/\{(s\d)[ }]/g)].map(([, id]) => id),
+) {
+  const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
+  const editor = new Editor({
+    element: document.createElement("div"),
+    extensions: createEditorExtensions(""),
+    content: doc,
+  });
+  for (const id of ids) {
+    if (answer === "accept") editor.commands.acceptCriticChange(id);
+    else editor.commands.rejectCriticChange(id);
   }
+  const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
+  editor.destroy();
+  return shorten(saved);
+}
 
-  const remove = (markdown: string, place: string) =>
-    edit(markdown, place, (tr, from, to) =>
-      suggestDeletion(tr, [{ from, to }]),
-    );
-  const typeX = (markdown: string, place: string) =>
-    edit(markdown, place, (tr, from, to) =>
-      suggestContent(tr, [{ from, to }], [tr.doc.type.schema.text("X")]),
-    );
-
+describe("suggesting mode in commented text", () => {
   it.each([
     [
       "a new insertion",
@@ -722,7 +743,7 @@ describe("suggesting mode in commented text", () => {
       "One {--two three--}{s1} four.\n",
       { from: 8, to: 8 },
       "X",
-      'One {--two--}{s1}{++X++}{s2} {--three--}{s3 with="s1"} four.\n',
+      "One {--two three--}{s1}{++X++}{s2} four.\n",
     ],
     [
       "does not reuse the id of a first part that is gone",
@@ -750,6 +771,20 @@ describe("suggesting mode in commented text", () => {
     expect(
       shorten(editorStateToCriticMarkdown(editor.getJSON(), comments)),
     ).toBe(expected);
+    editor.destroy();
+  });
+
+  it("gives the ends of a deletion that text was put into an id each", () => {
+    const editor = createTestEditor();
+    editor.commands.setContent(
+      criticMarkdownToEditorState(expand("One {--two three--}{s1} four.\n"))
+        .doc,
+    );
+    editor.view.dispatch(editor.state.tr.insert(8, editor.schema.text("X")));
+
+    expect(
+      shorten(editorStateToCriticMarkdown(editor.getJSON(), new Map())),
+    ).toBe('One {--two--}{s1}X {--three--}{s2 with="s1"} four.\n');
     editor.destroy();
   });
 
@@ -861,22 +896,6 @@ describe("suggesting mode in commented text", () => {
     const deleted =
       '{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={--three--}{s2 with="s1"} four==}{>>How?<<}{c2}\n';
 
-    /** Opens a saved file and rejects every suggestion in it. */
-    const rejectAll = (markdown: string) => {
-      const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
-      const editor = new Editor({
-        element: document.createElement("div"),
-        extensions: createEditorExtensions(""),
-        content: doc,
-      });
-      for (const [, id] of markdown.matchAll(/\{(s\d)[ }]/g)) {
-        editor.commands.rejectCriticChange(id);
-      }
-      const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
-      editor.destroy();
-      return shorten(saved);
-    };
-
     it.each([
       [
         "part of both",
@@ -900,12 +919,12 @@ describe("suggesting mode in commented text", () => {
       ],
     ])("splits a replacement of %s, and rejecting it puts both comments back on their own words", (_, place, expected) => {
       expect(typeX(twoComments, place)).toBe(expected);
-      expect(rejectAll(expected)).toBe(twoComments);
+      expect(resolve(expected, "reject")).toBe(twoComments);
     });
 
     it("splits a deletion so both comments keep their words", () => {
       expect(remove(twoComments, "one [two three] four")).toBe(deleted);
-      expect(rejectAll(deleted)).toBe(twoComments);
+      expect(resolve(deleted, "reject")).toBe(twoComments);
     });
 
     it("starts a second deletion when deleting a character at a time", () => {
@@ -927,6 +946,198 @@ describe("suggesting mode in commented text", () => {
       ).toBe(
         '{--one and--}{s1}{>>A<<}{c1} {--two--}{s2 with="s1"}{>>B<<}{c2} {~~three four~>X~~}{s3 with="s1"}{>>C<<}{c3}\n',
       );
+    });
+  });
+});
+
+describe("a suggestion in one piece", () => {
+  it.each([
+    [
+      "in the middle of struck-out text",
+      "Use {--one--}{s1} two.\n",
+      "Use o[]ne two.",
+      "Use {--one--}{s1}{++X++}{s2} two.\n",
+    ],
+    [
+      "in the middle of struck-out text in two formats",
+      "Use {--one **two**--}{s1} three.\n",
+      "Use o[]ne two three.",
+      "Use {--one **two**--}{s1}{++X++}{s2} three.\n",
+    ],
+    [
+      "over part of struck-out text",
+      "Use {--one--}{s1} two.\n",
+      "Use o[n]e two.",
+      "Use {--one--}{s1}{++X++}{s2} two.\n",
+    ],
+    [
+      "in the middle of replaced text",
+      "Use {~~one~>1~~}{s1} two.\n",
+      "Use o[]ne1 two.",
+      "Use {~~one~>X1~~}{s1} two.\n",
+    ],
+    [
+      "over parts of replaced text and its replacement",
+      "Use {~~one~>12~~}{s1} two.\n",
+      "Use o[ne1]2 two.",
+      "Use {~~one~>X2~~}{s1} two.\n",
+    ],
+    [
+      "over an insertion and part of the struck-out text after it",
+      "Use {++12++}{s1}{--one--}{s2} two.\n",
+      "Use 1[2o]ne two.",
+      "Use {++1++}{s1}{--one--}{s2}{++X++}{s3} two.\n",
+    ],
+  ])("types %s", (_, markdown, place, expected) => {
+    expect(typeX(markdown, place)).toBe(expected);
+  });
+
+  it.each([
+    [
+      "part of replaced text",
+      "Use {~~one~>1~~}{s1} two.\n",
+      "Use o[n]e1 two.",
+      "Use {~~one~>1~~}{s1} two.\n",
+    ],
+    [
+      "part of struck-out text",
+      "Use {--one--}{s1} two.\n",
+      "Use o[n]e two.",
+      "Use {--one--}{s1} two.\n",
+    ],
+  ])("leaves %s struck out when it's deleted again", (_, markdown, place, expected) => {
+    expect(remove(markdown, place)).toBe(expected);
+  });
+
+  describe("beside or around text that's already struck out", () => {
+    const struck = "Use {--one--}{s1} two.\n";
+
+    it("replaces only the rest of the selection, and each can be answered alone", () => {
+      const replaced = "Use {--one--}{s1} {~~two~>X~~}{s2}.\n";
+      expect(typeX(struck, "Use o[ne two].")).toBe(replaced);
+
+      expect(resolve(replaced, "reject", ["s2"])).toBe(struck);
+      expect(resolve(replaced, "accept", ["s2"])).toBe(
+        "Use {--one--}{s1} X.\n",
+      );
+      expect(resolve(replaced, "reject", ["s1"])).toBe(
+        "Use one {~~two~>X~~}{s2}.\n",
+      );
+      expect(resolve(replaced, "accept", ["s1"])).toBe(
+        "Use {~~two~>X~~}{s2}.\n",
+      );
+    });
+
+    it.each([
+      [
+        "that ends in it",
+        struck,
+        "[Use o]ne two.",
+        "{~~Use~>X~~}{s2} {--one--}{s1} two.\n",
+      ],
+      [
+        "all around it",
+        struck,
+        "[Use one two].",
+        '{--Use--}{s2} {--one--}{s1} {~~two~>X~~}{s3 with="s2"}.\n',
+      ],
+      [
+        "that starts in a replacement",
+        "Use {~~one~>1~~}{s1} two.\n",
+        "Use o[ne1 two].",
+        "Use {--one--}{s1} {~~two~>X~~}{s2}.\n",
+      ],
+      [
+        "that starts in a deletion someone replied to",
+        '{--one--}{s1}{>>Sure<<}{c1 re="s1"} two.\n',
+        "o[ne two].",
+        '{--one--}{s1}{>>Sure<<}{c1 re="s1"} {~~two~>X~~}{s2}.\n',
+      ],
+    ])("keeps it whole in a replacement %s", (_, markdown, place, expected) => {
+      expect(typeX(markdown, place)).toBe(expected);
+    });
+
+    it("answers a replacement on both sides of it at once, and leaves it alone", () => {
+      const replaced = typeX(struck, "[Use one two].");
+      expect(resolve(replaced, "reject", ["s2"])).toBe(struck);
+      expect(resolve(replaced, "accept", ["s2"])).toBe("{--one--}{s1} X.\n");
+    });
+
+    it("adds the rest of a deleted selection to the same deletion", () => {
+      expect(remove(struck, "[Use one two].")).toBe("{--Use one two--}{s1}.\n");
+    });
+  });
+
+  describe("over a line break", () => {
+    const original = "Use one  \ntwo now.\n";
+
+    it.each([
+      [
+        "the words around it",
+        "Use [one⏎two] now.",
+        "Use {~~one  \ntwo~>X~~}{s1} now.\n",
+        "Use X now.\n",
+      ],
+      [
+        "the word before it",
+        "Use [one⏎]two now.",
+        "Use {~~one  \n~>X~~}{s1}two now.\n",
+        "Use Xtwo now.\n",
+      ],
+      [
+        "the word after it",
+        "Use one[⏎two] now.",
+        "Use one{~~  \ntwo~>X~~}{s1} now.\n",
+        "Use oneX now.\n",
+      ],
+      [
+        "only the break",
+        "Use one[⏎]two now.",
+        "Use one{~~  \n~>X~~}{s1}two now.\n",
+        "Use oneXtwo now.\n",
+      ],
+    ])("replaces %s", (_, place, expected, accepted) => {
+      expect(typeX(original, place)).toBe(expected);
+      expect(resolve(expected, "accept")).toBe(accepted);
+      expect(resolve(expected, "reject")).toBe(original);
+    });
+
+    it.each([
+      [
+        "the words around it",
+        "Use one[⏎two] now.",
+        "Use one{--  \ntwo--}{s1} now.\n",
+        "Use one now.\n",
+      ],
+      [
+        "only the break",
+        "Use one[⏎]two now.",
+        "Use one{--  \n--}{s1}two now.\n",
+        "Use onetwo now.\n",
+      ],
+    ])("deletes %s", (_, place, expected, accepted) => {
+      expect(remove(original, place)).toBe(expected);
+      expect(resolve(expected, "accept")).toBe(accepted);
+      expect(resolve(expected, "reject")).toBe(original);
+    });
+
+    it("joins the break to the letters deleted before it", () => {
+      expect(
+        edit(original, "Use on[e⏎t]wo now.", (tr, from, to) => {
+          for (let position = to; position > from; position -= 1) {
+            suggestDeletion(tr, [{ from: position - 1, to: position }]);
+          }
+        }),
+      ).toBe("Use on{--e  \nt--}{s1}wo now.\n");
+    });
+
+    it("keeps comments on either side on their own words", () => {
+      const commented =
+        "{==one==}{>>Why?<<}{c1}  \n{==two==}{>>How?<<}{c2} now\n";
+      const replaced =
+        '{--one  \n--}{s1}{>>Why?<<}{c1}{~~two~>X~~}{s2 with="s1"}{>>How?<<}{c2} now\n';
+      expect(typeX(commented, "[one⏎two] now")).toBe(replaced);
+      expect(resolve(replaced, "accept")).toContain("X");
     });
   });
 });
