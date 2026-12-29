@@ -178,6 +178,40 @@ describe("saving rich text over the author's Markdown", () => {
       "an attribute holding a closing tag",
       '<b>Ship <kbd title="</b>">it</kbd></b> on Friday.',
     ],
+    [
+      "a tag around the same formatting in Markdown",
+      'Ship it on <b class="x">**Friday**</b>, <i class="x">_noon_</i>, <s class="x">~~now~~</s>.',
+    ],
+    [
+      "a tag inside the same formatting",
+      'Ship it **on <b class="x">Friday</b> at** noon.',
+    ],
+    [
+      "tags nested the other way round",
+      'Ship it <i class="x">on <b class="y">Friday</b> at</i> noon.',
+    ],
+    [
+      "a tag around a link",
+      'Ship it <b class="x">on [Friday](https://a.b) at</b> noon.',
+    ],
+    ["a tag around code", 'Ship it <b class="x">on `Friday` at</b> noon.'],
+    [
+      "identical tags side by side",
+      'Ship it <b class="x">Fri</b><b class="x">day</b>.',
+    ],
+    [
+      "an empty tag and outer spaces",
+      'Ship it <b class="x"></b>on<b class="x"> Friday </b>.',
+    ],
+    ["spaces around line breaks", 'Ship it <br title="a"> on <br> Friday.'],
+    [
+      "escaped tags in code",
+      "Ship it in a <code>&lt;div&gt;</code> or <code>&amp;lt;</code> & go.",
+    ],
+    [
+      "a tag around a suggestion",
+      'Ship it <b class="x">on {--Friday--}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} at</b> noon.',
+    ],
     ["an empty anchor", 'Ship it <a name="when"></a>on Friday.'],
     ["a tag with no end", "Ship it to List<string> on Friday."],
   ])("keeps %s when a word on the line is edited", (_, line) => {

@@ -415,7 +415,7 @@ test.describe("markdown round-trips", () => {
     page,
   }) => {
     const content =
-      "Before.\n\nShip it <!-- ask Sam --> on <kbd>Friday</kbd>.\n";
+      'Before.\n\nShip it <!-- ask Sam --> on <kbd>Friday</kbd> <b class="keep">**noon**</b>.\n\nAfter.\n';
     const filePath = writeProjectFile(projectDir, "inline-html.md", content);
 
     await openMarkdownFile(page, filePath, "rich-text");

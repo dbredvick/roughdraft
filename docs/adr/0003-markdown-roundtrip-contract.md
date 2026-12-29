@@ -12,7 +12,7 @@ The rich text editor does not keep the author's formatting, so a save does not s
 
 A reader must not approve a file without knowing what is in it. `<details>` blocks and HTML comments on their own lines, which rich text can't edit, are shown as written.
 
-HTML in the middle of a line is kept the same way. Tags the editor has formatting for, such as `<b>`, `<br>` and `<a href>`, look formatted and are saved with the author's tag. Comments and all other tags appear as small text that can be commented on or deleted, but not edited. A line that starts with a comment is read as a paragraph, although GFM would treat the whole line as HTML, because otherwise the comment would be hidden.
+HTML in the middle of a line is kept the same way. Tags the editor has formatting for, such as `<b>`, `<br>` and `<a href>`, look formatted and are saved with the author's tag. The editor holds each kind of formatting only once and in a fixed order, so where a tag's formatting would be lost or split up, as in `<b class="x">**bold**</b>`, the tag is shown as written instead. Comments and all other tags appear as small text that can be commented on or deleted, but not edited. A line that starts with a comment is read as a paragraph, although GFM would treat the whole line as HTML, because otherwise the comment would be hidden.
 
 Authors often leave out the backslash before a pipe in a code span or comment in a table. GFM would split the cell there. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.
 

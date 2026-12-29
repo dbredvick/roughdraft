@@ -22,6 +22,7 @@ import {
   appendYamlEndmatter,
   editorInlineExtension,
   prependYamlFrontmatter,
+  protectLineBreakTags,
   richTextBlockExtension,
   splitYamlDocumentMetadata,
   type MarkdownOptions,
@@ -1398,7 +1399,8 @@ function createCriticMarked(
             comments.set(comment.id, comment);
           }
           changes.set(result.token.change.changeId, result.token.change);
-          return result.token;
+          // Marked needs every list in `childTokens` to be there.
+          return { tokens: [], oldTokens: [], newTokens: [], ...result.token };
         },
         renderer(this: RendererThis, token: Tokens.Generic) {
           const criticToken = token as CriticChangeToken;
@@ -1578,7 +1580,7 @@ export function editorStateToCriticMarkdown(
   comments: Map<string, CriticComment>,
   options?: { frontmatter?: string | null; endmatter?: string | null },
 ): string {
-  const html = generateHTML(doc, extensions);
+  const html = protectLineBreakTags(generateHTML(doc, extensions));
   const service = createTurndownService();
   const frontmatter =
     options?.frontmatter ??
