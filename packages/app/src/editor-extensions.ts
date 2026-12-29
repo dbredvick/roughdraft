@@ -763,7 +763,9 @@ const MarkdownCode = Code.extend({
 });
 
 const MarkdownCodeBlock = CodeBlock.extend({
-  marks: "commentRef criticChange",
+  // Markup in a fence is literal, so a suggestion in code could not be saved
+  // where agents read it. A comment is saved below the code instead.
+  marks: "commentRef",
 });
 
 const MarkdownImage = Image.extend({
@@ -827,6 +829,19 @@ const RawMarkdownBlock = Node.create({
 /** Comments and suggestions attach to text, not to a selected image or block. */
 export function selectsText(selection: Selection): boolean {
   return !selection.empty && !(selection instanceof NodeSelection);
+}
+
+/** Whether any of this range is in a code block, which can't hold suggestions. */
+export function touchesCode(
+  doc: ProseMirrorNode,
+  { from, to }: { from: number; to: number },
+): boolean {
+  let found = false;
+  doc.nodesBetween(from, to, (node) => {
+    found ||= node.type.name === "codeBlock";
+    return !found;
+  });
+  return found;
 }
 
 export function createEditorExtensions(placeholder: string) {

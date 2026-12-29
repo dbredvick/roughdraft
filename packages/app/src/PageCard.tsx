@@ -39,12 +39,14 @@ import {
   criticChangeHighlightPluginKey,
   SUGGESTED_PARAGRAPH_SENTINEL,
   selectsText,
+  touchesCode,
 } from "./editor-extensions";
 import { keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
+import { CodeSuggestionHint } from "./CodeSuggestionHint";
 import { CommentsInCodeNotice } from "./CommentsInCodeNotice";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
@@ -683,6 +685,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     string | null
   >(null);
   const [newCommentDraftIds, setNewCommentDraftIds] = useState<string[]>([]);
+  const [showCodeSuggestionHint, setShowCodeSuggestionHint] = useState(false);
+  const hideCodeSuggestionHint = useCallback(
+    () => setShowCodeSuggestionHint(false),
+    [],
+  );
 
   const resolveFileUrl = useCallback(
     (path: string) => backend.resolveFileUrl(path),
@@ -822,6 +829,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           return true;
         },
         handlePaste: (view, event) => {
+          if (
+            interactionModeRef.current === "suggesting" &&
+            touchesCode(view.state.doc, view.state.selection)
+          ) {
+            event.preventDefault();
+            setShowCodeSuggestionHint(true);
+            return true;
+          }
+
           const files = Array.from(event.clipboardData?.files ?? []);
           if (files.length > 0) {
             event.preventDefault();
@@ -951,6 +967,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           if (interactionModeRef.current !== "suggesting") return false;
           if (!text) return false;
 
+          if (touchesCode(view.state.doc, { from, to })) {
+            setShowCodeSuggestionHint(true);
+            return true;
+          }
+
           const currentEditor = editorRef.current;
           if (!currentEditor) return false;
 
@@ -1062,6 +1083,17 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         handleKeyDown: (view, event) => {
           if (interactionModeRef.current !== "suggesting") return false;
 
+          const isCut =
+            (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "x";
+          if (
+            (isCut || ["Enter", "Backspace", "Delete"].includes(event.key)) &&
+            touchesCode(view.state.doc, view.state.selection)
+          ) {
+            event.preventDefault();
+            setShowCodeSuggestionHint(true);
+            return true;
+          }
+
           if (event.key === "Enter") {
             event.preventDefault();
 
@@ -1098,10 +1130,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           }
 
           // Handle Cut (Ctrl+X / Cmd+X)
-          if (
-            (event.metaKey || event.ctrlKey) &&
-            event.key.toLowerCase() === "x"
-          ) {
+          if (isCut) {
             const { selection } = view.state;
             if (selection.empty) return false;
 
@@ -2104,6 +2133,12 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   <EditorContent editor={editor} />
                 </div>
               </EditorContextMenu>
+              {editor && showCodeSuggestionHint ? (
+                <CodeSuggestionHint
+                  editor={editor}
+                  onClose={hideCodeSuggestionHint}
+                />
+              ) : null}
             </div>
           </div>
         </div>

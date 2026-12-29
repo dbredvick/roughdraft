@@ -117,6 +117,8 @@ Earlier versions of the Roughdraft editor saved a comment on code inside the fen
 
 Suggestions represent pending edits. Implementations MUST NOT silently collapse suggestions into normal prose while reading or writing Roughdraft Flavored Markdown.
 
+There are no suggestions inside a fenced code block, where the markers would be literal text and the code would no longer run. Editors MUST NOT write one there. To propose a change to code, write a [comment on it](#comments-on-code).
+
 ### Insertion
 
 ```ebnf

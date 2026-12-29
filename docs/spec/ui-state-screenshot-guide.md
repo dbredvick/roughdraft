@@ -169,6 +169,7 @@ comments:
 | Document | Rich/code toggle | Use `document-editor-view-toggle` | `document-editor-view-toggle` | URL changes to `?editor=code` or `?editor=rich-text`. |
 | Document | Editing mode | Open mode menu and choose Editing | `document-mode-trigger` | Normal edit behavior. |
 | Document | Suggesting mode | Open mode menu and choose Suggesting | `document-mode-trigger` | Selection actions should create suggestions instead of direct edits. |
+| Document | Suggesting in code | In Suggesting mode, select a word in a fenced code block and type. Capture at 390 px too. | `code-suggestion-hint`, `selection-menu` | The code doesn't change. A hint below the word says to comment or switch to Editing, and doesn't cover the Comment button above it. Right-clicking the selected word shows the three suggestion actions disabled. |
 | Document | Viewing mode | Open mode menu and choose Viewing | `document-mode-trigger` | Editing controls should look non-editable. |
 | Document | HTML shown as written | Open a file with a `<details>` block and a `<!-- comment -->` on its own line, then click one | `rich-text-editor` | Both appear as dashed monospace blocks with their line breaks kept. The clicked one gets a solid blue border and no selection menu. |
 | Document | Table with pipes | Open a file with `a \| b` in one table cell, a code span containing a pipe in another, and a comment in a third | `rich-text-editor`, `document-review-rail` | Each pipe shows inside its own cell, no backslashes are visible, and the comment is in the rail. |
