@@ -35,7 +35,7 @@ function isInPageAnchor(path: string): boolean {
   return path.startsWith("#");
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -567,7 +567,7 @@ export function createTurndownService(): TurndownService {
     },
   });
 
-  // We own the markdown parser and want stable round-trips without doubled escapes.
+  // Authored escapes have already been restored. Leave newly typed Markdown alone.
   service.escape = (value: string) => value;
 
   service.addRule("markdownAwareLinks", {

@@ -97,6 +97,47 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it("preserves backslash escapes and HTML entities on the edited line", () => {
+    const source = "Ship \\<kbd> &lt;b&gt; 2 \\* 3 \\* 4\n";
+
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it("keeps repeated escapes and entity spellings inside formatting", () => {
+    const source = "Ship **\\*\\*now\\*\\* &amp; &#60;b&#x3E;**&nbsp;today\n";
+    expect(save(source, replaceText("now", "soon"))).toBe(
+      source.replace("now", "soon"),
+    );
+  });
+
+  it("keeps escaped brackets in a link label and an extra encoded space", () => {
+    const source = "Ship &#32;[\\[draft\\]](https://example.com)\n";
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it("does not restore a literal the reader replaced", () => {
+    const source = "Ship &lt; or \\* today\n";
+    expect(save(source, replaceText("<", "less than"))).toBe(
+      "Ship less than or \\* today\n",
+    );
+  });
+
+  it("does not substitute arbitrary source from an inline HTML attribute", () => {
+    const source = 'Ship <span data-markdown-escape="other">visible</span>\n';
+    expect(save(source, replaceText("Ship", "Send"))).toBe("Send visible\n");
+  });
+
+  it("leaves newly typed Markdown and ordinary punctuation unescaped", () => {
+    const source = "Ship A & B, 2 * 3, foo_bar and 1 < 2.\n";
+    expect(save(source, replaceText("Ship", "Send **x**"))).toBe(
+      source.replace("Ship", "Send **x**"),
+    );
+  });
+
   it("keeps the rest of the file when a table cell is edited", () => {
     const saved = save(authored, replaceText("Blue", "Green"));
     const [before, after] = authored.split(/\| Room[\s\S]*4 \|\n/);
