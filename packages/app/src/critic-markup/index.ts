@@ -21,7 +21,7 @@ import {
   normalizeBlockSpacing,
   appendYamlEndmatter,
   prependYamlFrontmatter,
-  protectRichTextRoundTripMarkdown,
+  richTextBlockExtension,
   splitYamlDocumentMetadata,
   type MarkdownOptions,
 } from "../markdown";
@@ -1316,6 +1316,7 @@ function createCriticMarked(
     renderer,
   });
 
+  parser.use(richTextBlockExtension);
   parser.use({
     extensions: [
       {
@@ -1452,7 +1453,7 @@ export function criticMarkdownHasReviewRail(
     options,
     parsedEndmatter,
   );
-  parser.parse(protectRichTextRoundTripMarkdown(body));
+  parser.parse(body);
   addEndmatterFeedback(comments, parsedEndmatter);
   return comments.size > 0 || changes.size > 0;
 }
@@ -1473,7 +1474,7 @@ export function criticMarkdownToRenderedHtml(
     options,
     parsedEndmatter,
   );
-  const html = parser.parse(protectRichTextRoundTripMarkdown(body)) as string;
+  const html = parser.parse(body) as string;
   addEndmatterFeedback(comments, parsedEndmatter);
 
   return { html, comments, changes, frontmatter, endmatter };
@@ -1518,7 +1519,7 @@ export function criticMarkdownToEditorState(
   const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
-  const html = parser.parse(protectRichTextRoundTripMarkdown(body)) as string;
+  const html = parser.parse(body) as string;
   const doc = generateJSON(html, extensions) as JSONContent & {
     yamlFrontmatter?: string;
     yamlEndmatter?: string;

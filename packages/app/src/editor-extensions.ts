@@ -14,10 +14,15 @@ import type {
   Mark as ProseMirrorMark,
   Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import {
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  type Selection,
+} from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
-import { rawMarkdownBlockAttribute } from "./markdown";
+import { decodeRawMarkdownBlock, rawMarkdownBlockAttribute } from "./markdown";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -806,10 +811,23 @@ const RawMarkdownBlock = Node.create({
     return [{ tag: `div[${rawMarkdownBlockAttribute}]`, priority: 1000 }];
   },
 
-  renderHTML({ HTMLAttributes }) {
-    return ["div", mergeAttributes(HTMLAttributes)];
+  renderHTML({ node, HTMLAttributes }) {
+    return [
+      "div",
+      mergeAttributes(HTMLAttributes),
+      decodeRawMarkdownBlock(node.attrs.rawMarkdown).trim(),
+    ];
+  },
+
+  renderText({ node }) {
+    return decodeRawMarkdownBlock(node.attrs.rawMarkdown).trim();
   },
 });
+
+/** Comments and suggestions attach to text, not to a selected image or block. */
+export function selectsText(selection: Selection): boolean {
+  return !selection.empty && !(selection instanceof NodeSelection);
+}
 
 export function createEditorExtensions(placeholder: string) {
   return [

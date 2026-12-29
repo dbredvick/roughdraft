@@ -60,6 +60,26 @@ describe("saving rich text over the author's Markdown", () => {
     expect(save(authored)).toBe(authored);
   });
 
+  it.each([
+    [
+      "tables with pipes in their cells",
+      "Hi.\n\n|a|b|\n|---|---|\n|`1 | 2`|3 \\| 4|\n|5|6|7|\n\nBye.\n",
+    ],
+    [
+      "indented text under list items",
+      "Hi.\n\n- One\n\n    More on one.\n\n- Two\n\n        code\n\nBye.\n",
+    ],
+    [
+      "HTML shown as written",
+      "Hi.\n<!-- note -->\n<details>\n<summary>S</summary>\n\n**x**\n</details>\n\n- One\n  <!-- in a list -->\n\nBye.\n",
+    ],
+  ])("keeps %s while the reader edits elsewhere", (_name, source) => {
+    expect(save(source)).toBe(source);
+    expect(save(source, replaceText("Bye.", "Done."))).toBe(
+      source.replace("Bye.", "Done."),
+    );
+  });
+
   it("ignores the empty paragraph the editor keeps after a final table", () => {
     const source = "# T\n\nHi.\n\n|a|b|\n|---|---|\n|1|2|\n";
 

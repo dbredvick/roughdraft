@@ -10,6 +10,7 @@ import {
   readProjectFile,
   removeMarkdownProject,
   richTextEditor,
+  selectRichText,
   writeProjectFile,
 } from "./helpers";
 
@@ -307,6 +308,108 @@ test.describe("markdown round-trips", () => {
       logE2eEvent("markdown-roundtrip.table-untouched", { name });
     });
   }
+
+  const pipeTables = [
+    { name: "an escaped pipe", cell: "a \\| b", shown: "a | b" },
+    { name: "a pipe in a code span", cell: "`x | y`", shown: "x | y" },
+  ];
+
+  for (const { name, cell, shown } of pipeTables) {
+    test(`shows a table with ${name} and its comments without writing it @smoke`, async ({
+      page,
+    }) => {
+      const content = `Before.\n\n| Choice | Day |\n| --- | --- |\n| ${cell} | {==Friday==}{>>Which one?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} |\n\nAfter.\n`;
+      const filePath = writeProjectFile(projectDir, "pipes.md", content);
+      const writes = recordFileWrites(page);
+
+      await openMarkdownFile(page, filePath, "rich-text");
+      const editor = richTextEditor(page);
+      await expect(editor.getByText("After.")).toBeVisible();
+      await expect(editor.getByRole("table")).toBeVisible();
+      await expect(
+        editor.getByRole("cell", { name: shown, exact: true }),
+      ).toBeVisible();
+      await expect(
+        editor.getByRole("cell", { name: "Friday", exact: true }),
+      ).toBeVisible();
+      await expect(page.getByTestId("document-review-rail")).toContainText(
+        "Which one?",
+      );
+      await page.waitForTimeout(autosaveSettledMs);
+
+      expect(writes, "PUT /api/markdown-file requests").toEqual([]);
+      expect(readProjectFile(projectDir, "pipes.md")).toBe(content);
+
+      logE2eEvent("markdown-roundtrip.pipe-table-shown", { name });
+    });
+  }
+
+  test("shows details, HTML comments and indented text after a list without writing them @smoke", async ({
+    page,
+  }) => {
+    const content = [
+      "Before.",
+      "",
+      "<details>",
+      "<summary>Budget notes</summary>",
+      "",
+      "Lunch costs forty dollars.",
+      "",
+      "</details>",
+      "",
+      "Between one.",
+      "",
+      "<!-- Ask Sam about parking -->",
+      "",
+      "Between two.",
+      "",
+      "- Book the room",
+      "",
+      "    Bring the projector.",
+      "    Bring the cables.",
+      "",
+      "After.",
+      "",
+    ].join("\n");
+    const filePath = writeProjectFile(projectDir, "raw-blocks.md", content);
+    const writes = recordFileWrites(page);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await expect(editor.getByText("After.")).toBeVisible();
+    // The whole document renders at once, so report every missing part.
+    for (const text of [
+      "Budget notes",
+      "Lunch costs forty dollars.",
+      "Ask Sam about parking",
+      "Book the room",
+      "Bring the projector.",
+      "Bring the cables.",
+    ]) {
+      await expect
+        .soft(editor.getByText(text), text)
+        .toBeVisible({ timeout: 2_000 });
+    }
+    const details = editor.getByText("Budget notes");
+    expect(await details.innerText()).toBe(
+      "<details>\n<summary>Budget notes</summary>\n\nLunch costs forty dollars.\n\n</details>",
+    );
+
+    // Comments attach to text, so a selected block must not offer one.
+    await selectRichText(page, "Between one.");
+    const commentAction = page.getByTestId("selection-menu-action-comment");
+    await expect(commentAction).toBeVisible();
+    await details.click();
+    await expect(commentAction).toBeHidden();
+    await page.waitForTimeout(autosaveSettledMs);
+
+    expect(writes, "PUT /api/markdown-file requests").toEqual([]);
+    expect(readProjectFile(projectDir, "raw-blocks.md")).toBe(content);
+
+    logE2eEvent("markdown-roundtrip.raw-blocks-shown", {
+      file: "raw-blocks.md",
+    });
+  });
 
   test("clicking around in a file that ends with a list never writes it", async ({
     page,
