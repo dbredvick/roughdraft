@@ -291,7 +291,7 @@ export function DraftSuggestionEditor({
   // In the same step as the click that started it, so the first letters typed
   // don't land in the document. A copy that isn't on screen can't take focus.
   useLayoutEffect(() => {
-    textareaRef.current?.focus();
+    textareaRef.current?.focus({ preventScroll: true });
   }, []);
 
   return (
@@ -321,7 +321,7 @@ export function DraftSuggestionEditor({
         value={draft.text}
         rows={2}
         // --box is only set in the dock, where the buttons have to stay in reach.
-        className="mt-3 max-h-[calc(var(--box)-9rem)]! rounded-lg border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm leading-6 md:text-sm md:leading-6 text-slate-800 dark:text-slate-200 focus-visible:border-emerald-300 dark:focus-visible:border-emerald-600 focus-visible:ring-emerald-100 dark:focus-visible:ring-emerald-900"
+        className="mt-3 max-h-[calc(var(--box)-9rem)]! rounded-lg border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-base leading-6 md:text-sm md:leading-6 text-slate-800 dark:text-slate-200 focus-visible:border-emerald-300 dark:focus-visible:border-emerald-600 focus-visible:ring-emerald-100 dark:focus-visible:ring-emerald-900"
         placeholder={
           draft.type === "replacement" ? "Replacement text" : "Inserted text"
         }
