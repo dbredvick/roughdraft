@@ -26,7 +26,7 @@ Roughdraft uses these CriticMarkup-compatible markers:
 
 An implementation MUST treat the opening and closing marker pairs as review delimiters outside inline code and fenced code blocks.
 
-Implementations MUST treat review markers inside inline code spans and fenced code blocks as literal example text. They MUST NOT create comments, suggestions, or highlights from those code contexts.
+Implementations MUST treat review markers inside inline code spans and fenced code blocks as literal example text. They MUST NOT create comments, suggestions, or highlights from those code contexts. [Comments on code](#comments-on-code) says where feedback on the code itself goes.
 
 ## Comments
 
@@ -74,6 +74,36 @@ comments:
 The highlighted text is the visible anchor. Implementations SHOULD attach all immediately following comment blocks to the same anchor until another token interrupts the sequence.
 
 A standalone highlight is valid CriticMarkup. Roughdraft 0.1 reserves it as review syntax, but standalone highlights are not required to produce a review-thread item unless an implementation explicitly supports highlight-only annotations.
+
+## Comments On Code
+
+Markup inside a fence is literal, so a comment on code goes below the code block, not in it. The code stays exactly as its author wrote it, and still runs when copied.
+
+````markdown
+```ts
+const limit = 5;
+const total = limit * 2;
+```
+
+{>>Can this change later?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z" quote="const" occurrence="2"}
+````
+
+The comment is an ordinary comment block with two more attributes:
+
+| Attribute | Required when writing | Meaning |
+| --- | --- | --- |
+| `quote` | Yes | The code being commented on, with each run of whitespace, including line breaks, written as one space. |
+| `occurrence` | Only when it isn't the first | Which match of `quote` in the code block is meant, counting from 1 and including overlapping matches. |
+
+With a compact reference, both go in the YAML entry with the other metadata.
+
+A comment with a `quote` applies to the nearest code block above it, with nothing in between but blank lines and other comments on that code. Readers MUST match `quote` with any whitespace in the code standing for a space in the quote. When the quoted code is gone, for example because it was rewritten in answer to the comment, readers MUST still show the comment, and writers MUST keep its `quote`.
+
+Comment blocks that directly follow on the same line belong to the same quote unless they have their own. Replies are written that way, without a `quote`. A comment without a `quote` is a comment on the paragraph or document, even just below a code block.
+
+### Comments Saved Inside A Fence
+
+Earlier versions of the Roughdraft editor saved a comment on code inside the fence, as `{==const==}{>>Why?<<}{id="c1" by="user" at="..."}`. Implementations MAY recover these by moving them below the code block. They MUST leave the markup alone unless a highlight is directly followed by a comment with a complete `id`, `by` and `at`, inline or in the YAML, and MUST leave fences marked `md`, `markdown` or `mdx` alone, because those hold examples of this very syntax.
 
 ## Suggestions
 
@@ -211,6 +241,8 @@ Known metadata attributes:
 | `by` | Comments and suggestions | Yes | Author or agent label. `AI` identifies an agent author. |
 | `at` | Comments and suggestions | Yes | ISO 8601 timestamp. |
 | `re` | Comments | No | Parent comment or suggestion id for threaded replies. |
+| `quote` | Comments on code | Yes | The code the comment is about. See [Comments On Code](#comments-on-code). |
+| `occurrence` | Comments on code | No | Which match of `quote` is meant, when it isn't the first. |
 | `status` | Comments and suggestions | No | Review state. Roughdraft currently writes `resolved` when an item has been addressed. An item without a `status` is open, and reopening one removes both `status` and `resolved`. |
 | `resolved` | Comments and suggestions | No | Optional short resolution summary for an item whose `status` is `resolved`. |
 

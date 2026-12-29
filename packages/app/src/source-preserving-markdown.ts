@@ -1,5 +1,6 @@
 import { diffArrays } from "diff";
 import type { JSONContent } from "@tiptap/core";
+import { moveCommentsOutOfCode } from "../../rfm/src/index";
 import {
   type CriticComment,
   criticMarkdownToEditorState,
@@ -124,6 +125,9 @@ export function createSourcePreservingSerializer(
   source: string,
   original: EditorState,
 ): (doc: JSONContent, comments: Map<string, CriticComment>) => string {
+  // Comments saved inside a fence aren't formatting to keep. They move below
+  // it with the first edit.
+  const authored = moveCommentsOutOfCode(source);
   const usesCrlf = /\r\n/.test(source) && !/(^|[^\r])\n/.test(source);
   const toLf = (markdown: string) =>
     usesCrlf ? markdown.replaceAll("\r\n", "\n") : markdown;
@@ -154,7 +158,7 @@ export function createSourcePreservingSerializer(
         // An edited file always ends in a newline, even if it didn't before.
         formatting: diffLines(
           lines,
-          toLf(source).replace(/\n?$/, "\n").split("\n"),
+          toLf(authored).replace(/\n?$/, "\n").split("\n"),
         ),
       };
     }

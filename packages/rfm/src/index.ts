@@ -40,6 +40,8 @@ export interface RfmReviewItem {
   originalText?: string;
   replacementText?: string;
   anchorText?: string;
+  /** For a comment on code, the line of the file where that code starts. */
+  anchorLine?: number;
   offset: number;
   endOffset: number;
   line: number;
@@ -105,6 +107,28 @@ interface ReplyReference {
 interface FenceState {
   marker: "`" | "~";
   length: number;
+  language: string;
+}
+
+/** A closed fence. `start` and `end` are the code between its fence lines. */
+interface CodeBlock {
+  language: string;
+  start: number;
+  end: number;
+  /** The end of the closing fence line. */
+  afterOffset: number;
+}
+
+interface CommentAnchor {
+  text: string;
+  line?: number;
+}
+
+/** What a comment below a code block says about the code it's on. */
+export interface CodeQuote {
+  quote: string;
+  /** Which match of the quote is meant. Left out for the first. */
+  occurrence?: string;
 }
 
 interface ParsedComment {
@@ -113,6 +137,11 @@ interface ParsedComment {
   offset: number;
   markerEndOffset: number;
   endOffset: number;
+}
+
+/** A comment with the exact text it was read from. */
+interface SourcedComment extends ParsedComment {
+  source: string;
 }
 
 interface ParsedSuggestion {
@@ -455,8 +484,11 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
   const items: RfmReviewItem[] = [];
   const noopDiagnostic = () => {};
 
-  const addComment = (parsed: ParsedComment, anchorText?: string) => {
-    const attrs = hydrateMetadataAttrs(parsed.metadata, endmatter, "comment");
+  const addComment = (
+    parsed: ParsedComment,
+    attrs: Map<string, string>,
+    anchor?: CommentAnchor,
+  ) => {
     const id = attrs.get("id") ?? `comment-${parsed.offset.toString()}`;
     const parentId = attrs.get("re") ?? null;
 
@@ -468,7 +500,8 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       createdAt: attrs.get("at") ?? null,
       status: attrs.get("status") ?? null,
       text: parsed.content,
-      anchorText,
+      anchorText: anchor?.text,
+      ...(anchor?.line === undefined ? {} : { anchorLine: anchor.line }),
       offset: parsed.offset,
       endOffset: parsed.endOffset,
       ...locationForOffset(lineStarts, parsed.offset),
@@ -500,16 +533,55 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
     });
   };
 
+  const metadataOf = (parsed: ParsedComment) =>
+    hydrateMetadataAttrs(parsed.metadata, endmatter, "comment");
+
+  const anchorInCode = (
+    attrs: Map<string, string>,
+    code: CodeBlock | null,
+  ): CommentAnchor | undefined => {
+    const quote = attrs.get("quote");
+    if (!quote) return undefined;
+
+    const found =
+      code &&
+      findCodeQuote(markdown.slice(code.start, code.end), {
+        quote,
+        occurrence: attrs.get("occurrence"),
+      });
+    return {
+      text: quote,
+      line: found
+        ? locationForOffset(lineStarts, code.start + found.start).line
+        : undefined,
+    };
+  };
+
   let offset = 0;
   const scanEndOffset = endmatter.offset ?? markdown.length;
   let fence: FenceState | null = null;
+  let codeStart = 0;
+  // The code block just passed, and the end of the comments on it so far.
+  let codeAbove: CodeBlock | null = null;
 
   while (offset < scanEndOffset) {
     if (isLineStart(markdown, offset)) {
       const fenceMatch = matchFence(markdown, offset, fence);
       if (fenceMatch) {
-        fence = fence ? null : fenceMatch.fence;
-        offset = nextLineOffset(markdown, offset);
+        const nextLine = nextLineOffset(markdown, offset);
+        if (fence) {
+          codeAbove = {
+            language: fence.language,
+            start: codeStart,
+            end: offset,
+            afterOffset: nextLine,
+          };
+          fence = null;
+        } else {
+          fence = fenceMatch.fence;
+          codeStart = nextLine;
+        }
+        offset = nextLine;
         continue;
       }
     }
@@ -538,7 +610,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       while (markdown.startsWith("{>>", nextOffset)) {
         const parsed = parseComment(markdown, nextOffset, noopDiagnostic);
         if (!parsed) break;
-        addComment(parsed, anchorText);
+        addComment(parsed, metadataOf(parsed), { text: anchorText });
         anchoredComments += 1;
         nextOffset = parsed.endOffset;
       }
@@ -547,13 +619,20 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       continue;
     }
 
-    if (markdown.startsWith("{>>", offset)) {
-      const parsed = parseComment(markdown, offset, noopDiagnostic);
-      if (parsed) {
-        addComment(parsed);
+    const run = parseCommentRun(markdown, offset);
+    if (run.length > 0) {
+      const isBelowCode =
+        codeAbove !== null &&
+        /^[\s>]*$/.test(markdown.slice(codeAbove.afterOffset, offset));
+      let anchor: CommentAnchor | undefined;
+      for (const parsed of run) {
+        const attrs = metadataOf(parsed);
+        anchor = anchorInCode(attrs, isBelowCode ? codeAbove : null) ?? anchor;
+        addComment(parsed, attrs, anchor);
         offset = parsed.endOffset;
-        continue;
       }
+      if (codeAbove && isBelowCode && anchor) codeAbove.afterOffset = offset;
+      continue;
     }
 
     const parsedSuggestion = parseSuggestion(markdown, offset, noopDiagnostic);
@@ -796,6 +875,164 @@ export function markRoughdraftResolved(
   )}${markdown.slice(metadata.endOffset)}`;
 }
 
+function findCodeQuotes(
+  code: string,
+  quote: string,
+): Array<{ start: number; end: number }> {
+  const words = quote.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const pattern = new RegExp(
+    words
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+"),
+    "g",
+  );
+  const matches: Array<{ start: number; end: number }> = [];
+  for (let match = pattern.exec(code); match; match = pattern.exec(code)) {
+    matches.push({ start: match.index, end: match.index + match[0].length });
+    // Matches can overlap, so that any selection can be told apart.
+    pattern.lastIndex = match.index + 1;
+  }
+  return matches;
+}
+
+/** Where the quoted code is, or null if it has since been changed. */
+export function findCodeQuote(
+  code: string,
+  { quote, occurrence }: CodeQuote,
+): { start: number; end: number } | null {
+  return findCodeQuotes(code, quote)[Number(occurrence ?? 1) - 1] ?? null;
+}
+
+/**
+ * Describes a stretch of code so that `findCodeQuote` can find it again. The
+ * quote is kept in an attribute, which can't hold a line break. Null if there
+ * is nothing but whitespace to quote.
+ */
+export function createCodeQuote(
+  code: string,
+  start: number,
+  end: number,
+): CodeQuote | null {
+  const selected = code.slice(start, end);
+  const quote = selected.trim().replace(/\s+/g, " ");
+  if (!quote) return null;
+
+  const quoteStart = start + selected.search(/\S/);
+  const index = findCodeQuotes(code, quote).findIndex(
+    (match) => match.start === quoteStart,
+  );
+  return index > 0 ? { quote, occurrence: String(index + 1) } : { quote };
+}
+
+/** Fences in these languages hold examples of review markup, not comments. */
+const markdownLanguagePattern = /^(?:md|markdown|mdx)$/i;
+
+/**
+ * Moves comments that earlier versions of the editor saved inside a fence to
+ * below it, where they are read today. Markup without the details the editor
+ * always wrote is an example, and stays.
+ */
+export function moveCommentsOutOfCode(markdown: string): string {
+  if (!markdown.includes("==}{>>")) return markdown;
+
+  const endmatter = parseRoughdraftEndmatter(markdown);
+  const yamlComments = new Map(endmatter.comments);
+  const isComplete = (comment: ParsedComment) => {
+    const attrs = hydrateMetadataAttrs(comment.metadata, endmatter, "comment");
+    return requiredMetadataAttributes.every((name) => attrs.get(name));
+  };
+  let result = "";
+  let copiedTo = 0;
+  let movedYamlComment = false;
+
+  for (const block of findCodeBlocks(
+    markdown,
+    endmatter.offset ?? markdown.length,
+  )) {
+    if (markdownLanguagePattern.test(block.language)) continue;
+
+    const { code, comments } = separateCommentsFromCode(
+      markdown.slice(block.start, block.end),
+      isComplete,
+    );
+    if (comments.length === 0) continue;
+
+    const closingLine = markdown.slice(block.end, block.afterOffset);
+    const lineBreak = closingLine.match(/\r?\n$/)?.[0] ?? "\n";
+    const indent = closingLine.match(/^[ \t>]*/)?.[0] ?? "";
+    const blankLine = `${indent.trimEnd()}${lineBreak}`;
+
+    result += markdown.slice(copiedTo, block.start) + code;
+    result += closingLine.replace(/\r?\n$/, "") + lineBreak;
+    for (const { start, end, run } of comments) {
+      const quote = createCodeQuote(code, start, end);
+      const [root, ...replies] = run;
+      if (!root) continue;
+
+      const attrs = hydrateMetadataAttrs(root.metadata, endmatter, "comment");
+      const id = attrs.get("id") ?? "";
+      let details = serializeMetadataAttributes({
+        ...Object.fromEntries(attrs),
+        ...quote,
+      });
+      if (root.metadata?.kind === "reference") {
+        details = `{#${id}}`;
+        yamlComments.set(id, { ...yamlComments.get(id), ...quote });
+        movedYamlComment = true;
+      }
+      result += `${blankLine}${indent}{>>${root.content}<<}${details}`;
+      result += replies.map((reply) => reply.source).join("") + lineBreak;
+    }
+    copiedTo = block.afterOffset;
+    if (/^[ \t>]*[^\s>]/.test(markdown.slice(copiedTo))) result += blankLine;
+  }
+
+  if (copiedTo === 0) return markdown;
+  result += markdown.slice(copiedTo);
+  return movedYamlComment
+    ? writeRoughdraftEndmatter(result, {
+        comments: yamlComments,
+        suggestions: endmatter.suggestions,
+      })
+    : result;
+}
+
+function separateCommentsFromCode(
+  source: string,
+  isComplete: (comment: ParsedComment) => boolean,
+) {
+  const comments: Array<{ start: number; end: number; run: SourcedComment[] }> =
+    [];
+  let code = "";
+  let offset = 0;
+
+  for (;;) {
+    const open = source.indexOf("{==", offset);
+    const close = open === -1 ? -1 : source.indexOf("==}", open + 3);
+    if (close === -1) break;
+
+    const run = parseCommentRun(source, close + 3).map((comment) => ({
+      ...comment,
+      source: source.slice(comment.offset, comment.endOffset),
+    }));
+    if (run.length === 0 || !run.every(isComplete)) {
+      code += source.slice(offset, open + 3);
+      offset = open + 3;
+      continue;
+    }
+
+    code += source.slice(offset, open);
+    const start = code.length;
+    code += source.slice(open + 3, close);
+    comments.push({ start, end: code.length, run });
+    offset = run.at(-1)?.endOffset ?? close + 3;
+  }
+
+  return { code: code + source.slice(offset), comments };
+}
+
 function createLineStarts(markdown: string): number[] {
   const lineStarts = [0];
 
@@ -848,6 +1085,12 @@ function nextLineOffset(markdown: string, offset: number): number {
   return nextNewline === -1 ? markdown.length : nextNewline + 1;
 }
 
+// A fence can sit in a list item or a quote, even on the line of its bullet.
+const fenceOpenPattern =
+  /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
+const fenceClosePattern = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
+
+/** The fence that opens on this line, or the open one if this line closes it. */
 function matchFence(
   markdown: string,
   offset: number,
@@ -855,26 +1098,51 @@ function matchFence(
 ): { fence: FenceState } | null {
   const lineEnd = nextLineOffset(markdown, offset);
   const line = markdown.slice(offset, lineEnd).replace(/\r?\n$/, "");
-  const match = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
-  if (!match) return null;
 
-  const markerText = match[1] ?? "";
-  const marker = markerText[0] as "`" | "~";
-
-  if (!fence) {
-    return {
-      fence: {
-        marker,
-        length: markerText.length,
-      },
-    };
+  if (fence) {
+    const closing = line.match(fenceClosePattern)?.[1];
+    return closing?.startsWith(fence.marker.repeat(fence.length))
+      ? { fence }
+      : null;
   }
 
-  if (fence.marker !== marker || markerText.length < fence.length) {
-    return null;
+  const opening = line.match(fenceOpenPattern);
+  if (!opening) return null;
+
+  const markerText = opening[1] ?? opening[3] ?? "";
+  return {
+    fence: {
+      marker: markerText[0] as "`" | "~",
+      length: markerText.length,
+      language: (opening[2] ?? opening[4] ?? "").trim().split(/\s/)[0] ?? "",
+    },
+  };
+}
+
+function findCodeBlocks(markdown: string, endOffset: number): CodeBlock[] {
+  const blocks: CodeBlock[] = [];
+  let fence: FenceState | null = null;
+  let start = 0;
+
+  for (let offset = 0; offset < endOffset; ) {
+    const nextLine = nextLineOffset(markdown, offset);
+    const match = matchFence(markdown, offset, fence);
+    if (match && fence) {
+      blocks.push({
+        language: fence.language,
+        start,
+        end: offset,
+        afterOffset: nextLine,
+      });
+      fence = null;
+    } else if (match) {
+      fence = match.fence;
+      start = nextLine;
+    }
+    offset = nextLine;
   }
 
-  return { fence };
+  return blocks;
 }
 
 function matchInlineCodeSpan(markdown: string, offset: number): number | null {
@@ -919,6 +1187,19 @@ function parseComment(
     markerEndOffset: close + 3,
     endOffset: metadata?.endOffset ?? close + 3,
   };
+}
+
+/** The comments written one straight after another from `offset` on. */
+function parseCommentRun(markdown: string, offset: number): ParsedComment[] {
+  const run: ParsedComment[] = [];
+  let nextOffset = offset;
+  while (markdown.startsWith("{>>", nextOffset)) {
+    const parsed = parseComment(markdown, nextOffset, () => {});
+    if (!parsed) break;
+    run.push(parsed);
+    nextOffset = parsed.endOffset;
+  }
+  return run;
 }
 
 function parseSuggestion(
@@ -1305,6 +1586,8 @@ function hydrateMetadataAttrs(
   for (const [key, value] of Object.entries(entry)) {
     if (typeof value === "string") {
       attrs.set(key, value);
+    } else if (key === "occurrence" && typeof value === "number") {
+      attrs.set(key, String(value));
     }
   }
   if (id) attrs.set("id", id);

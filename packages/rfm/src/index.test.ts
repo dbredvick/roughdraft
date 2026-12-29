@@ -490,6 +490,66 @@ describe("extractRoughdraftReviewIndex", () => {
     });
   });
 
+  it.each([
+    ["on a bullet's own line", "1. ```md\n   CODE\n   ```\n2. AFTER\n"],
+    ["deep in a list", "- a\n  - b\n\n    ```md\n    CODE\n    ```\n\nAFTER\n"],
+    ["in a quote", "> ```md\n> CODE\n> ```\n\nAFTER\n"],
+    [
+      "holding another fence",
+      "````md\n```ts\nCODE\n```\nCODE\n````\n\nAFTER\n",
+    ],
+  ])("reads a fence %s as code, and what follows as feedback", (_, layout) => {
+    const details = (id: string) =>
+      `{id="${id}" by="user" at="2026-04-28T12:00:00.000Z"}`;
+    const index = extractRoughdraftReviewIndex(
+      layout
+        .replaceAll("CODE", `{==a==}{>>Example<<}${details("c1")}`)
+        .replace("AFTER", `{==b==}{>>Real<<}${details("c2")}`),
+    );
+
+    expect(index.items).toMatchObject([{ id: "c2", text: "Real" }]);
+    expect(index.diagnostics).toEqual([]);
+  });
+
+  it("says which line of the file a comment on code is about", () => {
+    const at = '"2026-04-28T12:00:00.000Z"';
+    const index = extractRoughdraftReviewIndex(
+      [
+        "```ts",
+        "open(a);",
+        "open(b);",
+        "```",
+        "",
+        `{>>Both?<<}{id="c1" by="user" at=${at} quote="open" occurrence="2"}{>>Yes.<<}{id="c2" by="AI" at=${at} re="c1"}`,
+        "",
+        "{>>And this?<<}{#c3}",
+        "",
+        "Unrelated text.",
+        "",
+        `{>>Lost.<<}{id="c4" by="user" at=${at} quote="open"}`,
+        "",
+        "---",
+        "comments:",
+        "  c3:",
+        "    by: user",
+        `    at: ${at}`,
+        "    quote: b",
+        "    occurrence: 1",
+        "",
+      ].join("\n"),
+    );
+
+    expect(
+      index.items.map((item) => [item.id, item.anchorText, item.anchorLine]),
+    ).toEqual([
+      ["c1", "open", 3],
+      ["c2", "open", 3],
+      ["c3", "b", 3],
+      ["c4", "open", undefined],
+    ]);
+    expect(index.diagnostics).toEqual([]);
+  });
+
   it("uses only the final YAML block as Roughdraft endmatter", () => {
     const index = extractRoughdraftReviewIndex(
       [

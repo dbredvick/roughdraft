@@ -1372,6 +1372,15 @@ function printCriticMarkupHelp(log: (message: string) => void) {
   log(
     "  Treat CriticMarkup inside fenced code blocks as literal example text.",
   );
+  log(
+    "  A comment on code sits below the block and quotes the code it's about:",
+  );
+  log(
+    '    {>>Why five?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z" quote="limit = 5"}',
+  );
+  log(
+    '  `occurrence="2"` points to the second match of the quote in the block.',
+  );
   log("");
   log("Full spec:");
   log(`  ${ROUGHDRAFT_FLAVORED_MARKDOWN_SPEC_URL}`);

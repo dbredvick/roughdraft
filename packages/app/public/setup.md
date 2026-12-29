@@ -250,7 +250,7 @@ at  ISO timestamp
 re  Parent comment or suggestion id for replies
 ```
 
-CriticMarkup inside fenced code blocks is literal example text. Do not treat it as review feedback.
+CriticMarkup inside fenced code blocks is literal example text. Do not treat it as review feedback. A comment on code sits just below its code block, with the code it's about in `quote`. If that code appears more than once in the block, `occurrence` says which one.
 
 User comments may appear inline in the Markdown file. Suggested insertions, deletions, and substitutions should be interpreted as review feedback unless the user asks you to accept them directly.
 

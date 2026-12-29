@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   appendRoughdraftDocumentComment,
   extractRoughdraftReviewIndex,
+  moveCommentsOutOfCode,
 } from "@roughdraft/rfm";
 import express, { type Express, type Request, type Response } from "express";
 import {
@@ -800,15 +801,21 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       return;
     }
 
-    const persistedMarkdown = overallComment
-      ? updateMarkdownFile(target.absolutePath, (current) => {
-          const markdown = appendRoughdraftDocumentComment(current, {
-            message: overallComment,
-            author: "user",
-          });
-          return { markdown, result: markdown };
-        })
-      : fs.readFileSync(target.absolutePath, "utf-8");
+    const persistedMarkdown = updateMarkdownFile(
+      target.absolutePath,
+      (current) => {
+        // The page shows comments that earlier versions saved inside a fence,
+        // but agents are only told about the ones outside.
+        const readable = moveCommentsOutOfCode(current);
+        const markdown = overallComment
+          ? appendRoughdraftDocumentComment(readable, {
+              message: overallComment,
+              author: "user",
+            })
+          : readable;
+        return { markdown, result: markdown };
+      },
+    );
 
     const index = extractRoughdraftReviewIndex(persistedMarkdown);
     const result = reviewEvents.emit({

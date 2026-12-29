@@ -10,6 +10,12 @@ import {
 import type TurndownService from "turndown";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
+  type CodeQuote,
+  createCodeQuote,
+  findCodeQuote,
+  moveCommentsOutOfCode,
+} from "../../../rfm/src/index";
+import {
   createEditorExtensions,
   type CriticChangeAttrs,
   type CriticChangeKind,
@@ -77,6 +83,24 @@ interface CriticStandaloneCommentToken {
   type: "criticStandaloneComment";
   raw: string;
   commentIds: string[];
+}
+
+/** The part of a code block that `commentIds` are about. */
+interface CodeCommentAnchor {
+  start: number;
+  end: number;
+  commentIds: string[];
+}
+
+interface CommentedCodeToken extends Tokens.Code {
+  commentAnchors?: CodeCommentAnchor[];
+}
+
+interface CriticCodeCommentsToken {
+  type: "criticCodeComments";
+  raw: string;
+  /** Comments whose code has changed too much to find. */
+  unplacedCommentIds: string[];
 }
 
 interface CriticChangeToken {
@@ -191,6 +215,9 @@ function commentPartialFromEndmatterEntry(
         typeof field[1] === "string" && field[0] !== "body",
     ),
   );
+  if (typeof entry.occurrence === "number") {
+    fields.set("occurrence", String(entry.occurrence));
+  }
   fields.set("id", id);
   if (options?.includeParent === false) fields.delete("re");
 
@@ -318,6 +345,11 @@ function addEndmatterFeedback(
   }
 }
 
+function withoutCodeQuote(metadata: ExtraMetadata): Record<string, string> {
+  const { quote: _quote, occurrence: _occurrence, ...rest } = metadata ?? {};
+  return rest;
+}
+
 function areEndmatterEntriesEqual(
   left: Record<string, unknown>,
   right: Record<string, unknown>,
@@ -349,13 +381,18 @@ function areEndmatterMapsEqual(
 
 /**
  * Keeps whatever the YAML already says, including values the editor can't
- * represent, except for a status the reviewer has changed in the app.
+ * represent, except for what the reviewer can change in the app: the status,
+ * and the code a comment is on.
  */
 function mergeEndmatterEntry(
   extraMetadata: ExtraMetadata,
   existing: Record<string, unknown>,
 ): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...existing };
+  const {
+    quote: _quote,
+    occurrence: _occurrence,
+    ...merged
+  }: Record<string, unknown> = existing;
   for (const [key, value] of Object.entries(extraMetadata ?? {})) {
     merged[key] ??= value;
   }
@@ -973,87 +1010,101 @@ function renderCriticChangeSpan(
   )}">${changeSpan}</span>`;
 }
 
-function renderCriticCodeText(
-  text: string,
-  comments: Map<string, CriticComment>,
+/**
+ * Reads the comments below a code block, each of which quotes the code it's
+ * on, and places them on that code.
+ */
+function tokenizeCriticCodeComments(
+  src: string,
+  code: CommentedCodeToken,
+  existingComments: Iterable<Pick<CriticComment, "id">>,
   endmatter?: ParsedEndmatter,
-) {
-  let result = "";
-  let offset = 0;
+): { token: CriticCodeCommentsToken; comments: CriticComment[] } | undefined {
+  const { raw, comments } = tokenizeCriticCommentBlocks(
+    src,
+    0,
+    existingComments,
+    endmatter,
+  );
+  const lineEnd = src.slice(raw.length).match(/^[ \t]*(?:\n|$)/);
+  if (!comments[0]?.extraMetadata?.quote || !lineEnd) return undefined;
 
-  while (offset < text.length) {
-    const anchorMatch = text.slice(offset).match(criticCommentAnchorPattern);
-
-    if (!anchorMatch || anchorMatch.index !== 0) {
-      result += escapeHtml(text[offset] ?? "");
-      offset += 1;
-      continue;
+  const unplacedCommentIds: string[] = [];
+  const anchors: CodeCommentAnchor[] = [];
+  let commentIds = unplacedCommentIds;
+  const placedComments = comments.map((comment) => {
+    const { quote, occurrence } = comment.extraMetadata ?? {};
+    if (!quote) {
+      // A reply has no quote of its own and stays with the comment before it.
+      commentIds.push(comment.id);
+      return comment;
     }
 
-    const [, anchor] = anchorMatch;
-    let nextOffset = offset + anchorMatch[0].length;
-    const parsedComments: CriticComment[] = [];
-
-    while (nextOffset < text.length) {
-      const commentMatch = text
-        .slice(nextOffset)
-        .match(criticCommentBlockPattern);
-      if (!commentMatch) break;
-
-      const [
-        ,
-        commentText,
-        ,
-        legacyMetadataText,
-        attributeMetadataText,
-        referenceMetadataText,
-      ] = commentMatch;
-      const comment = createCommentWithContext(
-        {
-          ...parseMetadata(
-            legacyMetadataText,
-            attributeMetadataText,
-            referenceMetadataText,
-            endmatter,
-            "comment",
-          ),
-          content: commentText,
-        },
-        [...comments.values(), ...parsedComments],
-      );
-      parsedComments.push(comment);
-      nextOffset += commentMatch[0].length;
+    const range = findCodeQuote(code.text, { quote, occurrence });
+    if (!range) {
+      commentIds = unplacedCommentIds;
+      commentIds.push(comment.id);
+      return comment;
     }
 
-    if (parsedComments.length === 0) {
-      result += escapeHtml(anchorMatch[0]);
-      offset += anchorMatch[0].length;
-      continue;
-    }
+    commentIds = [comment.id];
+    anchors.push({ ...range, commentIds });
+    // From here on, the highlighted code says what the comment is about.
+    return {
+      ...comment,
+      extraMetadata: withoutCodeQuote(comment.extraMetadata),
+    };
+  });
+  code.commentAnchors = [...(code.commentAnchors ?? []), ...anchors];
 
-    for (const comment of parsedComments) {
-      comments.set(comment.id, comment);
-    }
-
-    result += `<span data-comment-ids="${escapeHtml(
-      JSON.stringify(parsedComments.map((comment) => comment.id)),
-    )}">${escapeHtml(anchor)}</span>`;
-    offset = nextOffset;
-  }
-
-  return result;
+  return {
+    token: {
+      type: "criticCodeComments",
+      raw: raw + lineEnd[0],
+      unplacedCommentIds,
+    },
+    comments: placedComments,
+  };
 }
 
-function renderCriticCodeBlock(
-  token: Tokens.Code,
-  comments: Map<string, CriticComment>,
-  endmatter?: ParsedEndmatter,
-) {
+function renderUnanchoredComments(commentIds: string[]): string {
+  return `<span data-comment-ids="${escapeHtml(
+    JSON.stringify(commentIds),
+  )}" data-comment-anchorless="true">${unanchoredCommentSentinel}</span>`;
+}
+
+function renderCodeWithComments(code: string, anchors: CodeCommentAnchor[]) {
+  const edges = [
+    ...new Set([
+      0,
+      ...anchors.flatMap(({ start, end }) => [start, end]),
+      code.length,
+    ]),
+  ].sort((left, right) => left - right);
+
+  return edges
+    .slice(0, -1)
+    .map((start, index) => {
+      const end = edges[index + 1] ?? code.length;
+      const content = escapeHtml(code.slice(start, end));
+      const commentIds = anchors
+        .filter((anchor) => anchor.start <= start && anchor.end >= end)
+        .flatMap((anchor) => anchor.commentIds);
+      return commentIds.length > 0
+        ? `<span data-comment-ids="${escapeHtml(
+            JSON.stringify(commentIds),
+          )}">${content}</span>`
+        : content;
+    })
+    .join("");
+}
+
+function renderCriticCodeBlock(token: CommentedCodeToken) {
   const language = (token.lang || "").match(/\S+/)?.[0];
   const classAttr = language ? ` class="language-${escapeHtml(language)}"` : "";
   const content = token.escaped
     ? token.text
-    : renderCriticCodeText(token.text, comments, endmatter);
+    : renderCodeWithComments(token.text, token.commentAnchors ?? []);
 
   return `<pre><code${classAttr}>${content}</code></pre>\n`;
 }
@@ -1109,18 +1160,43 @@ function addCriticCommentRule(
   });
 }
 
-function addCriticCodeBlockRule(service: TurndownService) {
+/** Code keeps its line breaks and spaces, which Turndown would collapse. */
+function serializeCodeWithChanges(
+  service: TurndownService,
+  parent: Node,
+  comments: Map<string, CriticComment>,
+  useEndmatter: boolean,
+): string {
+  return [...parent.childNodes]
+    .map((node) => {
+      if (!(node instanceof HTMLElement)) return node.textContent ?? "";
+      if (!node.hasAttribute("data-critic-change-kind")) {
+        return serializeCodeWithChanges(service, node, comments, useEndmatter);
+      }
+      return serializeCriticChangeElement(
+        service,
+        node,
+        node.textContent ?? "",
+        comments,
+        [],
+        useEndmatter,
+      );
+    })
+    .join("");
+}
+
+function addCriticCodeBlockRule(
+  service: TurndownService,
+  comments: Map<string, CriticComment>,
+  useEndmatter = false,
+) {
   service.addRule("criticCodeBlock", {
     filter: (node) => {
       if (node.nodeName !== "PRE") return false;
       const codeElement = (node as HTMLElement).firstElementChild;
       return (
         codeElement?.nodeName === "CODE" &&
-        Boolean(
-          codeElement.querySelector(
-            "span[data-comment-ids], span[data-critic-change-kind]",
-          ),
-        )
+        Boolean(codeElement.querySelector("span[data-critic-change-kind]"))
       );
     },
     replacement(_content, node) {
@@ -1133,7 +1209,12 @@ function addCriticCodeBlockRule(service: TurndownService) {
         [...codeElement.classList]
           .find((className) => className.startsWith("language-"))
           ?.slice("language-".length) ?? "";
-      const content = service.turndown(codeElement.innerHTML).trimEnd();
+      const content = serializeCodeWithChanges(
+        service,
+        codeElement,
+        comments,
+        useEndmatter,
+      ).trimEnd();
 
       return `\n\n\`\`\`${language}\n${content}\n\`\`\`\n\n`;
     },
@@ -1309,7 +1390,7 @@ function createCriticMarked(
   const comments = new Map<string, CriticComment>();
   const changes = new Map<string, CriticChangeAttrs>();
   const renderer = createMarkedRenderer(markdownOptions);
-  renderer.code = (token) => renderCriticCodeBlock(token, comments, endmatter);
+  renderer.code = renderCriticCodeBlock;
   const parser = new Marked({
     gfm: true,
     async: false,
@@ -1319,6 +1400,37 @@ function createCriticMarked(
   parser.use(richTextBlockExtension);
   parser.use({
     extensions: [
+      {
+        name: "criticCodeComments",
+        level: "block",
+        tokenizer(src: string, tokens: Token[]) {
+          const code = tokens
+            .filter(
+              ({ type }) => type !== "space" && type !== "criticCodeComments",
+            )
+            .at(-1);
+          if (code?.type !== "code") return undefined;
+
+          const result = tokenizeCriticCodeComments(
+            src,
+            code as CommentedCodeToken,
+            comments.values(),
+            endmatter,
+          );
+          if (!result) return undefined;
+
+          for (const comment of result.comments) {
+            comments.set(comment.id, comment);
+          }
+          return result.token;
+        },
+        renderer(token: Tokens.Generic) {
+          const { unplacedCommentIds } = token as CriticCodeCommentsToken;
+          return unplacedCommentIds.length > 0
+            ? `<p>${renderUnanchoredComments(unplacedCommentIds)}</p>\n`
+            : "";
+        },
+      } satisfies TokenizerAndRendererExtension,
       {
         name: "criticCommentAnchor",
         level: "inline",
@@ -1368,9 +1480,7 @@ function createCriticMarked(
         },
         renderer(token: Tokens.Generic) {
           const criticToken = token as CriticStandaloneCommentToken;
-          return `<span data-comment-ids="${escapeHtml(
-            JSON.stringify(criticToken.commentIds),
-          )}" data-comment-anchorless="true">${unanchoredCommentSentinel}</span>`;
+          return renderUnanchoredComments(criticToken.commentIds);
         },
       } satisfies TokenizerAndRendererExtension,
       {
@@ -1443,11 +1553,15 @@ function createCriticMarked(
   return { parser, comments, changes };
 }
 
+function splitReviewedMarkdown(markdown: string) {
+  return splitYamlDocumentMetadata(moveCommentsOutOfCode(markdown));
+}
+
 export function criticMarkdownHasReviewRail(
   markdown: string,
   options?: MarkdownOptions,
 ): boolean {
-  const { body, endmatter } = splitYamlDocumentMetadata(markdown);
+  const { body, endmatter } = splitReviewedMarkdown(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments, changes } = createCriticMarked(
     options,
@@ -1468,7 +1582,7 @@ export function criticMarkdownToRenderedHtml(
   frontmatter: string | null;
   endmatter: string | null;
 } {
-  const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
+  const { frontmatter, body, endmatter } = splitReviewedMarkdown(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments, changes } = createCriticMarked(
     options,
@@ -1516,7 +1630,7 @@ export function criticMarkdownToEditorState(
   frontmatter: string | null;
   endmatter: string | null;
 } {
-  const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
+  const { frontmatter, body, endmatter } = splitReviewedMarkdown(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
   const html = parser.parse(body) as string;
@@ -1571,11 +1685,114 @@ function collectCriticChangesFromDoc(
   return changes;
 }
 
-export function editorStateToCriticMarkdown(
+function getCommentIds(node: JSONContent): string[] {
+  return (node.marks ?? []).flatMap((mark) =>
+    mark.type === "commentRef" && Array.isArray(mark.attrs?.commentIds)
+      ? (mark.attrs.commentIds as string[])
+      : [],
+  );
+}
+
+/** Takes the comments off a code block, and says what each thread quotes. */
+function separateCommentsFromCode(
+  codeBlock: JSONContent,
+  comments: ReadonlyMap<string, CriticComment>,
+) {
+  const ranges = new Map<string, { start: number; end: number }>();
+  let code = "";
+  const content = (codeBlock.content ?? []).map((node) => {
+    const start = code.length;
+    code += node.text ?? "";
+    for (const id of getCommentIds(node)) {
+      ranges.set(id, {
+        start: ranges.get(id)?.start ?? start,
+        end: code.length,
+      });
+    }
+    return {
+      ...node,
+      marks: node.marks?.filter((mark) => mark.type !== "commentRef"),
+    };
+  });
+
+  const threads = buildCommentThreads(
+    [...ranges.keys()].flatMap((id) => comments.get(id) ?? []),
+  ).map((thread) => {
+    const range = ranges.get(thread.comment.id);
+    return {
+      root: thread.comment,
+      commentIds: flattenCommentThreads([thread]).map(({ id }) => id),
+      quote: range ? createCodeQuote(code, range.start, range.end) : null,
+    };
+  });
+
+  return { codeBlock: { ...codeBlock, content }, threads };
+}
+
+/**
+ * Markup in a fence is literal, so comments on code are written below the code
+ * block, quoting the code they're on.
+ */
+function placeCommentsBelowCode(
   doc: JSONContent,
-  comments: Map<string, CriticComment>,
+  comments: ReadonlyMap<string, CriticComment>,
+): { doc: JSONContent; comments: Map<string, CriticComment> } {
+  const quotedComments = new Map(comments);
+  // A selection that runs on past the code is already anchored in the text.
+  const placedIds = new Set<string>();
+  const collectAnchorsInText = (node: JSONContent) => {
+    if (node.type === "codeBlock") return;
+    for (const id of getCommentIds(node)) placedIds.add(id);
+    node.content?.forEach(collectAnchorsInText);
+  };
+  collectAnchorsInText(doc);
+
+  const withQuote = (comment: CriticComment, quote: CodeQuote | null) => ({
+    ...comment,
+    extraMetadata: { ...quote, ...withoutCodeQuote(comment.extraMetadata) },
+  });
+  const visit = (node: JSONContent): JSONContent => {
+    if (!node.content) return node;
+
+    return {
+      ...node,
+      content: node.content.flatMap((child) => {
+        if (child.type !== "codeBlock") return [visit(child)];
+
+        const { codeBlock, threads } = separateCommentsFromCode(
+          child,
+          comments,
+        );
+        const paragraphs = threads
+          .filter(({ root }) => !placedIds.has(root.id))
+          .map(({ root, commentIds, quote }) => {
+            placedIds.add(root.id);
+            quotedComments.set(root.id, withQuote(root, quote));
+            return {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: unanchoredCommentSentinel,
+                  marks: [{ type: "commentRef", attrs: { commentIds } }],
+                },
+              ],
+            };
+          });
+        return [codeBlock, ...paragraphs];
+      }),
+    };
+  };
+
+  return { doc: visit(doc), comments: quotedComments };
+}
+
+export function editorStateToCriticMarkdown(
+  editorDoc: JSONContent,
+  editorComments: Map<string, CriticComment>,
   options?: { frontmatter?: string | null; endmatter?: string | null },
 ): string {
+  const { doc, comments } = placeCommentsBelowCode(editorDoc, editorComments);
   const html = generateHTML(doc, extensions);
   const service = createTurndownService();
   const frontmatter =
@@ -1590,7 +1807,7 @@ export function editorStateToCriticMarkdown(
   const useEndmatter = Boolean(sourceEndmatter);
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, comments, useEndmatter);
-  addCriticCodeBlockRule(service);
+  addCriticCodeBlockRule(service, comments, useEndmatter);
   const endmatter = serializeReviewEndmatter(
     sourceEndmatter,
     comments,

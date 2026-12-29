@@ -1,0 +1,351 @@
+import { Editor } from "@tiptap/core";
+import { describe, expect, it } from "vitest";
+import {
+  appendRoughdraftReply,
+  extractRoughdraftReviewIndex,
+  markRoughdraftResolved,
+} from "../../rfm/src/index";
+import {
+  type CriticComment,
+  createCriticComment,
+  criticMarkdownToEditorState,
+} from "../src/critic-markup";
+import { createEditorExtensions } from "../src/editor-extensions";
+import { createSourcePreservingSerializer } from "../src/source-preserving-markdown";
+
+const at = "2026-12-28T10:00:00.000Z";
+const details = (id: string) => `id="${id}" by="user" at="${at}"`;
+
+/** Opens a file, lets the reader change it, and returns what is saved. */
+function edit(
+  source: string,
+  change: (editor: Editor, comments: Map<string, CriticComment>) => void,
+): string {
+  const state = criticMarkdownToEditorState(source);
+  const editor = new Editor({
+    extensions: createEditorExtensions(""),
+    content: state.doc,
+  });
+  try {
+    const comments = new Map(state.comments);
+    change(editor, comments);
+    return createSourcePreservingSerializer(source, state)(
+      editor.getJSON(),
+      comments,
+    );
+  } finally {
+    editor.destroy();
+  }
+}
+
+/** Comments on the nth place `code` appears in the document's code blocks. */
+function commentOnCode(
+  source: string,
+  code: string,
+  { nth = 1, content = "Why?", id = "c1" } = {},
+): string {
+  return edit(source, (editor, comments) => {
+    const starts: number[] = [];
+    editor.state.doc.descendants((node, position) => {
+      if (node.type.name !== "codeBlock") return;
+      let index = node.textContent.indexOf(code);
+      while (index >= 0) {
+        starts.push(position + 1 + index);
+        index = node.textContent.indexOf(code, index + 1);
+      }
+    });
+    const from = starts[nth - 1];
+    if (from === undefined) throw new Error(`No code "${code}" (${nth})`);
+
+    comments.set(id, createCriticComment({ id, content, createdAt: at }));
+    editor.commands.setTextSelection({ from, to: from + code.length });
+    editor.commands.setCommentRef({ commentIds: [id] });
+  });
+}
+
+/** What the reader sees highlighted, with the code before it to tell where. */
+function highlights(markdown: string) {
+  const found: Array<{ ids: string[]; text: string; before: string }> = [];
+  const visit = (node: ReturnType<Editor["getJSON"]>) => {
+    let before = "";
+    for (const child of node.content ?? []) {
+      const ids = child.marks?.find((mark) => mark.type === "commentRef")?.attrs
+        ?.commentIds;
+      if (ids) found.push({ ids, text: child.text ?? "", before });
+      before += child.text ?? "";
+      visit(child);
+    }
+  };
+  visit(criticMarkdownToEditorState(markdown).doc);
+  return found;
+}
+
+const withoutCommentLines = (markdown: string) =>
+  markdown.replace(/(?:^[ >]*\r?\n)?^[ >]*\{>>.*\r?\n/gm, "");
+
+describe("comments on code", () => {
+  it.each([
+    ["a plain fence", "Run:\n\n```ts\nconst a = 1;\nopen(a);\n```\n\nDone.\n"],
+    ["a tilde fence with a title", '~~~js title="x"\nopen(a)\n~~~\n\nDone.\n'],
+    [
+      "a longer fence holding a fence",
+      "````text\n```ts\nopen(a);\n```\n````\n\nDone.\n",
+    ],
+    ["blank lines and # lines", "```sh\n\n\n# one\n\nopen(a)\n```\n\nDone.\n"],
+    ["no blank line after it", "Run:\n```ts\nopen(a);\n```\nDone.\n"],
+    ["a bullet", "- Run:\n\n  ```ts\n  open(a);\n  ```\n\n- Done.\n"],
+    [
+      "a nested bullet",
+      "- One\n  - Two\n\n    ```ts\n    open(a);\n    ```\n\nDone.\n",
+    ],
+    ["a quote", "> Run:\n>\n> ```ts\n> open(a);\n> ```\n\nDone.\n"],
+    [
+      "Windows line breaks",
+      "Run:\r\n\r\n```ts\r\nopen(a);\r\n```\r\n\r\nDone.\r\n",
+    ],
+  ])("tells agents about a comment in %s and leaves the code alone", (_, source) => {
+    const saved = commentOnCode(source, "open");
+
+    const lines = source.split("\n");
+    expect(
+      extractRoughdraftReviewIndex(saved).items,
+      `saved as:\n${saved}`,
+    ).toMatchObject([
+      {
+        id: "c1",
+        kind: "comment",
+        text: "Why?",
+        anchorText: "open",
+        anchorLine: lines.findIndex((line) => line.includes("open")) + 1,
+      },
+    ]);
+    expect(withoutCommentLines(saved).replace(/\s*\n/g, "\n")).toBe(
+      source.replace(/\s*\n/g, "\n"),
+    );
+    expect(highlights(saved)).toMatchObject([{ ids: ["c1"], text: "open" }]);
+    // Opening it again and saving without a change writes the same file.
+    expect(edit(saved, () => {})).toBe(saved);
+  });
+
+  it("writes the comment below the fence, quoting the code", () => {
+    expect(
+      commentOnCode("```ts\nconst a = 1;\nconst b = 2;\n```\n", "const", {
+        nth: 2,
+      }),
+    ).toBe(
+      `\`\`\`ts\nconst a = 1;\nconst b = 2;\n\`\`\`\n\n{>>Why?<<}{${details("c1")} quote="const" occurrence="2"}\n`,
+    );
+  });
+
+  it("puts a comment back on the same one of several matches", () => {
+    const saved = commentOnCode("```ts\na = aa + aa;\n```\n", "a", { nth: 4 });
+
+    expect(highlights(saved)).toEqual([
+      { ids: ["c1"], text: "a", before: "a = aa + " },
+    ]);
+  });
+
+  it.each([
+    ["several lines", "a = {\n    b: 1,\n  }"],
+    ["quotes, backslashes and braces", 'say("\\n{==x==}")'],
+  ])("comments on %s", (_, code) => {
+    const source = `\`\`\`ts\nconst ${code};\n\`\`\`\n`;
+    const saved = commentOnCode(source, code);
+
+    expect(highlights(saved)).toMatchObject([{ ids: ["c1"], text: code }]);
+    expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
+      { anchorText: code.replace(/\s+/g, " "), anchorLine: 2 },
+    ]);
+  });
+
+  it("keeps a comment with paragraphs and a code sample of its own whole", () => {
+    const content =
+      "Two things.\n\n- Rename it\n\n```ts\nopenAll();\n```\n\nThen test.";
+    const saved = commentOnCode("```ts\nopen();\n```\n\nDone.\n", "open", {
+      content,
+    });
+
+    expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
+      { id: "c1", text: content, anchorLine: 2 },
+    ]);
+    expect(criticMarkdownToEditorState(saved).comments.get("c1")?.content).toBe(
+      content,
+    );
+    expect(highlights(saved)).toMatchObject([{ text: "open" }]);
+  });
+
+  it("keeps overlapping comments and the ones in the text apart", () => {
+    let saved = `Say {==hi==}{>>Hm.<<}{${details("c1")}}.\n\n\`\`\`ts\nopen(file, mode);\nclose();\n\`\`\`\n`;
+    saved = commentOnCode(saved, "close", { id: "c2" });
+    saved = edit(saved, (editor, comments) => {
+      comments.set("c3", createCriticComment({ id: "c3", content: "All?" }));
+      comments.set("c4", createCriticComment({ id: "c4", content: "Which?" }));
+      const code = editor.state.doc.child(1);
+      const start = editor.state.doc.child(0).nodeSize + 1;
+      const end = start + code.textContent.indexOf(";");
+      editor.commands.setTextSelection({ from: start, to: end });
+      editor.commands.setCommentRef({ commentIds: ["c3"] });
+      editor.commands.setTextSelection({ from: start + 5, to: start + 9 });
+      editor.commands.setCommentRef({ commentIds: ["c3", "c4"] });
+    });
+
+    expect(
+      extractRoughdraftReviewIndex(saved).items.map((item) => [
+        item.id,
+        item.anchorText,
+      ]),
+    ).toEqual([
+      ["c1", "hi"],
+      ["c3", "open(file, mode)"],
+      ["c4", "file"],
+      ["c2", "close"],
+    ]);
+    expect(highlights(saved).map(({ ids, text }) => [ids, text])).toEqual([
+      [["c1"], "hi"],
+      [["c3"], "open("],
+      [["c3", "c4"], "file"],
+      [["c3"], ", mode)"],
+      [["c2"], "close"],
+    ]);
+  });
+
+  describe.each([
+    ["inline", ""],
+    [
+      "YAML",
+      `\n---\ncomments:\n  c9:\n    body: Nice.\n    by: user\n    at: "${at}"\n`,
+    ],
+  ])("with %s details", (_, endmatter) => {
+    const source = `\`\`\`ts\nopen(a);\nopen(b);\n\`\`\`\n${endmatter}`;
+
+    it("keeps an agent's reply and resolution on the code", () => {
+      let saved = commentOnCode(source, "open", { nth: 2 });
+      saved = appendRoughdraftReply(saved, {
+        parentId: "c1",
+        message: "Needed.",
+        id: "c2",
+      });
+      saved = markRoughdraftResolved(saved, { targetId: "c1", summary: "OK" });
+
+      const items = extractRoughdraftReviewIndex(saved).items;
+      expect(items.filter(({ id }) => id !== "c9")).toMatchObject([
+        { id: "c1", status: "resolved", anchorText: "open", anchorLine: 3 },
+        { id: "c2", parentId: "c1", text: "Needed." },
+      ]);
+      expect(highlights(saved)).toEqual([
+        { ids: ["c1", "c2"], text: "open", before: "open(a);\n" },
+      ]);
+      expect(edit(saved, () => {})).toBe(saved);
+    });
+
+    it("still shows and saves a comment whose code was rewritten", () => {
+      const rewritten = commentOnCode(source, "open", { nth: 2 })
+        .replace(/open/g, "load")
+        .replace(/quote(=|: )("?)load/, "quote$1$2open");
+      const saved = edit(rewritten, (editor) => {
+        editor.commands.insertContentAt(0, "Edited. ");
+      });
+
+      expect(saved).toContain("Edited.");
+      for (const markdown of [rewritten, saved]) {
+        expect(
+          criticMarkdownToEditorState(markdown).comments.get("c1"),
+        ).toMatchObject({
+          content: "Why?",
+          extraMetadata: { quote: "open", occurrence: "2" },
+        });
+        const item = extractRoughdraftReviewIndex(markdown).items[0];
+        expect(item).toMatchObject({ id: "c1", anchorText: "open" });
+        expect(item?.anchorLine).toBeUndefined();
+      }
+    });
+  });
+
+  it("keeps the code's line breaks when a change is suggested in it", () => {
+    const saved = edit("```ts\nopen(a);\n\n  close(b);\n```\n", (editor) => {
+      editor.commands.setTextSelection({ from: 1, to: 5 });
+      editor.commands.setCriticChange({
+        kind: "deletion",
+        changeId: "s1",
+        createdAt: at,
+      });
+    });
+
+    expect(saved).toBe(
+      `\`\`\`ts\n{--open--}{${details("s1")}}(a);\n\n  close(b);\n\`\`\`\n`,
+    );
+  });
+
+  it("removes the line with the comment", () => {
+    const source = "Run:\n\n```ts\nopen(a);\n```\n\nDone.\n";
+
+    expect(
+      edit(commentOnCode(source, "open"), (editor, comments) => {
+        comments.delete("c1");
+        editor.commands.removeCommentId("c1");
+      }),
+    ).toBe(source);
+  });
+
+  describe("saved inside the fence by an earlier version", () => {
+    const inline = `Run:\n\n\`\`\`ts\nconst a = 1;\n{==const==}{>>Why?<<}{${details("c1")}}{>>Because.<<}{id="c2" by="AI" at="${at}" re="c1"} b = 2;\n\`\`\`\n\nDone.\n`;
+    const yaml = `Run:\n\n\`\`\`ts\nconst a = 1;\n{==const==}{>>Why?<<}{#c1} b = 2;\n\`\`\`\n\nDone.\n\n---\ncomments:\n  c1:\n    by: user\n    at: "${at}"\n  c2:\n    body: Because.\n    by: AI\n    at: "${at}"\n    re: c1\n`;
+
+    it.each([
+      ["inline", inline],
+      ["YAML", yaml],
+    ])("shows %s comments, and moves them out with the next edit", (_, source) => {
+      expect(highlights(source)).toEqual([
+        { ids: ["c1", "c2"], text: "const", before: "const a = 1;\n" },
+      ]);
+      expect(edit(source, () => {})).toBe(source);
+
+      const saved = edit(source, (editor) => {
+        editor.commands.insertContentAt(1, "Now ");
+      });
+
+      expect(saved).toContain(
+        "Now Run:\n\n```ts\nconst a = 1;\nconst b = 2;\n```\n",
+      );
+      expect(saved.match(/Why\?/g)).toHaveLength(1);
+      expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
+        { id: "c1", text: "Why?", anchorText: "const", anchorLine: 5 },
+        { id: "c2", parentId: "c1", text: "Because." },
+      ]);
+    });
+  });
+
+  it.each([
+    ["markup without details", "text", "{==example==}{>>comment<<}{#c1}"],
+    ["a bare example", "", "{==example==}{>>comment<<}"],
+    [
+      "a complete example in Markdown",
+      "md",
+      `{==example==}{>>comment<<}{${details("c1")}}`,
+    ],
+    [
+      "an example of a comment on code",
+      "text",
+      `{>>comment<<}{${details("c1")} quote="example"}`,
+    ],
+  ])("leaves %s in a fence alone", (_, language, example) => {
+    const source = `Intro.\n\n\`\`\`${language}\n${example}\n\`\`\`\n`;
+
+    expect(criticMarkdownToEditorState(source).comments.size).toBe(0);
+    expect(extractRoughdraftReviewIndex(source).items).toEqual([]);
+    expect(
+      edit(source, (editor) => {
+        editor.commands.insertContentAt(1, "An ");
+      }),
+    ).toBe(`An ${source}`);
+  });
+
+  it("leaves a comment below code that quotes nothing to its paragraph", () => {
+    const source = `\`\`\`ts\nopen();\n\`\`\`\n\n{>>Add a test.<<}{${details("c1")}}\n`;
+
+    expect(
+      extractRoughdraftReviewIndex(source).items[0]?.anchorText,
+    ).toBeUndefined();
+    expect(edit(source, () => {})).toBe(source);
+  });
+});

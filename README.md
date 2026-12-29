@@ -392,6 +392,16 @@ Inline code stays literal: `{==not a comment==}`.
 ```
 ````
 
+So a comment on code goes just below the code block, with the code it's about in `quote`. The code itself never changes:
+
+````markdown
+```ts
+const limit = 5;
+```
+
+{>>Why five?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z" quote="limit = 5"}
+````
+
 This matters because the main workflow is often:
 
 - The AI writes a doc

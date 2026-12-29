@@ -202,6 +202,7 @@ comments:
 | Comment editor | Root comment editing | Use a comment card edit action | `comment-rail-root-editor` | Comment test IDs follow `comment-${variant}-${id}-...`. |
 | Comment editor | Reply editing | Use a reply action | `comment-rail-child-editor` | Useful for nested thread spacing. |
 | Comment rail | Agent reply | Open a comment whose reply is only in the final YAML (`re: c1`) | `document-review-rail` | The reply shows under the comment it answers, and no YAML shows in the document. |
+| Review rail | Comments on code | Comment on a word in a fenced code block, reload, then rename that word in the file | `document-review-rail`, `comment-thread-c1` | The word is highlighted inside the code block and no markup shows. After the rename the comment is still in the rail, beside a small marker just below the code block, and nothing in the code is highlighted. |
 | Code mode | Review rail present | Open review fixture with `?editor=code` | `page-card-code`, `markdown-code-editor` | Confirms code editor and rail can coexist. |
 | Code mode | Review rail absent | Open fenced fixture with `?editor=code` | `page-card-code`, `markdown-code-editor` | Confirms fenced CriticMarkup alone does not create review rail. |
 | HTML artifact | Rendered | Open a local `.html` file (e.g. `packages/app/e2e/fixtures/pricing-dashboard.html`) | `html-artifact-workspace`, `html-artifact-frame`, `html-artifact-rail-empty` | The artifact runs with its own styling and scripts. The empty rail teaches selecting words to comment and using Pin a comment or C to pin an element. |
