@@ -6,6 +6,7 @@ import {
   flattenCommentThreads,
   isResolved,
 } from "./critic-markup";
+import { keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 
 interface DocumentThreadListProps {
@@ -70,9 +71,17 @@ export function DocumentThreadList({
               aria-expanded={isOpen}
               aria-controls={panelId}
               className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-xl px-3 text-left text-[13px] leading-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-300 dark:focus-visible:ring-slate-600"
-              onClick={() =>
-                isOpen ? onCloseThread() : onOpenThread(comment.id)
-              }
+              onClick={({ currentTarget }) => {
+                if (isOpen) {
+                  onCloseThread();
+                  return;
+                }
+                // A long thread above may close as this one opens.
+                keepInPlace(currentTarget, () => onOpenThread(comment.id));
+                currentTarget.parentElement?.scrollIntoView({
+                  block: "nearest",
+                });
+              }}
             >
               <Icon
                 aria-hidden="true"

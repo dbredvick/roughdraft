@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import {
   createMarkdownProject,
@@ -102,6 +102,81 @@ test.describe("CriticMarkup review flows", () => {
     expect(readProjectFile(projectDir, "whole-document.md")).toContain(
       "Order by {==ten==}{>>Is that early enough?<<}{#c1}.\n\n---",
     );
+  });
+
+  test("keeps your place in a narrow window when a long whole-document thread closes @smoke", async ({
+    page,
+  }) => {
+    const longReply = "This is a long agent response. ".repeat(40).trim();
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-thread.md",
+      [
+        "# Team lunch",
+        "",
+        ...Array.from({ length: 30 }, (_, index) => `Paragraph ${index}.\n`),
+        "---",
+        "comments:",
+        "  c1:",
+        "    body: Good shape overall.",
+        "    by: user",
+        '    at: "2026-12-28T10:00:00.000Z"',
+        "  c2:",
+        `    body: ${longReply}`,
+        "    by: AI",
+        '    at: "2026-12-28T10:01:00.000Z"',
+        "    re: c1",
+        "  c3:",
+        "    body: Say who pays.",
+        "    by: user",
+        '    at: "2026-12-28T10:02:00.000Z"',
+        "    status: resolved",
+        "",
+      ].join("\n"),
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const longThread = page.getByTestId("document-thread-c1-toggle");
+    const nextThread = page.getByTestId("document-thread-c3-toggle");
+    const heading = richTextEditor(page).getByRole("heading", {
+      name: "Team lunch",
+    });
+    const reopen = page.getByTestId("comment-banner-c3-action-reopen");
+    const top = async (locator: Locator) =>
+      (await locator.boundingBox())?.y ?? Number.NaN;
+    const scrollTo = (locator: Locator, block: ScrollLogicalPosition) =>
+      locator.evaluate(
+        (element, position) => element.scrollIntoView({ block: position }),
+        block,
+      );
+
+    // Opening the next thread leaves its line under the finger.
+    await longThread.click();
+    await scrollTo(nextThread, "start");
+    const tappedAt = await top(nextThread);
+    await nextThread.click();
+    await expect(reopen).toBeInViewport({ ratio: 1 });
+    expect(Math.abs((await top(nextThread)) - tappedAt)).toBeLessThan(2);
+
+    // At the bottom of the screen, the page moves enough to show the thread.
+    await nextThread.click();
+    await page.setViewportSize({ width: 390, height: 240 });
+    await scrollTo(nextThread, "end");
+    await nextThread.click();
+    await expect(reopen).toBeInViewport({ ratio: 1 });
+    await expect(nextThread).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    // Going back to the document doesn't move what was tapped.
+    // Not every browser corrects the scroll by itself, as Chromium does.
+    await page.addStyleTag({ content: "* { overflow-anchor: none; }" });
+    await longThread.click();
+    await scrollTo(heading, "start");
+    const headingAt = await top(heading);
+    await heading.click();
+    await expect(longThread).toHaveAttribute("aria-expanded", "false");
+    expect(Math.abs((await top(heading)) - headingAt)).toBeLessThan(2);
   });
 
   test("renders a comment thread and saves a reply @smoke", async ({

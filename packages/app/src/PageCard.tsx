@@ -36,6 +36,7 @@ import {
   criticChangeHighlightPluginKey,
   SUGGESTED_PARAGRAPH_SENTINEL,
 } from "./editor-extensions";
+import { keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
@@ -1486,11 +1487,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       if (!selectedCommentIdRef.current && !selectedChangeIdRef.current) return;
       if (!shouldDismissCommentThread(event.target)) return;
 
-      setSelectedCommentId(null);
-      setHoveredCommentId(null);
-      setSelectedChangeId(null);
-      setHoveredChangeId(null);
-      setPendingFocusCommentId(null);
+      const dismiss = () => {
+        setSelectedCommentId(null);
+        setHoveredCommentId(null);
+        setSelectedChangeId(null);
+        setHoveredChangeId(null);
+        setPendingFocusCommentId(null);
+      };
+      if (event.target instanceof Element) keepInPlace(event.target, dismiss);
+      else dismiss();
     };
 
     document.addEventListener("pointerdown", handleDocumentPointerDown, true);
