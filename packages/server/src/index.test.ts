@@ -52,10 +52,16 @@ describe("createApp", () => {
     const { app } = createApp({ homeDir, staticDirPath: projectDir });
     const server = app.listen(0);
     const readFile = fs.readFileSync;
+    // The watcher can start after a write and miss it, so keep changing the file
+    // until it reads one.
+    const edits = setInterval(() => fs.appendFileSync(filePath, "More\n"), 100);
     const read = vi.spyOn(fs, "readFileSync").mockImplementation(((
       ...args: Parameters<typeof fs.readFileSync>
     ) => {
-      if (args[0] === filePath) fs.rmSync(filePath, { force: true });
+      if (args[0] === filePath) {
+        clearInterval(edits);
+        fs.rmSync(filePath, { force: true });
+      }
       return readFile(...args);
     }) as typeof fs.readFileSync);
 
@@ -70,7 +76,6 @@ describe("createApp", () => {
       );
       const reader = events.body?.getReader();
       if (!reader) throw new Error("Expected SSE body");
-      fs.writeFileSync(filePath, "After a change\n");
 
       let received = "";
       while (!received.includes("event: change")) {
@@ -81,6 +86,7 @@ describe("createApp", () => {
       expect(received).toContain('"exists":false');
       await reader.cancel();
     } finally {
+      clearInterval(edits);
       read.mockRestore();
       server.closeAllConnections();
       server.close();

@@ -83,6 +83,18 @@ comments:
 
 The highlighted text is the visible anchor. Implementations SHOULD attach all immediately following comment blocks to the same anchor until another token interrupts the sequence.
 
+When a selection crosses an HTML tag boundary, keep the tag intact. Write the comment once and follow each subsequent highlight with a reference to the same thread. The spaces inside the highlights belong to the selection. Here the anchor for `c1` is `two now`.
+
+```markdown
+Ship <b id="tag">one {==two==}{>>Why?<<}{#c1}</b>{== now==}{#c1}.
+
+---
+comments:
+  c1:
+    by: user
+    at: "2026-04-28T12:00:00.000Z"
+```
+
 Highlighted text MAY contain suggestions, each with its own metadata:
 
 ```markdown

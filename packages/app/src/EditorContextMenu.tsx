@@ -2,7 +2,13 @@ import { NodeSelection } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import { useEditorState } from "@tiptap/react";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Bold,
   Code2,
@@ -30,6 +36,9 @@ import { selectsText } from "./editor-extensions";
 import { rawInlineHtmlAttribute, toHtml } from "./markdown";
 import type { DocumentInteractionMode } from "./PageCard";
 import type { StorageBackend } from "./storage";
+
+/** Room left between the menu and the edge of the window. */
+const MENU_MARGIN = 8;
 
 interface EditorContextMenuProps {
   editor: Editor | null;
@@ -297,6 +306,16 @@ export function EditorContextMenu({
   const close = useCallback(() => {
     setPosition(null);
   }, []);
+
+  // Near the edge of the window, move over so every item can be reached.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!position || !menu) return;
+    const keepInside = (start: number, size: number, available: number) =>
+      Math.max(MENU_MARGIN, Math.min(start, available - size - MENU_MARGIN));
+    menu.style.left = `${keepInside(position.x, menu.offsetWidth, window.innerWidth)}px`;
+    menu.style.top = `${keepInside(position.y, menu.offsetHeight, window.innerHeight)}px`;
+  }, [position]);
 
   const closeLinkPopover = useCallback(() => {
     setLinkPopoverState(null);
@@ -695,8 +714,12 @@ export function EditorContextMenu({
           return;
         }
 
-        // HTML shown as written is selected by a click, so it can be reviewed.
-        if (candidate?.closest(`[${rawInlineHtmlAttribute}]`)) {
+        // Opening the link moves the cursor. Keep the selection for context
+        // menu actions and let clicks on literal HTML select it for review.
+        if (
+          event.button === 2 ||
+          candidate?.closest(`[${rawInlineHtmlAttribute}]`)
+        ) {
           closeLinkPopover();
           return;
         }
