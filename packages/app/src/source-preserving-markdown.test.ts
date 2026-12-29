@@ -5,6 +5,7 @@ import {
   createCriticChange,
   createCriticComment,
   criticMarkdownToEditorState,
+  editorStateToCriticMarkdown,
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
@@ -29,7 +30,7 @@ function replaceText(from: string, to: string) {
 }
 
 /** Selects `text` and comments on it, or suggests replacing it. */
-function saveWithFeedback(
+function saveWithFeedbackAndMetadata(
   source: string,
   text: string,
   replacement?: string,
@@ -62,11 +63,17 @@ function saveWithFeedback(
   });
   const doc = edit.doc.toJSON();
   const comment = createCriticComment({ id: "c1", content: "Why?" });
-  const saved = createSourcePreservingSerializer(source, original)(
+  return createSourcePreservingSerializer(source, original)(
     doc,
     replacement ? original.comments : new Map([["c1", comment]]),
   );
-  return saved.replace(/\{id="[^}]*\}/, "");
+}
+
+function saveWithFeedback(source: string, text: string, replacement?: string) {
+  return saveWithFeedbackAndMetadata(source, text, replacement).replace(
+    /\{id="[^}]*\}/,
+    "",
+  );
 }
 
 const textOf = (node: JSONContent): string =>
@@ -646,7 +653,7 @@ suggestions:
     [
       "a closing tag in a review comment",
       '<b>one {==two==}{>>use </b> here<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} three</b>',
-      ["<b>", "one", "two", "three", "</b>"],
+      ["*one*", "*two*", "*three*"],
     ],
   ])("ends an element at its own closing tag around %s", (_, line, shown) => {
     const { doc } = criticMarkdownToEditorState(line);
@@ -675,6 +682,130 @@ suggestions:
     expect(doc.content?.[0].content).toMatchObject([
       { type: "image", marks: [{ type: "link" }] },
     ]);
+  });
+
+  it.each([
+    ['<a href="file.md">a <b id="tag">small change</b> here</a>', "small"],
+    ['<b id="tag">a *small* change here</b>', "small change", "*small* change"],
+    ["<code>one &lt; two</code>", "two"],
+    ["<code>one * two</code>", "two"],
+  ])("keeps a comment inside %s", (element, text, selection = text) => {
+    const source = `Ship ${element}.\n`;
+    const saved = saveWithFeedback(source, text);
+    expect(saved).toBe(
+      source.replace(selection, `{==${selection}==}{>>Why?<<}`),
+    );
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(reopened.comments.size).toBe(1);
+    expect(
+      reopened.doc.content?.[0].content?.map((node) => node.type),
+    ).not.toContain("rawInlineHtml");
+  });
+
+  it("keeps one comment when the selection spans a whole element and plain text", () => {
+    const source = 'Ship <b id="tag">one</b> now.\n';
+    expect(saveWithFeedback(source, "one now")).toBe(
+      'Ship {==<b id="tag">one</b> now==}{>>Why?<<}.\n',
+    );
+  });
+
+  it.each([
+    "x ~&gt; y",
+    'x {~~a ~&gt; b~>c ~&gt; d~~}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} y',
+  ])("preserves literal arrows in HTML code containing %s", (code) => {
+    const source = `Ship <code>${code}</code> now.\n`;
+    const { doc, comments } = criticMarkdownToEditorState(source);
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
+  });
+
+  it("keeps a substitution inside indented code in an HTML paragraph", () => {
+    const source =
+      '<p align="center"><code id="formula">\n  x * {~~a ~&gt; b~>c ~&gt; d~~}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"}\n</code></p>\n';
+    const { doc, comments } = criticMarkdownToEditorState(source);
+    expect(textOf(doc)).toBe("x * a ~> bc ~> d");
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
+  });
+
+  it.each([
+    'Ship <b id="tag">one two</b> now.\n',
+    '<p align="center">Ship <b id="tag">one two</b> now.</p>\n',
+    'Ship <b id="tag">one two</b> {++now++}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"}.\n',
+    'Ship two <a href="my file.md">now please</a>.\n',
+    'Ship <b id="tag">one two</b> <i id="time">now please</i>.\n',
+  ])("keeps one thread across HTML boundaries in %s", (source) => {
+    const saved = saveWithFeedbackAndMetadata(source, "two now");
+    expect(saved.match(/<[^<>]+>/g)).toEqual(source.match(/<[^<>]+>/g));
+    expect(saved.match(/\{>>Why\?<<\}/g)).toHaveLength(1);
+
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(reopened.comments.size).toBe(1);
+    const schema = getSchema(createEditorExtensions(""));
+    const edit = new Transform(schema.nodeFromJSON(reopened.doc));
+    let highlighted = "";
+    edit.doc.descendants((node) => {
+      if (schema.marks.commentRef.isInSet(node.marks)) highlighted += node.text;
+    });
+    expect(highlighted).toBe("two now");
+    edit.removeMark(0, edit.doc.content.size, schema.marks.commentRef);
+    expect(
+      createSourcePreservingSerializer(saved, reopened)(
+        edit.doc.toJSON(),
+        new Map(),
+      ),
+    ).toBe(source);
+  });
+
+  describe.each([
+    ['<b id="tag">', "</b>"],
+    ['<a href="my file.md">', "</a>"],
+  ])("feedback inside %s", (open, close) => {
+    const html = "<!-- ask Sam -->";
+    const source = `Ship ${open}one ${html} two${close}.\n`;
+
+    it("keeps the element intact when commenting on one word", () => {
+      expect(saveWithFeedback(source, "one")).toBe(
+        source.replace("one", "{==one==}{>>Why?<<}"),
+      );
+    });
+
+    it("keeps one element through suggesting a deletion, reopening and rejecting", () => {
+      const original = criticMarkdownToEditorState(source);
+      const schema = getSchema(createEditorExtensions(""));
+      const edit = new Transform(schema.nodeFromJSON(original.doc));
+      const change = createCriticChange("deletion", {
+        changeId: "s1",
+        createdAt: "2026-12-28T10:00:00.000Z",
+      });
+      edit.doc.descendants((node, pos) => {
+        if (node.type.name === "rawInlineHtml") {
+          edit.addMark(
+            pos,
+            pos + node.nodeSize,
+            schema.mark("criticChange", change),
+          );
+        }
+      });
+      const saved = createSourcePreservingSerializer(source, original)(
+        edit.doc.toJSON(),
+        original.comments,
+      );
+      expect(saved).toBe(
+        source.replace(
+          html,
+          `{--${html}--}{id="s1" by="user" at="${change.createdAt}"}`,
+        ),
+      );
+
+      const reopened = criticMarkdownToEditorState(saved);
+      const reject = new Transform(schema.nodeFromJSON(reopened.doc));
+      reject.removeMark(0, reject.doc.content.size, schema.marks.criticChange);
+      expect(
+        createSourcePreservingSerializer(saved, reopened)(
+          reject.doc.toJSON(),
+          reopened.comments,
+        ),
+      ).toBe(source);
+    });
   });
 
   it("keeps the text between two comments editable", () => {

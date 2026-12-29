@@ -504,12 +504,6 @@ const formattingByTag: Record<string, string> = {
   strike: "del",
   code: "codespan",
 };
-/** Always held around formatting, so one inside a tag breaks it up. */
-const feedbackTypes = [
-  "criticCommentAnchor",
-  "criticStandaloneComment",
-  "criticChange",
-];
 
 function formattingOf(token: Tokens.Generic): string {
   if (token.type !== "inlineHtml") return token.type;
@@ -518,8 +512,9 @@ function formattingOf(token: Tokens.Generic): string {
 
 function fitsInside(inner: Tokens.Generic, outer: Tokens.Generic): boolean {
   const kind = formattingOf(inner);
-  if (formattingOf(outer) === "codespan") return inner.type === "text";
-  if (feedbackTypes.includes(kind)) return false;
+  if (formattingOf(outer) === "codespan") {
+    return inner.type === "text" || inner.type.startsWith("critic");
+  }
   const position = formattingOrder.indexOf(kind);
   return (
     position < 0 || position > formattingOrder.indexOf(formattingOf(outer))
@@ -552,8 +547,8 @@ function keepConflictingTags(token: Tokens.Generic) {
     if (token.asWritten || nested.asWritten || fitsInside(nested, token)) {
       return;
     }
-    // Of two tags, show the outer one: feedback inside it would split it, and
-    // the pieces of a `<b>` around another `<b>` can't be told apart.
+    // Show the outer tag since the pieces of a `<b>` around another `<b>`
+    // can't be told apart.
     if (token.name) token.asWritten = true;
     else if (nested.name) nested.asWritten = true;
   });
@@ -651,14 +646,6 @@ function createRawInlineHtml(html: string): string {
   )}">${escapeHtml(html)}</span>`;
 }
 
-/** Keeps `&lt;div&gt;` in a `<code>` element from being saved as a real tag. */
-function escapeTagsInCode(text: string): string {
-  const escaped = text.replace(/&(?=#?\w+;)/g, "&amp;");
-  return text.includes("<")
-    ? escaped.replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    : escaped;
-}
-
 /** Comes between an opening tag and its closing tag in a source tag. */
 const sourceTagSeparator = "\0";
 
@@ -738,13 +725,16 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
       return withSourceTag(this.parser.renderer.link(link), source);
     }
     if (token.tag) {
-      // Code can't mark which characters the author escaped, and only holds text.
-      const content =
-        token.name === "code"
-          ? (token.tokens as Tokens.Text[])
-              .map((text) => plainRenderer.text(text))
-              .join("")
-          : this.parser.parseInline(token.tokens ?? []);
+      // Code holds plain text, including inside feedback. Decode entities
+      // normally instead of applying the editor's Markdown escape marks.
+      if (token.name === "code") {
+        forEachNested(token, (nested) => {
+          if (nested.type !== "text") return;
+          nested.text = plainRenderer.text(nested as Tokens.Text);
+          nested.escaped = true;
+        });
+      }
+      const content = this.parser.parseInline(token.tokens ?? []);
       return `${withSourceTag(token.tag.trimEnd(), source)}${content}</${token.name}>`;
     }
     if (
@@ -1202,8 +1192,6 @@ function formattingToHtml(content: string, element: HTMLElement): string {
       const href = read("data-markdown-src") || read("href");
       return `<a${writeAttributes({ href, title })}>${content}</a>`;
     }
-    case "CODE":
-      return `<code>${escapeTagsInCode(content)}</code>`;
     default: {
       const name = element.nodeName.toLowerCase();
       return `<${name}>${content}</${name}>`;
@@ -1482,18 +1470,14 @@ export function createTurndownService(): TurndownService {
     filter: (node) =>
       node.nodeName === "U" ||
       (node.hasAttribute(sourceTagAttribute) &&
-        // Backticks can hold text that would be formatted inside a tag.
-        (inHtmlElement ||
-          !(node.nodeName === "CODE" && /[*`]/.test(node.textContent ?? "")))),
+        (inHtmlElement || !needsBackticks(node))),
     replacement(content, node) {
       const source = (node as HTMLElement).getAttribute(sourceTagAttribute);
       const [tag, closing] = source
         ? decodeRawMarkdownBlock(source).split(sourceTagSeparator)
         : ["<u>"];
       if (node.nodeName === "BR" || node.nodeName === "IMG") return tag;
-      const text =
-        node.nodeName === "CODE" ? escapeTagsInCode(content) : content;
-      return `${tag}${text}${closing ?? `</${tagNamePattern.exec(tag)?.[0].slice(1)}>`}`;
+      return `${tag}${content}${closing ?? `</${tagNamePattern.exec(tag)?.[0].slice(1)}>`}`;
     },
   });
 
@@ -1524,12 +1508,43 @@ export function createTurndownService(): TurndownService {
   return service;
 }
 
-/** Stops Turndown from trimming the spaces around a `<br>` the author wrote. */
-export function protectLineBreakTags(html: string): string {
-  return html.replace(
-    new RegExp(`<br [^>]*${sourceTagAttribute}="([^"]*)"[^>]*>`, "g"),
-    `<span ${rawInlineHtmlAttribute}="$1">br</span>`,
-  );
+// Backticks can hold text that would be formatted inside a tag.
+function needsBackticks(node: Element) {
+  return node.nodeName === "CODE" && /[*`]/.test(node.textContent ?? "");
+}
+
+/** Protect authored HTML before Turndown adds any feedback delimiters. */
+export function protectSourceTags(root: ParentNode) {
+  for (const code of root.querySelectorAll("code")) {
+    // Inside an HTML block even newly applied code is saved as HTML.
+    if (
+      !code.closest(`[${sourceElementAttribute}]`) &&
+      (!code.hasAttribute(sourceTagAttribute) || needsBackticks(code))
+    ) {
+      continue;
+    }
+    // Code can contain feedback spans. Escape only their text, including
+    // literal arrows that would otherwise look like substitution separators.
+    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      node.nodeValue =
+        node.nodeValue
+          ?.replace(/&(?=#?\w+;)/g, "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;") ?? "";
+    }
+  }
+
+  // Stop Turndown from trimming spaces around a <br> the author wrote.
+  for (const br of root.querySelectorAll(`br[${sourceTagAttribute}]`)) {
+    const span = document.createElement("span");
+    span.setAttribute(
+      rawInlineHtmlAttribute,
+      br.getAttribute(sourceTagAttribute) ?? "",
+    );
+    span.textContent = "br";
+    br.replaceWith(span);
+  }
 }
 
 const editorMarked = new Marked(richTextBlockExtension, editorInlineExtension);
@@ -1556,7 +1571,12 @@ export function normalizeBlockSpacing(md: string): string {
 }
 
 export function toMarkdown(html: string): string {
-  return normalizeBlockSpacing(`${turndown.turndown(html).trimEnd()}\n`);
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  protectSourceTags(template.content);
+  return normalizeBlockSpacing(
+    `${turndown.turndown(template.content).trimEnd()}\n`,
+  );
 }
 
 export function toHtml(markdown: string, options?: MarkdownOptions): string {
