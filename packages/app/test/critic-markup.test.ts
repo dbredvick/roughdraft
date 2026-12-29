@@ -1295,6 +1295,29 @@ suggestions:
     }
   });
 
+  it.each([
+    ["accepts", "acceptCriticChange", "Remove here.\n"],
+    ["rejects", "rejectCriticChange", "Remove ![Logo](./l.png) here.\n"],
+  ] as const)("%s a suggested image deletion", (_name, command, expected) => {
+    const { doc, comments } = criticMarkdownToEditorState(
+      'Remove {--![Logo](./l.png)--}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"} here.\n',
+    );
+    const editor = new Editor({
+      extensions: createEditorExtensions(""),
+      content: doc,
+    });
+
+    try {
+      editor.commands[command]("s1");
+
+      expect(editorStateToCriticMarkdown(editor.getJSON(), comments)).toBe(
+        expected,
+      );
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it("accepts and rejects substitution suggestions", () => {
     const input =
       'Use {~~old~>new~~}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"} here.\n';
@@ -1397,6 +1420,25 @@ describe("Markdown rich-text round-trip regressions", () => {
     const input = '[Roughdraft](./README.md "Local title")\n';
 
     expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it.each([
+    ["a comment", "{==![Logo](./l.png)==}{>>Which one?<<}"],
+    ["a suggested deletion", "{--![Logo](./l.png)--}"],
+  ])("preserves %s on an image", (_name, markup) => {
+    const input = `See ${markup}{id="x1" by="user" at="2026-01-01T10:00:00.000Z"} here.\n`;
+
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it.each([
+    ["badges", "[![a](./a.svg)](https://a.b)", "[![b](./b.svg)](https://c.d)"],
+    ["linked code", "[`a`](https://a.b)", "[`b`](https://c.d)"],
+    ["bold words", "**a**", "**b**"],
+  ])("keeps %s on neighboring lines apart", (_name, first, second) => {
+    expect(richTextRoundTrip(`${first}\n${second}\n`)).toBe(
+      `${first} ${second}\n`,
+    );
   });
 
   it("preserves image titles", () => {
