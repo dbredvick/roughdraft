@@ -13,7 +13,6 @@ import {
   createCriticComment,
   criticMarkdownHasReviewRail,
   criticMarkdownToEditorState,
-  editorStateToCriticMarkdown,
   getCommentDescendantIds,
   withResolved,
 } from "./critic-markup";
@@ -41,6 +40,7 @@ import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
+import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import type { Page, StorageBackend } from "./storage";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
@@ -687,8 +687,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   const [comments, setComments] = useState<Map<string, CriticComment>>(
     () => parsedContent.comments,
   );
-  const frontmatterRef = useRef<string | null>(parsedContent.frontmatter);
-  const endmatterRef = useRef<string | null>(parsedContent.endmatter);
+  const serializeEditor = useMemo(
+    () => createSourcePreservingSerializer(sourceMarkdown, parsedContent),
+    [parsedContent, sourceMarkdown],
+  );
 
   useEffect(() => {
     commentsRef.current = comments;
@@ -711,17 +713,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       if (!currentDoc) return;
 
       onMarkdownChange(
-        editorStateToCriticMarkdown(
-          currentDoc,
-          nextComments ?? commentsRef.current,
-          {
-            frontmatter: frontmatterRef.current,
-            endmatter: endmatterRef.current,
-          },
-        ),
+        serializeEditor(currentDoc, nextComments ?? commentsRef.current),
       );
     },
-    [onMarkdownChange],
+    [onMarkdownChange, serializeEditor],
   );
 
   const insertFiles = useCallback(
@@ -1315,8 +1310,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   useEffect(() => {
     if (!editor) return;
 
-    frontmatterRef.current = parsedContent.frontmatter;
-    endmatterRef.current = parsedContent.endmatter;
     commentsRef.current = parsedContent.comments;
     setComments(parsedContent.comments);
     setSelectedCommentId(null);
@@ -2306,6 +2299,16 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
             ? "saved"
             : "unsaved",
         );
+        return;
+      }
+
+      // The editor also reports changes that leave the file as it is, like the
+      // empty paragraph it keeps after a table, or an edit that was undone.
+      if (
+        nextMarkdown === lastAcceptedMarkdownRef.current &&
+        !inFlightSaveRef.current
+      ) {
+        onSaveStateChange("saved");
         return;
       }
 
