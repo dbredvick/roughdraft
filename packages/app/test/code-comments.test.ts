@@ -4,6 +4,7 @@ import {
   appendRoughdraftReply,
   extractRoughdraftReviewIndex,
   markRoughdraftResolved,
+  moveCommentOutOfCode,
 } from "../../rfm/src/index";
 import {
   type CriticComment,
@@ -287,31 +288,34 @@ describe("comments on code", () => {
     ).toBe(source);
   });
 
-  describe("saved inside the fence by an earlier version", () => {
+  describe("possible comments an earlier version left inside a fence", () => {
     const inline = `Run:\n\n\`\`\`ts\nconst a = 1;\n{==const==}{>>Why?<<}{${details("c1")}}{>>Because.<<}{id="c2" by="AI" at="${at}" re="c1"} b = 2;\n\`\`\`\n\nDone.\n`;
     const yaml = `Run:\n\n\`\`\`ts\nconst a = 1;\n{==const==}{>>Why?<<}{#c1} b = 2;\n\`\`\`\n\nDone.\n\n---\ncomments:\n  c1:\n    by: user\n    at: "${at}"\n  c2:\n    body: Because.\n    by: AI\n    at: "${at}"\n    re: c1\n`;
 
     it.each([
       ["inline", inline],
       ["YAML", yaml],
-    ])("shows %s comments, and moves them out with the next edit", (_, source) => {
-      expect(highlights(source)).toEqual([
-        { ids: ["c1", "c2"], text: "const", before: "const a = 1;\n" },
-      ]);
-      expect(edit(source, () => {})).toBe(source);
+    ])("stay exactly as written with %s details, even when the text around them is edited", (_, source) => {
+      expect(highlights(source)).toEqual([]);
 
       const saved = edit(source, (editor) => {
         editor.commands.insertContentAt(1, "Now ");
       });
 
-      expect(saved).toContain(
-        "Now Run:\n\n```ts\nconst a = 1;\nconst b = 2;\n```\n",
-      );
-      expect(saved.match(/Why\?/g)).toHaveLength(1);
-      expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
-        { id: "c1", text: "Why?", anchorText: "const", anchorLine: 5 },
-        { id: "c2", parentId: "c1", text: "Because." },
+      expect(saved).toBe(`Now ${source}`);
+    });
+
+    it.each([
+      ["inline", inline],
+      ["YAML", yaml],
+    ])("become comments on that code once moved, with %s details", (_, source) => {
+      const moved = moveCommentOutOfCode(source, "c1");
+
+      expect(moved).toContain("```ts\nconst a = 1;\nconst b = 2;\n```\n");
+      expect(highlights(moved)).toEqual([
+        { ids: ["c1", "c2"], text: "const", before: "const a = 1;\n" },
       ]);
+      expect(edit(moved, () => {})).toBe(moved);
     });
   });
 
@@ -319,8 +323,8 @@ describe("comments on code", () => {
     ["markup without details", "text", "{==example==}{>>comment<<}{#c1}"],
     ["a bare example", "", "{==example==}{>>comment<<}"],
     [
-      "a complete example in Markdown",
-      "md",
+      "a complete example",
+      "text",
       `{==example==}{>>comment<<}{${details("c1")}}`,
     ],
     [

@@ -251,22 +251,19 @@ describe("createApp", () => {
     expect(response.body).toEqual({ error: "Markdown file not found" });
   });
 
-  it("tells the agent about comments an earlier version saved inside a fence", async () => {
+  it("never turns markup inside a fence into feedback when a review is finished", async () => {
     const filePath = path.join(projectDir, "draft.md");
-    fs.writeFileSync(
-      filePath,
-      '```ts\n{==open==}{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}();\n```\n',
-    );
+    const markdown =
+      'How to comment:\n\n```text\n{==open==}{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}\n```\n';
+    fs.writeFileSync(filePath, markdown);
     const { app } = createApp({ homeDir, staticDirPath: projectDir });
 
     const response = await request(app)
       .post("/api/review-events")
       .send({ projectPath: projectDir, path: "draft.md" });
 
-    expect(response.body.event.summary).toMatchObject({ comments: 1 });
-    expect(fs.readFileSync(filePath, "utf-8")).toBe(
-      '```ts\nopen();\n```\n\n{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z" quote="open"}\n',
-    );
+    expect(response.body.event.summary).toMatchObject({ comments: 0 });
+    expect(fs.readFileSync(filePath, "utf-8")).toBe(markdown);
   });
 
   it("accepts review completed events for a markdown file inside the project", async () => {

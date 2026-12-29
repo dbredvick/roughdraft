@@ -103,7 +103,7 @@ Comment blocks that directly follow on the same line belong to the same quote un
 
 ### Comments Saved Inside A Fence
 
-Earlier versions of the Roughdraft editor saved a comment on code inside the fence, as `{==const==}{>>Why?<<}{id="c1" by="user" at="..."}`. Implementations MAY recover these by moving them below the code block. They MUST leave the markup alone unless a highlight is directly followed by a comment with a complete `id`, `by` and `at`, inline or in the YAML, and MUST leave fences marked `md`, `markdown` or `mdx` alone, because those hold examples of this very syntax.
+Earlier versions of the Roughdraft editor saved a comment on code inside the fence, as `{==const==}{>>Why?<<}{id="c1" by="user" at="..."}`. An example of review markup can look exactly the same, so implementations MUST NOT treat it as feedback or move it on their own. They MAY point it out and move the ones a person picks to below the code block.
 
 ## Suggestions
 

@@ -268,9 +268,9 @@ describe("CriticMarkup comments", () => {
       expect(agentStatus(typeAndSave(saved), id)).toBe("resolved");
     });
 
-    it("keeps a comment inside a code block resolved", () => {
+    it("keeps a comment on a code block resolved", () => {
       const saved = typeAndSave(
-        `Run this.\n\n\`\`\`ts\n{==open()==}{>>Why?<<}{id="c1" ${at} status="resolved"}\n\`\`\`\n`,
+        `Run this.\n\n\`\`\`ts\nopen()\n\`\`\`\n\n{>>Why?<<}{id="c1" ${at} quote="open()" status="resolved"}\n`,
       );
 
       expect(saved).toContain("```ts\nopen()\n```");

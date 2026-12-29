@@ -13,7 +13,6 @@ import {
   type CodeQuote,
   createCodeQuote,
   findCodeQuote,
-  moveCommentsOutOfCode,
 } from "../../../rfm/src/index";
 import {
   createEditorExtensions,
@@ -452,6 +451,7 @@ function serializeReviewEndmatter(
   existingEndmatter: string | null,
   comments: Map<string, CriticComment>,
   changes: Map<string, CriticChangeAttrs>,
+  body: string,
 ): string | null {
   if (!existingEndmatter) return null;
 
@@ -464,6 +464,13 @@ function serializeReviewEndmatter(
       comment.id,
       endmatterEntryForComment(comment, parsed.comments.get(comment.id)),
     );
+  }
+
+  // Markup in a fence isn't feedback, but it still needs its details.
+  for (const [id, entry] of parsed.comments) {
+    if (!commentEntries.has(id) && body.includes(`{#${id}}`)) {
+      commentEntries.set(id, entry);
+    }
   }
 
   for (const change of changes.values()) {
@@ -1553,15 +1560,11 @@ function createCriticMarked(
   return { parser, comments, changes };
 }
 
-function splitReviewedMarkdown(markdown: string) {
-  return splitYamlDocumentMetadata(moveCommentsOutOfCode(markdown));
-}
-
 export function criticMarkdownHasReviewRail(
   markdown: string,
   options?: MarkdownOptions,
 ): boolean {
-  const { body, endmatter } = splitReviewedMarkdown(markdown);
+  const { body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments, changes } = createCriticMarked(
     options,
@@ -1582,7 +1585,7 @@ export function criticMarkdownToRenderedHtml(
   frontmatter: string | null;
   endmatter: string | null;
 } {
-  const { frontmatter, body, endmatter } = splitReviewedMarkdown(markdown);
+  const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments, changes } = createCriticMarked(
     options,
@@ -1630,7 +1633,7 @@ export function criticMarkdownToEditorState(
   frontmatter: string | null;
   endmatter: string | null;
 } {
-  const { frontmatter, body, endmatter } = splitReviewedMarkdown(markdown);
+  const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
   const html = parser.parse(body) as string;
@@ -1808,16 +1811,15 @@ export function editorStateToCriticMarkdown(
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, comments, useEndmatter);
   addCriticCodeBlockRule(service, comments, useEndmatter);
+  const body = normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`);
   const endmatter = serializeReviewEndmatter(
     sourceEndmatter,
     comments,
     changes,
+    body,
   );
   return appendYamlEndmatter(
-    prependYamlFrontmatter(
-      normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`),
-      frontmatter,
-    ),
+    prependYamlFrontmatter(body, frontmatter),
     endmatter,
   );
 }
