@@ -1893,12 +1893,9 @@ test.describe("CriticMarkup review flows", () => {
       await expectHealthy(filePath);
 
       await page.reload();
-      await expect(page.getByTestId("suggestion-thread-s1")).toContainText(
-        "two",
-      );
-      await expect(page.getByTestId("suggestion-thread-s2")).toContainText(
-        "Replace:",
-      );
+      const suggestion = page.getByTestId(/^suggestion-thread-/);
+      await expect(suggestion).toHaveCount(1);
+      await expect(suggestion).toContainText('Replace: "two three" with "23"');
       const rail = page.getByTestId("document-review-rail");
       await expect(rail.getByText("Why?")).toHaveCount(1);
       await expect(rail.getByText("How?")).toHaveCount(1);
@@ -1923,11 +1920,8 @@ test.describe("CriticMarkup review flows", () => {
       await expectHealthy(filePath);
 
       await page.reload();
-      for (const id of ["s2", "s1"]) {
-        await page.getByTestId(`comment-rail-${id}-action-reject`).click();
-        await expect.poll(read).not.toContain(`id="${id}"`);
-      }
-      expect(text()).toBe(original);
+      await page.getByTestId("comment-rail-s1-action-reject").click();
+      await expect.poll(text).toBe(original);
       await expectHealthy(filePath);
     });
 

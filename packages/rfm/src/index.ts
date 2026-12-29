@@ -32,6 +32,11 @@ export interface RfmReviewItem {
   id: string;
   kind: RfmReviewItemKind;
   suggestionKind?: RfmSuggestionKind;
+  /**
+   * The first part of the edit this suggestion belongs to, when one edit covers
+   * several paragraphs, list items or table cells. Apply all of it or none.
+   */
+  with?: string;
   parentId: string | null;
   author: string | null;
   createdAt: string | null;
@@ -548,6 +553,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       id,
       kind: "suggestion",
       suggestionKind: parsed.suggestionKind,
+      with: attrs.get("with"),
       parentId: null,
       author: attrs.get("by") ?? null,
       createdAt: attrs.get("at") ?? null,
@@ -868,7 +874,28 @@ function assertSafeCommentBodyText(message: string): void {
   );
 }
 
+/**
+ * Marks an item resolved. A suggestion that is one part of an edit is resolved
+ * with the rest of it, because the reader sees them as one.
+ */
 export function markRoughdraftResolved(
+  markdown: string,
+  options: MarkRoughdraftResolvedOptions,
+): string {
+  const { items } = extractRoughdraftReviewIndex(markdown);
+  const target = items.find((item) => item.id === options.targetId);
+  const editId = target?.with ?? options.targetId;
+  const parts = items.filter(
+    (item) => item.kind === "suggestion" && (item.with ?? item.id) === editId,
+  );
+  const targetIds = new Set([options.targetId, ...parts.map(({ id }) => id)]);
+  return [...targetIds].reduce(
+    (updated, targetId) => markItemResolved(updated, { ...options, targetId }),
+    markdown,
+  );
+}
+
+function markItemResolved(
   markdown: string,
   options: MarkRoughdraftResolvedOptions,
 ): string {

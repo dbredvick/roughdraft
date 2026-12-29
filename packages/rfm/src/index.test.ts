@@ -407,6 +407,20 @@ describe("extractRoughdraftReviewIndex", () => {
       ]);
     });
 
+    it("resolves every part of an edit across paragraphs, from any of them", () => {
+      const markdown = `One {--two.--}{id="s1" ${details}}\n\n{--Three--}{id="s2" ${details} with="s1"} {--four--}{id="s3" ${details}}.\n`;
+      expect(validateRoughdraftMarkdown(markdown).diagnostics).toEqual([]);
+
+      for (const targetId of ["s1", "s2"]) {
+        const resolved = markRoughdraftResolved(markdown, { targetId });
+        expect(extractRoughdraftReviewIndex(resolved).items).toMatchObject([
+          { id: "s1", status: "resolved" },
+          { id: "s2", status: "resolved", with: "s1" },
+          { id: "s3", status: null },
+        ]);
+      }
+    });
+
     it("doesn't pair a marker in the commented text with one after it", () => {
       const { items } = extractRoughdraftReviewIndex(
         `{==Use {++ here==}{>>Why?<<}{id="c1" ${details}} and {++two++}{id="s1" ${details}}.\n`,
