@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import {
   appendInCodeEditor,
   codeEditor,
@@ -14,6 +15,55 @@ import {
   richTextEditor,
   writeProjectFile,
 } from "./helpers";
+
+/**
+ * Lets the next save reach the disk but holds its answer until released: the
+ * file watcher often reports a save before the save itself answers.
+ */
+async function holdNextSaveAnswer(page: Page) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let markWritten = () => {};
+  const written = new Promise<void>((resolve) => {
+    markWritten = resolve;
+  });
+  let saves = 0;
+  await page.route("**/api/markdown-file?**", async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    saves += 1;
+    const held = saves === 1;
+    const response = await route.fetch();
+    if (held) {
+      markWritten();
+      await released;
+    }
+    await route.fulfill({ response });
+  });
+  const changes: string[] = [];
+  await page.routeWebSocket(/\/api\/markdown-file\/events/, (socket) => {
+    socket.connectToServer().onMessage((message) => {
+      socket.send(message);
+      if (String(message).includes('"event":"change"'))
+        changes.push(String(message));
+    });
+  });
+  return {
+    written,
+    release,
+    saveCount: () => saves,
+    /** Changes the page has been told about, optionally only to this content. */
+    changesReported: (content?: string) => {
+      // A file version carries the hash of its content.
+      const hash =
+        content === undefined
+          ? ""
+          : createHash("sha256").update(content).digest("hex");
+      return changes.filter((change) => change.includes(hash)).length;
+    },
+  };
+}
 
 test.describe("stale writes", () => {
   let projectDir: string;
@@ -306,43 +356,89 @@ test.describe("stale writes", () => {
       "slow-save.md",
       "# Slow save\n",
     );
-    // The file watcher often reports a save before the save itself answers.
-    let saves = 0;
-    let answerFirstSave = () => {};
-    const mayAnswer = new Promise<void>((resolve) => {
-      answerFirstSave = resolve;
-    });
-    await page.route("**/api/markdown-file*", async (route) => {
-      if (route.request().method() !== "PUT") return route.continue();
-      saves += 1;
-      const response = await route.fetch();
-      await mayAnswer;
-      await route.fulfill({ response });
-    });
-    let changesReported = 0;
-    await page.routeWebSocket(/\/api\/markdown-file\/events/, (socket) => {
-      socket.connectToServer().onMessage((message) => {
-        socket.send(message);
-        if (String(message).includes('"event":"change"')) changesReported += 1;
-      });
-    });
+    const save = await holdNextSaveAnswer(page);
 
     await openMarkdownFile(page, filePath, "code");
     await appendInCodeEditor(page, "First.\n");
-    await expect
-      .poll(() => readProjectFile(projectDir, "slow-save.md"))
-      .toContain("First.");
+    await save.written;
     await appendInCodeEditor(page, "Second.\n");
-    await expect.poll(() => changesReported).toBeGreaterThan(0);
+    await expect.poll(() => save.changesReported()).toBeGreaterThan(0);
     // Outlast the autosave delay: the second save has to wait for the first.
     await page.waitForTimeout(1_000);
-    expect(saves).toBe(1);
+    expect(save.saveCount()).toBe(1);
     await expect(fileConflictNotice(page)).toBeHidden();
-    answerFirstSave();
+    save.release();
 
     await expect
       .poll(() => readProjectFile(projectDir, "slow-save.md"))
       .toBe("# Slow save\nFirst.\nSecond.\n");
+    await expect(documentSaveStatus(page)).toHaveAttribute(
+      "aria-label",
+      "Saved",
+    );
+    await expect(fileConflictNotice(page)).toBeHidden();
+  });
+
+  test("reports an outside edit made while the page waits to hear about its own save @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "outside-edit.md",
+      "# Outside edit\n",
+    );
+    const outsideContent = "# Outside edit\nFrom another editor.\n";
+    const save = await holdNextSaveAnswer(page);
+
+    await openMarkdownFile(page, filePath, "code");
+    await appendInCodeEditor(page, "First.\n");
+    await save.written;
+    fs.writeFileSync(filePath, outsideContent);
+    await appendInCodeEditor(page, "Second.\n");
+    await expect
+      .poll(() => save.changesReported(outsideContent))
+      .toBeGreaterThan(0);
+    save.release();
+
+    await expect(fileConflictNotice(page)).toBeVisible();
+    await expect(codeEditor(page)).toContainText("First.");
+    await expect(codeEditor(page)).toContainText("Second.");
+    expect(readProjectFile(projectDir, "outside-edit.md")).toBe(outsideContent);
+  });
+
+  test("saves an edit made while Done Reviewing waits to hear about its save @smoke", async ({
+    page,
+    request,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "slow-handoff.md",
+      "# Slow handoff\n",
+    );
+    // Done Reviewing only shows while an agent waits for the review.
+    const agent = request.post("/api/review-events/watch", {
+      data: {
+        projectPath: projectDir,
+        path: "slow-handoff.md",
+        timeoutSeconds: 20,
+      },
+    });
+    agent.catch(() => {});
+    const save = await holdNextSaveAnswer(page);
+
+    await openMarkdownFile(page, filePath, "code");
+    await page.getByTestId("review-handoff-button").click();
+    await save.written;
+    await appendInCodeEditor(page, "One more thing.\n");
+    await expect.poll(() => save.changesReported()).toBeGreaterThan(0);
+    // Outlast the autosave delay, so the edit is due while the save is held.
+    await page.waitForTimeout(1_000);
+    await expect(fileConflictNotice(page)).toBeHidden();
+    save.release();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "slow-handoff.md"))
+      .toBe("# Slow handoff\nOne more thing.\n");
     await expect(documentSaveStatus(page)).toHaveAttribute(
       "aria-label",
       "Saved",

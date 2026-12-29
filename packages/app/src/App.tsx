@@ -1700,57 +1700,55 @@ export function App() {
     requestedPathState.rawPath,
   ]);
 
-  const saveDocument = useCallback(
-    async (id: string, content: string) => {
-      if (!activeDocumentPath) return;
-      const expectedVersion =
-        documentPageRef.current?.id === id
-          ? documentPageRef.current.version
-          : undefined;
+  // Every write to the open file goes through here, one at a time, so each one
+  // starts from the version the last one produced. The file watcher waits for
+  // the latest write, and can then tell this page's versions from anyone else's.
+  const writeDocument = useCallback(
+    (content: string, { overwrite = false } = {}) => {
+      const write = latestSaveRef.current.then(async () => {
+        const currentBackend = backendRef.current;
+        const currentPath = activeDocumentPathRef.current;
+        const currentDocument = documentPageRef.current;
+        if (!currentBackend || !currentPath || !currentDocument) return;
 
-      let savedDocument: Page | undefined;
-      try {
-        savedDocument = await backendRef.current?.saveMarkdownFile(
-          activeDocumentPath,
-          content,
-          expectedVersion,
-        );
+        let savedDocument: Page | undefined;
+        try {
+          savedDocument = await currentBackend.saveMarkdownFile(
+            currentPath,
+            content,
+            overwrite ? undefined : currentDocument.version,
+          );
+        } catch (error) {
+          if (error instanceof MarkdownFileConflictError) {
+            setDocumentDiskChangeState("conflict");
+          }
+          throw error;
+        }
         if (savedDocument?.version) {
           savedVersionsRef.current.add(savedDocument.version);
         }
-      } catch (error) {
-        if (error instanceof MarkdownFileConflictError) {
-          setDocumentDiskChangeState("conflict");
-        }
-        throw error;
-      }
 
-      const firstLine = content.split("\n")[0] || "";
-      const fallbackTitle = id.split("/").at(-1) || id;
-      const title = firstLine.replace(/^#*\s*/, "") || fallbackTitle;
-      const nextDocument = savedDocument ?? {
-        id,
-        content,
-        title,
-        version: expectedVersion,
-      };
+        const firstLine = content.split("\n")[0] || "";
+        const fallbackTitle =
+          currentDocument.id.split("/").at(-1) || currentDocument.id;
+        const title = firstLine.replace(/^#*\s*/, "") || fallbackTitle;
 
-      // The editor may already have a newer draft when this save returns.
-      // It reports whether the acknowledged version is still current.
-      applyDocumentPage(nextDocument);
-      setDocumentDiskChangeState("clean");
+        // The editor may already have a newer draft when this save returns.
+        // It reports whether the acknowledged version is still current.
+        applyDocumentPage(
+          savedDocument ?? { ...currentDocument, content, title },
+        );
+        setDocumentDiskChangeState("clean");
+      });
+      latestSaveRef.current = write.catch(() => {});
+      return write;
     },
-    [activeDocumentPath, applyDocumentPage],
+    [applyDocumentPage],
   );
 
-  // The editor queues its saves. The file watcher waits for the latest one.
   const handleSaveDocument = useCallback(
-    (id: string, content: string) => {
-      const save = saveDocument(id, content);
-      latestSaveRef.current = save.catch(() => {});
-      return save;
-    },
-    [saveDocument],
+    (_id: string, content: string) => writeDocument(content),
+    [writeDocument],
   );
 
   const handleDocumentDirtyStateChange = useCallback((isDirty: boolean) => {
@@ -1809,33 +1807,20 @@ export function App() {
   }, []);
 
   const handleOverwriteDocumentOnDisk = useCallback(async () => {
-    const currentBackend = backendRef.current;
     const currentPath = activeDocumentPathRef.current;
     const currentDocument = documentPageRef.current;
-    if (!currentBackend || !currentPath || !currentDocument) return;
+    if (!currentPath || !currentDocument) return;
 
-    const content = documentDraftContentRef.current ?? currentDocument.content;
-    const firstLine = content.split("\n")[0] || "";
-    const fallbackTitle =
-      currentDocument.id.split("/").at(-1) || currentDocument.id;
-    const title = firstLine.replace(/^#*\s*/, "") || fallbackTitle;
-    const savedDocument = (await currentBackend.saveMarkdownFile(
-      currentPath,
-      content,
-    )) ?? {
-      ...currentDocument,
-      content,
-      title,
-    };
-
-    applyDocumentPage(savedDocument);
+    await writeDocument(
+      documentDraftContentRef.current ?? currentDocument.content,
+      { overwrite: true },
+    );
     documentDirtyRef.current = false;
     handleDocumentSaveStateChange("saved");
-    setDocumentDiskChangeState("clean");
     setDocumentForceResetKey(
-      `${currentPath}:${savedDocument.version ?? Date.now()}:overwrite`,
+      `${currentPath}:${documentPageRef.current?.version ?? Date.now()}:overwrite`,
     );
-  }, [applyDocumentPage, handleDocumentSaveStateChange]);
+  }, [handleDocumentSaveStateChange, writeDocument]);
 
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) => {
@@ -1846,33 +1831,17 @@ export function App() {
         return { delivered: false };
       }
 
-      const content =
-        documentDraftContentRef.current ?? currentDocument.content;
-      const expectedVersion = currentDocument.version;
-      const firstLine = content.split("\n")[0] || "";
-      const fallbackTitle =
-        currentDocument.id.split("/").at(-1) || currentDocument.id;
-      const title = firstLine.replace(/^#*\s*/, "") || fallbackTitle;
-
-      const savedDocument = (await currentBackend.saveMarkdownFile(
-        currentPath,
-        content,
-        expectedVersion,
-      )) ?? {
-        ...currentDocument,
-        content,
-        title,
-      };
-
-      applyDocumentPage(savedDocument);
-      documentDirtyRef.current = false;
-      setDocumentDiskChangeState("clean");
+      // The reviewer can keep typing while this saves, so the editor decides
+      // whether it still has unsaved changes.
+      await writeDocument(
+        documentDraftContentRef.current ?? currentDocument.content,
+      );
 
       return currentBackend.completeReview
         ? currentBackend.completeReview(currentPath, options)
         : { delivered: false };
     },
-    [applyDocumentPage],
+    [writeDocument],
   );
 
   useEffect(() => {
