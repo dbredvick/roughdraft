@@ -22,6 +22,7 @@ import {
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
+import { MarkdownEscape } from "./markdown-escapes";
 import {
   decodeRawMarkdownBlock,
   detailsAttribute,
@@ -68,6 +69,11 @@ export interface CriticChangeAttrs {
 }
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
+
+/** What a comment or suggestion can cover: text, images and inline source. */
+export function isReviewable(node: ProseMirrorNode): boolean {
+  return node.isText || ["image", "rawInline"].includes(node.type.name);
+}
 
 const CommentRef = Mark.create({
   name: "commentRef",
@@ -128,7 +134,7 @@ const CommentRef = Mark.create({
           let found = false;
 
           state.doc.descendants((node, pos) => {
-            if (!node.isInline) return;
+            if (!isReviewable(node)) return;
 
             const mark = node.marks.find(
               (candidate) =>
@@ -227,7 +233,7 @@ function collectCriticChangeRanges(doc: ProseMirrorNode, changeId: string) {
   if (!markType) return ranges;
 
   doc.descendants((node, pos) => {
-    if (!node.isInline) return;
+    if (!isReviewable(node)) return;
 
     const mark = node.marks.find(
       (candidate) =>
@@ -510,7 +516,7 @@ function createCommentHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!node.isInline || !node.marks.length) return;
+    if (!isReviewable(node) || !node.marks.length) return;
 
     const commentIds = [
       ...new Set(
@@ -636,7 +642,7 @@ function createCriticChangeHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!node.isText || !node.marks.length) return;
+    if (!isReviewable(node) || !node.marks.length) return;
 
     const changeIds = [
       ...new Set(
@@ -769,8 +775,9 @@ const MarkdownLink = Link.extend({
   },
 });
 
+/** Code can be linked, bold and commented on, as it can in Markdown. */
 const MarkdownCode = Code.extend({
-  excludes: "bold italic strike link",
+  excludes: "",
 });
 
 const MarkdownCodeBlock = CodeBlock.extend({
@@ -1015,6 +1022,7 @@ export function createEditorExtensions(placeholder: string) {
       linkOnPaste: true,
     }),
     MarkdownCode,
+    MarkdownEscape,
     Table.configure({
       resizable: true,
     }),
@@ -1036,7 +1044,7 @@ export function createEditorExtensions(placeholder: string) {
     CriticChangeHighlight,
     MarkdownImage.configure({
       allowBase64: true,
-      inline: false,
+      inline: true,
     }),
   ];
 }

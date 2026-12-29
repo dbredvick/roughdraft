@@ -362,6 +362,10 @@
     @apply rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[0.9em] text-slate-900 dark:text-slate-200;
   }
 
+  .tiptap a code {
+    @apply text-inherit dark:text-inherit;
+  }
+
   .tiptap .comment-decoration code,
   .tiptap .comment-anchor code,
   .tiptap .critic-change code {
@@ -507,7 +511,9 @@
   }
 
   .tiptap img {
-    @apply my-4 block h-auto max-w-full rounded-2xl;
+    @apply inline-block h-auto max-w-full align-middle;
+    /* Rounds a screenshot without cropping the corners off a badge or logo. */
+    border-radius: min(var(--radius-2xl), 10%);
   }
 
   .tiptap .tableWrapper {

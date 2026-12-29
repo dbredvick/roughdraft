@@ -40,7 +40,7 @@ function isInPageAnchor(path: string): boolean {
   return path.startsWith("#");
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -660,6 +660,14 @@ export function createMarkedRenderer(options?: MarkdownOptions) {
     return `<img src="${escapeHtml(renderedHref)}" alt="${escapeHtml(alt)}"${titleAttr}${markdownSrcAttr}>`;
   };
 
+  // Tiptap drops text that is only a line break, which would join the words,
+  // links or badges on either side of it.
+  renderer.text = function (token) {
+    return /^\s*\n\s*$/.test(token.raw)
+      ? " "
+      : baseRenderer.text.call(this, token);
+  };
+
   renderer.list = function (token) {
     const hasTaskItems = token.items.some((item) => item.task);
     if (!hasTaskItems) {
@@ -852,6 +860,17 @@ export function createTurndownService(): TurndownService {
 
   // Turndown escapes far more than it needs to, which makes edits noisy.
   service.escape = escapeTagStarts;
+
+  // The editor already restored these backslashes. Treating them as typed
+  // text would turn an authored \< into \\\<. Adjacent escapes can merge.
+  service.addRule("escapedTagStart", {
+    filter: (node) =>
+      node.nodeName === "SPAN" &&
+      node.getAttribute("data-markdown-escape") === "\\<" &&
+      !node.childElementCount &&
+      /^(?:\\<)+$/.test(node.textContent ?? ""),
+    replacement: (_content, node) => node.textContent ?? "",
+  });
 
   service.addRule("markdownAwareLinks", {
     filter: "a",
