@@ -1,9 +1,12 @@
-import type { JSONContent } from "@tiptap/core";
+import { getSchema, type JSONContent } from "@tiptap/core";
+import { Transform } from "@tiptap/pm/transform";
 import { describe, expect, it } from "vitest";
 import {
+  createCriticChange,
   createCriticComment,
   criticMarkdownToEditorState,
 } from "./critic-markup";
+import { createEditorExtensions } from "./editor-extensions";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 
 /** Opens `source`, lets `edit` change the editor's document, and saves it. */
@@ -24,6 +27,47 @@ function replaceText(from: string, to: string) {
   };
   return visit;
 }
+
+/** Selects `text` and comments on it, or suggests replacing it. */
+function saveWithFeedback(
+  source: string,
+  text: string,
+  replacement?: string,
+): string {
+  const original = criticMarkdownToEditorState(source);
+  // A selection can cross several escape marks within a single word.
+  const schema = getSchema(createEditorExtensions(""));
+  const edit = new Transform(schema.nodeFromJSON(original.doc));
+  edit.doc.descendants((node, pos) => {
+    if (!node.isTextblock) return;
+    const index = node.textContent.indexOf(text);
+    if (index < 0) return;
+    const from = pos + 1 + index;
+    const to = from + text.length;
+    if (replacement) {
+      const change = createCriticChange("substitution-old");
+      edit.addMark(from, to, schema.mark("criticChange", change));
+      edit.insert(
+        to,
+        schema.text(replacement, [
+          schema.mark("criticChange", { ...change, kind: "substitution-new" }),
+        ]),
+      );
+    } else {
+      edit.addMark(from, to, schema.mark("commentRef", { commentIds: ["c1"] }));
+    }
+  });
+  const doc = edit.doc.toJSON();
+  const comment = createCriticComment({ id: "c1", content: "Why?" });
+  const saved = createSourcePreservingSerializer(source, original)(
+    doc,
+    replacement ? original.comments : new Map([["c1", comment]]),
+  );
+  return saved.replace(/\{id="[^}]*\}/, "");
+}
+
+const textOf = (node: JSONContent): string =>
+  node.text ?? node.content?.map(textOf).join("") ?? "";
 
 const paragraph = (text: string): JSONContent => ({
   type: "paragraph",
@@ -105,6 +149,13 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it("preserves existing escapes beside newly typed Markdown", () => {
+    const source = "Ship \\<kbd> &lt;b&gt; \\*now\\*&#32;\n";
+    expect(save(source, replaceText("Ship", "Send **x**"))).toBe(
+      source.replace("Ship", "Send **x**"),
+    );
+  });
+
   it("keeps repeated escapes and entity spellings inside formatting", () => {
     const source = "Ship **\\*\\*now\\*\\* &amp; &#60;b&#x3E;**&nbsp;today\n";
     expect(save(source, replaceText("now", "soon"))).toBe(
@@ -120,14 +171,15 @@ describe("saving rich text over the author's Markdown", () => {
   });
 
   it.each([
-    "Ship now&#32;",
-    "Ship now&#x20;",
-    "Ship &#32; now",
-  ])("keeps encoded spaces and adjacent plain spaces when editing %s", (line) => {
+    ["Ship now&#32;", "Send now "],
+    ["Ship now&#x20;", "Send now "],
+    ["Ship &#32; now", "Send   now"],
+    ["&#32;Ship&#32;&#32;", " Send  "],
+  ])("keeps encoded spaces and adjacent plain spaces when editing %s", (line, visible) => {
     const source = `${line}\n`;
-    expect(save(source, replaceText("Ship", "Send"))).toBe(
-      source.replace("Ship", "Send"),
-    );
+    const saved = save(source, replaceText("Ship", "Send"));
+    expect(saved).toBe(source.replace("Ship", "Send"));
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toBe(visible);
   });
 
   it("does not restore a literal the reader replaced", () => {
@@ -139,7 +191,9 @@ describe("saving rich text over the author's Markdown", () => {
 
   it("does not substitute arbitrary source from an inline HTML attribute", () => {
     const source = 'Ship <span data-markdown-escape="other">visible</span>\n';
-    expect(save(source, replaceText("Ship", "Send"))).toBe("Send visible\n");
+    const saved = save(source, replaceText("Ship", "Send"));
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toBe("Send visible");
+    expect(saved).toBe(source.replace("Ship", "Send"));
   });
 
   it("leaves newly typed Markdown and ordinary punctuation unescaped", () => {
@@ -158,6 +212,113 @@ describe("saving rich text over the author's Markdown", () => {
     expect(saved).toMatch(/^\| Green \| +4 +\|$/m);
   });
 
+  it.each([
+    ["paragraph", "Use &lt;Button&gt; here, first.\n"],
+    ["paragraph with a backslash", "Use \\<Button> here, first.\n"],
+    [
+      "table cell",
+      "| Part | Note |\n| --- | --- |\n| &lt;Button&gt; here | first |\n",
+    ],
+    ["heading", "## Use &lt;Button&gt; here, first\n"],
+  ])("keeps an escaped tag as text when its %s is edited", (_name, source) => {
+    const saved = save(source, replaceText("here", "there"));
+
+    expect.soft(saved).toBe(source.replace("here", "there"));
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toContain(
+      "<Button> there",
+    );
+  });
+
+  it.each([
+    ["another word", "here", "Use &lt;Button&gt; {==here==}{>>Why?<<}.\n"],
+    ["the tag", "<Button>", "Use {==&lt;Button&gt;==}{>>Why?<<} here.\n"],
+    ["part of the tag", "<But", "Use {==&lt;But==}{>>Why?<<}ton&gt; here.\n"],
+  ])("keeps an escaped tag when commenting on %s", (_name, text, expected) => {
+    const saved = saveWithFeedback("Use &lt;Button&gt; here.\n", text);
+
+    expect.soft(saved).toBe(expected);
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(textOf(reopened.doc)).toBe("Use <Button> here.");
+    expect(reopened.comments.size).toBe(1);
+  });
+
+  it("keeps the rest of the file when a suggestion is made on such a line", () => {
+    const source =
+      "# T\n\nUse &lt;Button&gt; here, first.\n\n* Then \\<Card>\n";
+
+    expect(saveWithFeedback(source, "first", "last")).toBe(
+      source.replace("first", "{~~first~>last~~}"),
+    );
+  });
+
+  it("keeps an escaped tag on a line whose review details are in YAML", () => {
+    const source = `# T
+
+* Use &lt;Button&gt; {++here++}{#s1}, first \\*.
+
+End.
+
+---
+suggestions:
+  s1:
+    by: AI
+    at: "2026-12-28T10:00:00.000Z"
+`;
+
+    expect(save(source, replaceText("first", "last"))).toBe(
+      source.replace("first", "last"),
+    );
+  });
+
+  it("keeps everything else on an edited line as the author wrote it", () => {
+    const source =
+      "Use `<A>`, 2 \\* 3, __bold__, <https://a.b>, <kbd>K</kbd>, a < b\nand &lt;B&gt; now.\n";
+
+    expect(save(source, replaceText("now", "later"))).toBe(
+      source.replace("now", "later"),
+    );
+  });
+
+  it("keeps hand-wrapped lines in an edited paragraph under a heading", () => {
+    const source = "## `c` \\*\n\nOne &lt;B&gt; two\nthree four.\n\nEnd.\n";
+
+    expect(save(source, replaceText("three", "3"))).toBe(
+      source.replace("three", "3"),
+    );
+  });
+
+  it("keeps an escaped tag in the summary of a details block", () => {
+    const source =
+      "Hi.\n\n<details>\n<summary>Use &lt;Button&gt;</summary>\n\nBody\n</details>\n";
+
+    expect(save(source, replaceText("Hi", "Bye"))).toBe(
+      source.replace("Hi", "Bye"),
+    );
+  });
+
+  it.each([
+    ["<Button>", "\\<Button>"],
+    ["</p> and <!-- x -->", "\\</p> and \\<!-- x -->"],
+    ["C:\\<dir>", "C:\\\\\\<dir>"],
+    ["a < b, <3 and <- c", "a < b, <3 and <- c"],
+  ])("saves typed text that reads back the same: %s", (typed, written) => {
+    const saved = save("Use this.\n", replaceText("this", typed));
+
+    expect(saved).toBe(`Use ${written}.\n`);
+    expect(textOf(criticMarkdownToEditorState(saved).doc)).toBe(
+      `Use ${typed}.`,
+    );
+  });
+
+  it("changes nothing in a code block but the comment put on it", () => {
+    const source =
+      "```tsx\n\n\tif (a <b) {\n\n\t\treturn  <Button>;\n\t}\n```\n";
+
+    expect(saveWithFeedback(source, "return")).toBe(
+      source.replace("return", "{==return==}{>>Why?<<}"),
+    );
+  });
+
   it("keeps one blank line around a block added after a heading", () => {
     expect(
       save("# T\n\nHi.\n", (doc) =>
@@ -172,12 +333,26 @@ describe("saving rich text over the author's Markdown", () => {
     ).toBe("Above.\n\nBelow.\n");
   });
 
+  it("changes one item of a list and keeps the author's bullets", () => {
+    const source = "# T\n\nIntro.\n\n* One\n\n* Two\n\n* Three\n";
+
+    expect(save(source, replaceText("Two", "2"))).toBe(
+      source.replace("Two", "2"),
+    );
+  });
+
   it("does not split a list to keep its other bullets", () => {
     const source = "# T\n\nIntro.\n\n* One\n\n* Two\n\n* Three\n";
-    const saved = save(source, replaceText("Two", "2"));
+    const saved = save(source, (doc) =>
+      doc.content?.[2]?.content?.splice(1, 0, {
+        type: "listItem",
+        content: [paragraph("New")],
+      }),
+    );
 
-    expect(criticMarkdownToEditorState(saved).doc.content).toHaveLength(3);
-    expect(saved).toContain("- 2");
+    const { doc } = criticMarkdownToEditorState(saved);
+    expect(doc.content).toHaveLength(3);
+    expect(textOf(doc)).toBe("TIntro.OneNewTwoThree");
   });
 
   it("forgets a list edit that was undone", () => {
@@ -190,7 +365,7 @@ describe("saving rich text over the author's Markdown", () => {
       return serialize(doc, original.comments);
     };
 
-    expect(saveWith("Two", "2")).toContain("- 2");
+    expect(saveWith("Two", "2")).toBe(source.replace("Two", "2"));
     expect(saveWith("Two", "Two")).toBe(source);
     expect(saveWith("Intro.", "Start.")).toBe(
       source.replace("Intro.", "Start."),

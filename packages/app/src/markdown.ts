@@ -452,6 +452,18 @@ export function createMarkedRenderer(options?: MarkdownOptions) {
   return renderer;
 }
 
+// Where a tag, comment or autolink could begin. Formatting can end the text
+// before the rest of a tag, so a "<" with nothing after it counts too.
+const tagStartPattern = /(\\*)<(?=[!?]|\/?(?:[a-z]|$))/gi;
+
+/**
+ * Text such as `<Button>` would be read back as HTML and vanish from the page.
+ * Backslashes before it are doubled so that they don't undo the escape.
+ */
+function escapeTagStarts(text: string): string {
+  return text.replace(tagStartPattern, "$1$1\\<");
+}
+
 export function createTurndownService(): TurndownService {
   const service = new TurndownService({
     headingStyle: "atx",
@@ -567,8 +579,19 @@ export function createTurndownService(): TurndownService {
     },
   });
 
-  // Authored escapes have already been restored. Leave newly typed Markdown alone.
-  service.escape = (value: string) => value;
+  // Turndown escapes far more than it needs to, which makes edits noisy.
+  service.escape = escapeTagStarts;
+
+  // The editor already restored these backslashes. Treating them as typed
+  // text would turn an authored \< into \\\<. Adjacent escapes can merge.
+  service.addRule("escapedTagStart", {
+    filter: (node) =>
+      node.nodeName === "SPAN" &&
+      node.getAttribute("data-markdown-escape") === "\\<" &&
+      !node.childElementCount &&
+      /^(?:\\<)+$/.test(node.textContent ?? ""),
+    replacement: (_content, node) => node.textContent ?? "",
+  });
 
   service.addRule("markdownAwareLinks", {
     filter: "a",

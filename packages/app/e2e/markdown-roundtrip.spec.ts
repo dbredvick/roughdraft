@@ -603,6 +603,36 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("keeps an escaped tag on screen after its line is edited @smoke", async ({
+    page,
+  }) => {
+    const content =
+      "# Escapes\n\nUse &lt;Button&gt; here, first.\n\n* Then \\<Card>\n";
+    const filePath = writeProjectFile(projectDir, "escaped-tag.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await selectRichText(page, "first");
+    await page.keyboard.type("last");
+    await expect
+      .poll(() => readProjectFile(projectDir, "escaped-tag.md"))
+      .toMatch(/\{~~first~>last~~\}/);
+    expect(
+      readProjectFile(projectDir, "escaped-tag.md").replace(
+        /\{~~first~>last~~\}\{[^}]*\}/,
+        "first",
+      ),
+    ).toBe(content);
+
+    await page.reload();
+    await expect(richTextEditor(page)).toContainText(
+      "Use <Button> here, first",
+    );
+
+    logE2eEvent("markdown-roundtrip.escaped-tag-kept", {
+      file: "escaped-tag.md",
+    });
+  });
+
   test("clicking around in a file that ends with a list never writes it", async ({
     page,
   }) => {
