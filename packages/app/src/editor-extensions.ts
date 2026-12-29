@@ -28,6 +28,7 @@ import {
   detailsSourceAttribute,
   rawInlineHtmlAttribute,
   rawMarkdownBlockAttribute,
+  sourceElementAttribute,
   sourceTagAttribute,
 } from "./markdown";
 
@@ -911,7 +912,7 @@ const RawInlineHtml = Node.create({
   },
 });
 
-/** Remembers the tag behind formatting the author wrote in HTML. */
+/** Remembers the tags the author wrote behind formatting and text in HTML. */
 const SourceTag = Extension.create({
   name: "sourceTag",
 
@@ -935,6 +936,20 @@ const SourceTag = Extension.create({
             renderHTML: (attributes) =>
               attributes.sourceTag
                 ? { [sourceTagAttribute]: attributes.sourceTag }
+                : {},
+          },
+        },
+      },
+      {
+        types: ["paragraph", "heading"],
+        attributes: {
+          sourceElement: {
+            default: null,
+            parseHTML: (element) =>
+              element.getAttribute(sourceElementAttribute),
+            renderHTML: (attributes) =>
+              attributes.sourceElement
+                ? { [sourceElementAttribute]: attributes.sourceElement }
                 : {},
           },
         },

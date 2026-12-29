@@ -1504,7 +1504,7 @@ interface SourceBlock {
 }
 
 // Marked normalizes line endings and can omit source (e.g. reference
-// definitions). Only index a complete, one-to-one mapping to editor nodes.
+// definitions). Only index a complete mapping to editor nodes.
 function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
   const blocks: SourceBlock[] = [];
   let offset = 0;
@@ -1515,12 +1515,27 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
     offset += token.raw.length;
     if (token.type === "space") continue;
 
+    // HTML can hold several paragraphs and headings, or only tags.
+    const nodeCount =
+      token.type === "htmlTextBlock" && "texts" in token
+        ? token.texts.length
+        : 1;
+    if (nodeCount === 0) continue;
+
     const node = doc.content?.[index];
     if (!node) return null;
     const type =
       { code: "codeBlock", hr: "horizontalRule" }[token.type] ?? token.type;
     if (type === "list") {
       if (!node.type?.endsWith("List")) return null;
+    } else if (type === "htmlTextBlock") {
+      const nodes = doc.content?.slice(index, index + nodeCount) ?? [];
+      if (
+        nodes.length !== nodeCount ||
+        nodes.some((text) => !text.attrs?.sourceElement)
+      ) {
+        return null;
+      }
     } else if (type !== node.type) return null;
 
     // Keep neighboring lines together. Even across a blank line, changing
@@ -1533,11 +1548,11 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
         (type === "list" && doc.content?.[index - 1].type?.endsWith("List")))
     ) {
       previous.end = end;
-      previous.toNode = index + 1;
+      previous.toNode = index + nodeCount;
     } else {
-      blocks.push({ start, end, fromNode: index, toNode: index + 1 });
+      blocks.push({ start, end, fromNode: index, toNode: index + nodeCount });
     }
-    index++;
+    index += nodeCount;
   }
   return offset === body.length && index === doc.content?.length
     ? blocks
