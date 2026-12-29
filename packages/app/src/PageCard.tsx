@@ -40,7 +40,12 @@ import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
-import type { Page, StorageBackend } from "./storage";
+import {
+  MarkdownFileConflictError,
+  type Page,
+  type StorageBackend,
+} from "./storage";
+import { createDraftRecovery, DraftRecoveryDialog } from "./DraftRecovery";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
 
@@ -75,6 +80,7 @@ interface PageCardProps {
   onDirtyStateChange?: (isDirty: boolean) => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
+  onPauseAutosave?: () => void;
   saveBlocked?: boolean;
   forceResetKey?: string | null;
 }
@@ -95,6 +101,7 @@ interface PageCardEditorSurfaceProps {
   onDirtyStateChange?: (isDirty: boolean) => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
+  onPauseAutosave?: () => void;
   saveBlocked?: boolean;
   forceResetKey?: string | null;
 }
@@ -2201,11 +2208,21 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   onDirtyStateChange,
   onLocalContentChange,
   onSaveControllerChange,
+  onPauseAutosave,
   saveBlocked = false,
   forceResetKey = null,
 }: PageCardEditorSurfaceProps) {
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightSaveRef = useRef<Promise<ManualSaveResult> | null>(null);
+  const inFlightSaveRef = useRef<{
+    markdown: string;
+    result: Promise<ManualSaveResult>;
+  } | null>(null);
+  const blockedRef = useRef(saveBlocked);
+  blockedRef.current = saveBlocked;
+  const [recovery] = useState(() =>
+    createDraftRecovery(backend.info, activeDocumentPath),
+  );
+  const [draft, setDraft] = useState(() => recovery?.current ?? null);
   const pendingMarkdownRef = useRef<string | (() => string)>(page.content);
   const recentMarkdownRef = useRef<Set<string>>(new Set());
   const previousEditorViewModeRef = useRef<EditorViewMode>(editorViewMode);
@@ -2251,7 +2268,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
 
   const performSave = useCallback(
     async (nextMarkdown: string): Promise<ManualSaveResult> => {
-      if (saveBlocked) {
+      if (blockedRef.current) {
         onSaveStateChange(
           nextMarkdown === lastAcceptedMarkdownRef.current
             ? "saved"
@@ -2260,11 +2277,13 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         return { status: "blocked" };
       }
 
+      if (recovery?.current) recovery.remember(nextMarkdown, page.version);
       rememberRecentMarkdown(nextMarkdown);
       onSaveStateChange("saving");
 
       try {
         await onSave(page.id, nextMarkdown);
+        recovery?.clear(nextMarkdown);
         lastAcceptedMarkdownRef.current = nextMarkdown;
         reportDirtyState(pendingMarkdownRef.current !== nextMarkdown);
         onSaveStateChange(
@@ -2281,9 +2300,10 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       onSave,
       onSaveStateChange,
       page.id,
+      page.version,
+      recovery,
       rememberRecentMarkdown,
       reportDirtyState,
-      saveBlocked,
     ],
   );
 
@@ -2308,8 +2328,18 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     // Serialize only the latest edit, after any previous write has supplied
     // the version for this one. Shortcuts and autosave share the same queue.
     while (inFlightSaveRef.current) {
-      const result = await inFlightSaveRef.current;
-      if (result.status !== "saved") return result;
+      const previous = inFlightSaveRef.current;
+      const result = await previous.result;
+      if (result.status === "blocked") return result;
+      // A conflict stops the queue before React can publish saveBlocked.
+      // Otherwise a newer draft still gets its own attempt.
+      if (
+        result.status === "error" &&
+        (result.error instanceof MarkdownFileConflictError ||
+          pendingMarkdownRef.current === previous.markdown)
+      ) {
+        return result;
+      }
     }
 
     const nextMarkdown = getMarkdown();
@@ -2318,10 +2348,11 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       return { status: "saved" };
     }
 
-    inFlightSaveRef.current = performSave(nextMarkdown).finally(() => {
+    const result = performSave(nextMarkdown).finally(() => {
       inFlightSaveRef.current = null;
     });
-    return inFlightSaveRef.current;
+    inFlightSaveRef.current = { markdown: nextMarkdown, result };
+    return result;
   }, [getMarkdown, onSaveStateChange, performSave]);
 
   useEffect(() => {
@@ -2330,7 +2361,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   }, [flushSave, getMarkdown, onSaveControllerChange]);
 
   const handleMarkdownChange = useCallback(
-    (change: string | (() => string)) => {
+    (change: string | (() => string), paused = saveBlocked) => {
       if (saveTimer.current) {
         clearTimeout(saveTimer.current);
         saveTimer.current = null;
@@ -2353,7 +2384,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         onSaveStateChange("saved");
         return;
       }
-      if (saveBlocked) {
+      if (paused) {
         onSaveStateChange("unsaved");
         return;
       }
@@ -2376,6 +2407,8 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     forceResetKeyRef.current = forceResetKey;
 
     if (forceResetChanged) {
+      // Explicit reload or overwrite resolves the local draft.
+      recovery?.clear();
       recentMarkdownRef.current.delete(page.content);
       acceptMarkdown(page.content);
       return;
@@ -2396,7 +2429,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     } else if (!localDirtyRef.current) {
       acceptMarkdown(page.content);
     }
-  }, [acceptMarkdown, forceResetKey, page.content, reportDirtyState]);
+  }, [acceptMarkdown, forceResetKey, page.content, recovery, reportDirtyState]);
 
   useEffect(() => {
     if (!saveBlocked || !saveTimer.current) return;
@@ -2423,6 +2456,14 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
 
   useEffect(() => {
     const flushPending = () => {
+      // The timer may have fired while a previous PUT is still outstanding.
+      // Capture synchronously before the browser can cancel either request.
+      if (localDirtyRef.current || inFlightSaveRef.current) {
+        recovery?.remember(
+          getMarkdown(),
+          saveBlocked ? undefined : page.version,
+        );
+      }
       if (saveTimer.current) void flushSave();
     };
     const handleVisibility = () => {
@@ -2436,7 +2477,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       window.removeEventListener("pagehide", flushPending);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [flushSave]);
+  }, [flushSave, getMarkdown, page.version, recovery, saveBlocked]);
 
   useEffect(() => {
     return () => {
@@ -2456,8 +2497,16 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     onCommentRailPresenceChange?.(hasCommentRailSpace);
   }, [editorViewMode, hasCommentRailSpace, onCommentRailPresenceChange]);
 
-  if (editorViewMode === "code") {
-    return (
+  useEffect(() => {
+    if (draft && draft.content === page.content) {
+      recovery?.clear(draft.content);
+      setDraft(null);
+    }
+  }, [draft, page.content, recovery]);
+
+  const changed = saveBlocked || draft?.version !== page.version;
+  const editor =
+    editorViewMode === "code" ? (
       <CodeEditorSurface
         markdown={markdown}
         hasCommentRailSpace={hasCommentRailSpace}
@@ -2465,24 +2514,44 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         layout={layout}
         onMarkdownChange={handleMarkdownChange}
       />
+    ) : (
+      <RichTextEditorSurface
+        key={`${page.id}:${richTextSourceVersion}`}
+        page={page}
+        activeDocumentPath={activeDocumentPath}
+        selected={selected}
+        layout={layout}
+        focusRequestKey={focusRequestKey}
+        sourceMarkdown={richTextSourceMarkdown}
+        onMarkdownChange={handleMarkdownChange}
+        interactionMode={interactionMode}
+        onCommentRailPresenceChange={onCommentRailPresenceChange}
+        backend={backend}
+        onEditorReady={onEditorReady}
+      />
     );
-  }
-
   return (
-    <RichTextEditorSurface
-      key={`${page.id}:${richTextSourceVersion}`}
-      page={page}
-      activeDocumentPath={activeDocumentPath}
-      selected={selected}
-      layout={layout}
-      focusRequestKey={focusRequestKey}
-      sourceMarkdown={richTextSourceMarkdown}
-      onMarkdownChange={handleMarkdownChange}
-      interactionMode={interactionMode}
-      onCommentRailPresenceChange={onCommentRailPresenceChange}
-      backend={backend}
-      onEditorReady={onEditorReady}
-    />
+    <>
+      {editor}
+      {draft && draft.content !== page.content && (
+        <DraftRecoveryDialog
+          filename={activeDocumentPath ?? page.title}
+          changed={changed}
+          onDiscard={() => {
+            recovery?.clear(draft.content);
+            setDraft(null);
+          }}
+          onRestore={() => {
+            setDraft(null);
+            setRichTextSourceMarkdown(draft.content);
+            setRichTextSourceVersion((current) => current + 1);
+            handleMarkdownChange(draft.content, changed);
+            if (changed) onPauseAutosave?.();
+            else void flushSave();
+          }}
+        />
+      )}
+    </>
   );
 });
 
@@ -2502,6 +2571,7 @@ export function PageCard({
   onDirtyStateChange,
   onLocalContentChange,
   onSaveControllerChange,
+  onPauseAutosave,
   saveBlocked,
   forceResetKey,
 }: PageCardProps) {
@@ -2529,6 +2599,7 @@ export function PageCard({
         onDirtyStateChange={onDirtyStateChange}
         onLocalContentChange={onLocalContentChange}
         onSaveControllerChange={onSaveControllerChange}
+        onPauseAutosave={onPauseAutosave}
         saveBlocked={saveBlocked}
         forceResetKey={forceResetKey}
       />

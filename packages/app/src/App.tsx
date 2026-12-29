@@ -1531,7 +1531,10 @@ export function App() {
     // second save has to see the version the first one produced.
     documentPageRef.current = nextDocument;
     setDocumentPage(nextDocument);
-    documentDraftContentRef.current = nextDocument.content;
+    // An earlier PUT may finish after the exit handler captured a newer draft.
+    if (!documentDirtyRef.current) {
+      documentDraftContentRef.current = nextDocument.content;
+    }
   }, []);
 
   const loadDocument = useCallback(
