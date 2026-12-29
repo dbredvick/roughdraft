@@ -73,8 +73,7 @@ function keepInside(start: number, size: number, available: number) {
 interface LinkPopoverState {
   href: string;
   rawHref: string;
-  left: number;
-  top: number;
+  target: HTMLAnchorElement | Range;
   existingLink: boolean;
   focusInput: boolean;
 }
@@ -404,6 +403,29 @@ export function EditorContextMenu({
     menu.style.transformOrigin = placeAbove ? "bottom" : "top";
   }, [renderedSelectionMenu]);
 
+  // Follow the link without resetting the URL draft when the page moves.
+  const linkTarget = linkPopoverState?.target;
+  const positionLinkPopover = useCallback(() => {
+    const popover = linkPopoverRef.current;
+    if (!popover || !linkTarget) return;
+
+    const rect = linkTarget.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const width = viewport?.width ?? window.innerWidth;
+    const height = viewport?.height ?? window.innerHeight;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+
+    popover.style.maxWidth = `${width - 2 * MENU_MARGIN}px`;
+    const x = rect.left - left + (rect.width - popover.offsetWidth) / 2;
+    const above = rect.top - top - 12 - popover.offsetHeight;
+    const y = above >= MENU_MARGIN ? above : rect.bottom - top + 12;
+    popover.style.left = `${left + keepInside(x, popover.offsetWidth, width)}px`;
+    popover.style.top = `${top + keepInside(y, popover.offsetHeight, height)}px`;
+  }, [linkTarget]);
+
+  useLayoutEffect(positionLinkPopover, [positionLinkPopover]);
+
   const updateLinkPopover = useCallback(() => {
     setLinkPopoverState((current) => {
       if (!current?.existingLink) return current;
@@ -433,20 +455,11 @@ export function EditorContextMenu({
         resolveLinkUrl,
         (editor.getAttributes("link").href as string | null) || anchor.href,
       );
-      const next = {
-        ...current,
-        href,
-        rawHref,
-        left: rect.left + rect.width / 2,
-        top: rect.top - 12,
-      };
-
-      return next.href === current.href &&
-        next.rawHref === current.rawHref &&
-        next.left === current.left &&
-        next.top === current.top
+      return href === current.href &&
+        rawHref === current.rawHref &&
+        anchor === current.target
         ? current
-        : next;
+        : { ...current, href, rawHref, target: anchor };
     });
   }, [backend, editor, resolveLinkUrl]);
 
@@ -492,8 +505,7 @@ export function EditorContextMenu({
       setLinkPopoverState({
         href,
         rawHref,
-        left: rect.left + rect.width / 2,
-        top: rect.top - 12,
+        target: anchor,
         existingLink: true,
         focusInput: false,
       });
@@ -528,8 +540,7 @@ export function EditorContextMenu({
         rawHref || "https://",
       ),
       rawHref,
-      left: rect.left + rect.width / 2,
-      top: rect.top - 12,
+      target: range.cloneRange(),
       existingLink: false,
       focusInput: true,
     });
@@ -542,7 +553,7 @@ export function EditorContextMenu({
       const nextHref = nextValue.trim();
 
       if (!nextHref) {
-        editor.chain().focus().unsetLink().run();
+        editor.commands.unsetLink();
         setLinkPopoverState(null);
         return;
       }
@@ -554,9 +565,10 @@ export function EditorContextMenu({
         return;
       }
 
+      // Focusing inside this transaction fires input blur synchronously on
+      // mobile, which would apply the same URL again before dispatch.
       editor
         .chain()
-        .focus()
         .extendMarkRange("link")
         .setMark("link", {
           href: resolveEditableLinkTarget(
@@ -622,6 +634,7 @@ export function EditorContextMenu({
       requestAnimationFrame(() => {
         updateSelectionActionPosition();
         updateLinkPopover();
+        positionLinkPopover();
       });
     };
 
@@ -680,7 +693,13 @@ export function EditorContextMenu({
       window.removeEventListener("resize", schedulePositionUpdate);
       window.removeEventListener("scroll", schedulePositionUpdate, true);
     };
-  }, [editor, onAddComment, updateLinkPopover, updateSelectionActionPosition]);
+  }, [
+    editor,
+    onAddComment,
+    positionLinkPopover,
+    updateLinkPopover,
+    updateSelectionActionPosition,
+  ]);
 
   useEffect(() => {
     if (!linkPopoverState) return;
@@ -949,11 +968,7 @@ export function EditorContextMenu({
         <div
           ref={linkPopoverRef}
           data-testid="link-popover"
-          className="fixed z-[220] flex -translate-x-1/2 -translate-y-full items-center rounded-[18px] border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 px-3 py-2 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl"
-          style={{
-            left: linkPopoverState.left,
-            top: linkPopoverState.top,
-          }}
+          className="fixed z-[220] flex w-max items-center rounded-[18px] border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 px-3 py-2 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl"
           onMouseDown={(event) => {
             event.stopPropagation();
           }}
@@ -987,18 +1002,18 @@ export function EditorContextMenu({
                 editor?.commands.focus();
               }
             }}
-            className="h-10 w-[22rem] border-0 bg-transparent px-2 text-[17px] text-slate-900 dark:text-slate-100 outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
+            className="h-10 min-w-0 w-[22rem] border-0 bg-transparent px-2 text-[17px] text-slate-900 dark:text-slate-100 outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
             placeholder="https://example.com"
             aria-label="Link URL"
             data-testid="link-url-input"
           />
           <div
-            className="mx-2 h-8 w-px bg-slate-200 dark:bg-slate-700"
+            className="mx-2 h-8 w-px shrink-0 bg-slate-200 dark:bg-slate-700"
             aria-hidden="true"
           />
           <button
             type="button"
-            className="inline-flex size-9 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:focus-visible:ring-slate-600"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:focus-visible:ring-slate-600"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               applyLink(linkDraft);
@@ -1021,10 +1036,10 @@ export function EditorContextMenu({
           </button>
           <button
             type="button"
-            className="inline-flex size-9 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/40 hover:text-rose-600 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 dark:focus-visible:ring-rose-800"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/40 hover:text-rose-600 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 dark:focus-visible:ring-rose-800"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              editor?.chain().focus().unsetLink().run();
+              editor?.commands.unsetLink();
               closeLinkPopover();
             }}
             aria-label="Delete link"

@@ -1,4 +1,10 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  devices,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import { runCli } from "../../server/src/cli";
 import {
@@ -1409,8 +1415,60 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 
-  test.describe("phone selection menu", () => {
-    test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test.describe("phone editor menus", () => {
+    test.use({
+      hasTouch: true,
+      isMobile: true,
+      userAgent: devices["iPhone 13"].userAgent,
+      viewport: { width: 390, height: 844 },
+    });
+
+    test("keeps the link popover usable while scrolling @smoke", async ({
+      page,
+    }) => {
+      const paragraphs = "Project notes.\n\n".repeat(30);
+      const filePath = writeProjectFile(
+        projectDir,
+        "links.md",
+        `${paragraphs}[Docs](https://example.com)\n\n${paragraphs}`,
+      );
+      await openMarkdownFile(page, filePath);
+      const link = richTextEditor(page).getByRole("link", { name: "Docs" });
+      await link.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await link.tap();
+
+      const popover = page.getByTestId("link-popover");
+      const url = page.getByTestId("link-url-input");
+      const open = page.getByTestId("link-action-open");
+      const remove = page.getByTestId("link-action-delete");
+      await expect(url).toHaveValue("https://example.com");
+      await expect(popover).toBeInViewport({ ratio: 1 });
+      await url.tap();
+      writeProjectFile(projectDir, "updated.md", "Updated docs.\n");
+      await url.fill("updated.md");
+
+      const top = () =>
+        popover.evaluate((el) => el.getBoundingClientRect().top);
+      const before = await top();
+      await link.evaluate((el) => el.scrollIntoView({ block: "end" }));
+      await expect.poll(top).toBeGreaterThan(before);
+      for (const control of [popover, url, open, remove]) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+      }
+      await expect(url).toHaveValue("updated.md");
+
+      const opened = page.context().waitForEvent("page");
+      await open.tap();
+      const tab = await opened;
+      await expect(richTextEditor(tab)).toContainText("Updated docs.");
+      await tab.close();
+
+      await link.tap();
+      await expect(url).toHaveValue("updated.md");
+      await remove.tap();
+      await expect(popover).toBeHidden();
+      await expect(link).toHaveCount(0);
+    });
 
     test("stays on screen and saves a replacement for a short heading @smoke", async ({
       page,
