@@ -97,8 +97,17 @@ describe("toHtml", () => {
     );
   });
 
-  it("round-trips headerless HTML tables to valid GFM table markdown", () => {
-    expect(toMarkdown(toHtml(readMarkdownFixture("headerless-table.md")))).toBe(
+  it("keeps an authored headerless table in HTML", () => {
+    const markdown = readMarkdownFixture("headerless-table.md");
+    expect(toMarkdown(toHtml(markdown))).toBe(markdown.replace("\n\n", "\n"));
+  });
+
+  it("converts a headerless table without source tags to GFM", () => {
+    const html = readMarkdownFixture("headerless-table.md").replace(
+      "# Headerless Table",
+      "<h1>Headerless Table</h1>",
+    );
+    expect(toMarkdown(html)).toBe(
       [
         "# Headerless Table",
         "|     |     |",
