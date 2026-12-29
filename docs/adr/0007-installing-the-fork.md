@@ -28,6 +28,7 @@ The skill is called `plans-and-options-in-roughdraft` because Codex leaves out e
 Reviews take minutes to hours, and agents' shell commands get cut off. So:
 
 - The server sends whitespace every 30 seconds while a command waits. Node's `fetch` gives up after five minutes without a response, which used to end every longer review.
+- The command prints a line every minute while it waits. Codex has to poll it, and gave up on a silent one after a few minutes.
 - A command that goes away stops counting as a waiting agent. Before, the reviewer was told "sent" when nobody had received anything.
 - The reviewer can send without an agent waiting. The review is marked `saved`, and the next `roughdraft watch` or `roughdraft open` that will wait gets it immediately. If the page or a thread has changed since, the agent has already acted on it, so `open` starts the next round as usual.
 

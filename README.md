@@ -20,7 +20,7 @@ To start, open a new Claude Code or Codex session and ask for a plan the way you
 Plan how to add a pause button to the game.
 ```
 
-The plan opens in your browser. Press **C** and click anything to comment on it, or select the exact words you mean. **Send review** hands your comments to the agent, and **Approve** tells it to go ahead. If the agent has stopped waiting by the time you finish, your review is saved; tell it you're done and it picks up from there.
+The plan opens in your browser. Press **C** and click anything to comment on it, or select the exact words you mean. **Send review** hands your comments to the agent, and **Approve** tells it you're happy with the plan. If the agent has stopped waiting by the time you finish, your review is saved; tell it you're done and it picks up from there.
 
 Markdown review works as it does upstream, and it's still the better choice when you're editing the words themselves.
 
