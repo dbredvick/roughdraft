@@ -64,29 +64,36 @@ export async function appendInCodeEditor(page: Page, text: string) {
   await page.keyboard.type(text);
 }
 
-export async function selectRichText(page: Page, text: string) {
+/** Selects `text`, or everything from it through `endText` further on. */
+export async function selectRichText(page: Page, text: string, endText = text) {
   await richTextEditor(page).focus();
-  return richTextPoint(page, text, { select: true });
+  return richTextPoint(page, text, { endText, select: true });
 }
 
 // Measuring a drop target must not move the selection or its floating menu.
 export function richTextPoint(
   page: Page,
   text: string,
-  { select = false } = {},
+  { endText = text, select = false } = {},
 ) {
   return richTextEditor(page).evaluate(
-    (editor, { targetText, select }) => {
+    (editor, { startText, endText, select }) => {
       const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
-      const start = editor.textContent.indexOf(targetText);
-      const end = start + targetText.length;
+      // A word can run through several text nodes, such as `<b>o</b>ne`.
+      const start = editor.textContent.indexOf(startText);
+      const end = editor.textContent.indexOf(endText, start) + endText.length;
+      if (start < 0 || end < endText.length) {
+        throw new Error(
+          `Could not find text "${start < 0 ? startText : endText}"`,
+        );
+      }
       let offset = 0;
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const next = offset + (node.textContent?.length ?? 0);
         if (offset <= start && start < next)
           range.setStart(node, start - offset);
-        if (start >= 0 && end <= next) {
+        if (end <= next) {
           range.setEnd(node, end - offset);
           if (select) {
             const selection = window.getSelection();
@@ -101,9 +108,9 @@ export function richTextPoint(
         }
         offset = next;
       }
-      throw new Error(`Could not find text "${targetText}"`);
+      throw new Error("The editor has no text");
     },
-    { targetText: text, select },
+    { startText: text, endText, select },
   );
 }
 

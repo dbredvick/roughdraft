@@ -1680,6 +1680,264 @@ test.describe("CriticMarkup review flows", () => {
     );
   });
 
+  test.describe("suggestions inside text a comment covers", () => {
+    const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
+    const read = () => readProjectFile(projectDir, "commented.md");
+    /** The file with each item's details cut down to its id. */
+    const text = () =>
+      read().replace(/\{id="(\w+)" by="user" at="[^"]+"[^}]*\}/g, "{$1}");
+    const open = async (page: Page, markdown: string) => {
+      const filePath = writeProjectFile(projectDir, "commented.md", markdown);
+      await openMarkdownFile(page, filePath, "rich-text");
+      return filePath;
+    };
+    // The browser reports a new selection a moment after a key moves it, and
+    // the editor can undo a move it hasn't heard about. The menu follows the
+    // editor's own selection, so wait for it before pressing the next key.
+    const select = async (page: Page, words: string, lastWords?: string) => {
+      await selectRichText(page, words, lastWords);
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeVisible();
+    };
+    const placeCaretAfter = async (page: Page, words: string) => {
+      await select(page, words);
+      await page.keyboard.press("ArrowRight");
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeHidden();
+    };
+    const expectHealthy = async (filePath: string) => {
+      expect(read().match(/id="c1"/g)).toHaveLength(1);
+      expect(await runCli(["doctor", filePath])).toBe(0);
+    };
+
+    test("writes the comment once when text is inserted @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `{==Use one two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+      );
+      await placeCaretAfter(page, "one");
+      await page.keyboard.type("s");
+
+      await expect.poll(read).toContain("{++s++}");
+      expect(text()).toBe(
+        "{==Use one{++s++}{s1} two three.==}{>>Why?<<}{c1}\n",
+      );
+      await expectHealthy(filePath);
+
+      // The comment is about the sentence, so it stays out of the suggestion.
+      await expect(page.getByTestId("document-review-rail")).toContainText(
+        "Why?",
+      );
+      await expect(page.getByTestId("suggestion-thread-s1")).not.toContainText(
+        "Why?",
+      );
+    });
+
+    test("keeps a replacement a replacement after a reload @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `{==Use one two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+      );
+      await select(page, "two");
+      await page.keyboard.type("2");
+
+      await expect.poll(read).toContain("s1");
+      expect(text()).toBe(
+        "{==Use one {~~two~>2~~}{s1} three.==}{>>Why?<<}{c1}\n",
+      );
+      await expectHealthy(filePath);
+
+      await page.reload();
+      const suggestion = page.getByTestId("suggestion-thread-s1");
+      await expect(suggestion).toContainText("Replace:");
+      await expect(suggestion).toContainText("two");
+      await expect(suggestion).toContainText("2");
+    });
+
+    test("writes the comment once when text is pasted or suggested from the menu @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `{==Use one two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+      );
+      const editor = richTextEditor(page);
+      await select(page, "one");
+      await editor.evaluate((element) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "1");
+        element.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true }),
+        );
+      });
+      await expect.poll(read).toContain("{~~one~>1~~}");
+
+      await selectRichText(page, "three");
+      await editor.getByText("three.").click({ button: "right" });
+      await page
+        .getByTestId("editor-context-menu-action-suggest-replacement")
+        .click();
+      const rail = page.getByTestId("document-review-rail");
+      await rail.getByTestId("draft-suggestion-editor").fill("3");
+      await rail.getByTestId("draft-suggestion-action-apply").click();
+
+      await expect.poll(read).toContain("s2");
+      expect(text()).toBe(
+        "{==Use {~~one~>1~~}{s1} two {~~three~>3~~}{s2}.==}{>>Why?<<}{c1}\n",
+      );
+      await expectHealthy(filePath);
+    });
+
+    test("keeps two comments on their own words when a replacement crosses them @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `{==Use one two==}{>>Why?<<}{id="c1" ${by}} {==three four.==}{>>How?<<}{id="c2" ${by}}\n`,
+      );
+      await select(page, "two", "three");
+      await page.keyboard.type("23");
+
+      await expect.poll(read).toContain("~>23~~}");
+      expect(text()).toBe(
+        "{==Use one {--two--}{s1}==}{>>Why?<<}{c1} {=={~~three~>23~~}{s2} four.==}{>>How?<<}{c2}\n",
+      );
+      await expectHealthy(filePath);
+
+      await page.reload();
+      await expect(page.getByTestId("suggestion-thread-s1")).toContainText(
+        "two",
+      );
+      await expect(page.getByTestId("suggestion-thread-s2")).toContainText(
+        "Replace:",
+      );
+      const rail = page.getByTestId("document-review-rail");
+      await expect(rail.getByText("Why?")).toHaveCount(1);
+      await expect(rail.getByText("How?")).toHaveCount(1);
+    });
+
+    test("puts two comments back on their own words when a replacement through both is rejected @smoke", async ({
+      page,
+    }) => {
+      const original =
+        "{==Use one two==}{>>Why?<<}{c1} {==three four.==}{>>How?<<}{c2}\n";
+      const filePath = await open(
+        page,
+        original.replace(/\{(c\d)\}/g, `{id="$1" ${by}}`),
+      );
+      await select(page, "two", "four.");
+      await page.keyboard.type("X");
+
+      await expect.poll(read).toContain("~>X~~}");
+      expect(text()).toBe(
+        "{==Use one {--two--}{s1}==}{>>Why?<<}{c1} {~~three four.~>X~~}{s2}{>>How?<<}{c2}\n",
+      );
+      await expectHealthy(filePath);
+
+      await page.reload();
+      for (const id of ["s2", "s1"]) {
+        await page.getByTestId(`comment-rail-${id}-action-reject`).click();
+        await expect.poll(read).not.toContain(`id="${id}"`);
+      }
+      expect(text()).toBe(original);
+      await expectHealthy(filePath);
+    });
+
+    for (const { way, target, part } of [
+      { way: "within it", target: "here", part: 0 },
+      { way: "out of it", target: "there", part: 1 },
+    ]) {
+      test(`writes the comment once when a word is dragged ${way} @smoke`, async ({
+        page,
+      }) => {
+        const filePath = await open(
+          page,
+          `{==Use this word right here.==}{>>Why?<<}{id="c1" ${by}}\n\nPut it there.\n`,
+        );
+        await dragWord(page, await richTextPoint(page, target));
+        await expect.poll(read).toContain("{++word++}");
+
+        // Which letters it lands between depends on the font.
+        const dropped = /(?<=\w){\+\+word\+\+}{s2}(?=\w)/;
+        expect(text().split("==}")[part]).toMatch(dropped);
+        expect(text().replace(dropped, "")).toBe(
+          "{==Use this {--word--}{s1} right here.==}{>>Why?<<}{c1}\n\nPut it there.\n",
+        );
+        await expectHealthy(filePath);
+      });
+    }
+
+    test("keeps the comment apart from a suggestion in it in a narrow window @smoke", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const filePath = await open(
+        page,
+        `{==Use one {~~two~>twelve~~}{id="s1" ${by}} three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+      );
+      const box = page.getByTestId("document-comment-fallback");
+      const tap = async (word: string) => {
+        const { x, y } = await richTextPoint(page, word);
+        await page.mouse.click(x, y);
+      };
+
+      await tap("one");
+      await expect(box).toContainText("Why?");
+      await expect(box).not.toContainText("Replace:");
+
+      await tap("twelve");
+      await expect(box).toContainText("Replace:");
+      await box.getByTestId("comment-banner-s1-action-reply").click();
+      await expect(box.getByTestId("comment-banner-c2-editor")).toBeFocused();
+      await page.keyboard.type("Agreed.");
+      await box.getByTestId("comment-banner-c2-action-save").click();
+
+      await expect.poll(read).toContain("Agreed.");
+      expect(text()).toBe(
+        "{==Use one {~~two~>twelve~~}{s1}{>>Agreed.<<}{c2} three.==}{>>Why?<<}{c1}\n",
+      );
+      await expectHealthy(filePath);
+    });
+
+    test("writes the comment once when a suggestion in it gets a reply @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `{==Use one {++two++}{id="s1" ${by}} three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+      );
+      await page.getByTestId("comment-rail-s1-action-reply").click();
+      await page.getByTestId("comment-rail-c2-editor").fill("Agreed.");
+      await page.getByTestId("comment-rail-c2-action-save").click();
+
+      await expect.poll(read).toContain("Agreed.");
+      expect(text()).toBe(
+        "{==Use one {++two++}{s1}{>>Agreed.<<}{c2} three.==}{>>Why?<<}{c1}\n",
+      );
+      expect(read()).toMatch(/id="c2"[^}]* re="s1"/);
+      await expectHealthy(filePath);
+
+      await page.reload();
+      const rail = page.getByTestId("document-review-rail");
+      await expect(rail.getByText("Why?")).toHaveCount(1);
+      await expect(rail.getByText("Agreed.")).toHaveCount(1);
+
+      await placeCaretAfter(page, "Use");
+      await page.keyboard.type("!");
+      await expect.poll(read).toContain("{++!++}");
+      expect(text()).toBe(
+        "{==Use{++!++}{s2} one {++two++}{s1}{>>Agreed.<<}{c2} three.==}{>>Why?<<}{c1}\n",
+      );
+      await expectHealthy(filePath);
+    });
+  });
+
   test("animates the document layout when the review rail appears and disappears @smoke", async ({
     page,
   }) => {

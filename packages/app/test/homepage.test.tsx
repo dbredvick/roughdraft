@@ -379,6 +379,24 @@ describe("Homepage", () => {
     expect(document.body.textContent).toContain("Copied");
   });
 
+  it("stops the Copied label's timer when the homepage closes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await renderHomepage(root);
+      await click(getByTestId(container, "homepage-install-button"));
+      await click(getByTestId(document.body, "homepage-copy-prompt-button"));
+      expect(document.body.textContent).toContain("Copied");
+
+      await act(async () => root.unmount());
+
+      // The dialog's own short timers finish; the label's would still be waiting.
+      vi.advanceTimersByTime(1000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("explains the plan-review workflow with scrolling steps and a sticky visual", async () => {
     await renderHomepage(root);
 
