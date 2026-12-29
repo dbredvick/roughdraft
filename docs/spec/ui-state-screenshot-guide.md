@@ -49,7 +49,7 @@ Create these under `.context/ui-state-fixtures/` when a capture run needs stable
 ### Plain Document
 ```markdown
 # Plain document
-Paragraph with **bold**, [link](https://example.com), `inline code`.
+Paragraph with **bold**, [link](https://example.com), `inline code`, [`linked code`](https://example.com/code), and a [![badge](./badge.svg)](https://example.com/badge) in the line.
 
 - [ ] Task
 - [x] Done
@@ -190,7 +190,7 @@ comments:
 | Remote | Disconnected banner | Drop remote session connection | `role=alert`, `aria-label="Remote session disconnected"` | Best captured with backend mocking. |
 | Editor | Selection menu | Select text in rich editor | `selection-menu` | Capture formatting buttons and comment/suggestion actions. |
 | Editor | Selection menu on suggestion | Select existing suggestion text | `selection-menu-action-accept-suggestion`, `selection-menu-action-reject-suggestion` | Requires review fixture. |
-| Editor | Link popover | Click a link or choose Link from selection menu | `link-popover`, `link-url-input`, `link-action-open`, `link-action-delete` | Use the plain fixture link. |
+| Editor | Link popover | Click a link or choose Link from selection menu | `link-popover`, `link-url-input`, `link-action-open`, `link-action-delete` | Use the plain fixture link, then the linked code and the linked badge. Linked code takes the link color, and the badge stays inside its line. |
 | Editor | Context menu | Right-click in rich editor | `editor-context-menu` | Capture comment, suggestion, paste, and paste-markdown actions. |
 | Review rail | Comments | Open review fixture in rich mode | `document-review-rail`, `comment-thread-root` | Thread containers use `data-comment-thread-container="true"`. |
 | Review rail | Suggestions | Open review fixture in rich mode | `suggestion-thread-s1`, `suggestion-thread-s2`, `suggestion-thread-s3` | Thread containers use `data-suggestion-thread-container="true"`. |
