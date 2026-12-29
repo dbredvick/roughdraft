@@ -672,6 +672,13 @@ test.describe("CriticMarkup review flows", () => {
       .poll(async () => Math.abs((await secondTop()) + showing - openedAt))
       .toBeLessThan(2);
 
+    // A tap can open the next card before the editor sees the selection
+    // change. Keep the caret on the first suggestion to exercise that order.
+    await second.evaluate((el) =>
+      el.addEventListener("mousedown", (event) => event.preventDefault(), {
+        once: true,
+      }),
+    );
     await second.click({ position: { x: 20, y: 3 } });
     await expect(box).toContainText("lunch 21.");
     expect(await boxTop(), "both cards are as tall").toBe(openedAt);
@@ -795,22 +802,38 @@ test.describe("CriticMarkup review flows", () => {
     await expect(box).toContainText("Who pays?");
   });
 
-  for (const { place, text } of [
+  for (const { place, text, resizeOnFocus } of [
     { place: "mid-document", text: "Section 20" },
     { place: "on the last line", text: "The last words." },
+    {
+      place: "as the box takes focus",
+      text: "The last words.",
+      resizeOnFocus: true,
+    },
   ]) {
     test(`keeps the comment box and its text above a phone's keyboard ${place} @smoke`, async ({
       page,
     }) => {
       // No desktop browser shows a keyboard, so stand in for what a phone reports.
-      await page.addInitScript(() => {
-        const viewport = Object.assign(new EventTarget(), {
-          height: 844,
-          offsetTop: 0,
-          scale: 1,
-        });
-        Object.defineProperty(window, "visualViewport", { value: viewport });
-      });
+      const visibleHeight = 420;
+      await page.addInitScript(
+        (heightOnFocus) => {
+          const viewport = Object.assign(new EventTarget(), {
+            height: 844,
+            offsetTop: 0,
+            scale: 1,
+          });
+          Object.defineProperty(window, "visualViewport", { value: viewport });
+          if (heightOnFocus) {
+            document.addEventListener("focusin", (event) => {
+              if (!(event.target instanceof HTMLTextAreaElement)) return;
+              viewport.height = heightOnFocus;
+              viewport.dispatchEvent(new Event("resize"));
+            });
+          }
+        },
+        resizeOnFocus ? visibleHeight : null,
+      );
       const sections = Array.from(
         { length: 40 },
         (_, index) => `## Section ${index + 1}\n`,
@@ -826,7 +849,6 @@ test.describe("CriticMarkup review flows", () => {
       const target = richTextEditor(page).getByText(text, { exact: true });
       const lastLine = richTextEditor(page).getByText("The last words.");
       const box = page.getByTestId("document-comment-fallback");
-      const visibleHeight = 420;
       const expectAboveBox = (locator: Locator) =>
         expect(async () => {
           const textBox = await locator.boundingBox();
@@ -842,6 +864,7 @@ test.describe("CriticMarkup review flows", () => {
           ).toBeLessThanOrEqual(visibleHeight);
         }).toPass({ timeout: 5_000 });
 
+      await richTextEditor(page).focus();
       await target.evaluate((element) =>
         element.scrollIntoView({ block: "center" }),
       );
@@ -849,12 +872,14 @@ test.describe("CriticMarkup review flows", () => {
       await page.getByTestId("selection-menu-action-comment").click();
       await expect(page.getByTestId("comment-banner-c1-editor")).toBeFocused();
 
-      await page.evaluate((height) => {
-        const viewport = window.visualViewport;
-        if (!viewport) throw new Error("No visual viewport");
-        Object.assign(viewport, { height });
-        viewport.dispatchEvent(new Event("resize"));
-      }, visibleHeight);
+      if (!resizeOnFocus) {
+        await page.evaluate((height) => {
+          const viewport = window.visualViewport;
+          if (!viewport) throw new Error("No visual viewport");
+          Object.assign(viewport, { height });
+          viewport.dispatchEvent(new Event("resize"));
+        }, visibleHeight);
+      }
       await expectAboveBox(target);
 
       // Long enough that the box reaches its full height.
