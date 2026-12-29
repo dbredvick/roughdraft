@@ -137,6 +137,37 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("rich-text edits leave resolved feedback resolved on disk @smoke", async ({
+    page,
+  }) => {
+    const details =
+      'by="user" at="2026-12-28T10:00:00.000Z" status="resolved" resolved="Now three."';
+    const comment = `{==five==}{>>Why?<<}{id="c1" ${details}}`;
+    const suggestion = `{++per room++}{id="s1" ${details}}`;
+    const filePath = writeProjectFile(
+      projectDir,
+      "resolved.md",
+      `# Limits\n\nCap at ${comment} people ${suggestion}.\n`,
+    );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await editor.getByRole("heading", { name: "Limits" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" for rooms");
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "resolved.md"))
+      .toContain("for rooms");
+    expect(readProjectFile(projectDir, "resolved.md")).toContain(
+      `Cap at ${comment} people ${suggestion}.`,
+    );
+
+    logE2eEvent("markdown-roundtrip.resolved-preserved", {
+      file: "resolved.md",
+    });
+  });
+
   test("manual save shortcut flushes rich-text edits to disk", async ({
     page,
   }) => {

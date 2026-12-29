@@ -13,6 +13,7 @@ import {
   getCommentDescendantIds,
 } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
+import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 
 function readMarkdownFixture(name: string): string {
   return `${fs
@@ -172,6 +173,115 @@ describe("CriticMarkup comments", () => {
         parentCommentId: null,
       });
       expect(reopened.get("c2"), `saved as:\n${saved}`).toMatchObject(reply);
+    });
+  });
+
+  describe("when a document with resolved feedback is edited and saved", () => {
+    const at = 'by="user" at="2026-12-28T10:00:00.000Z"';
+    const yamlRoot = [
+      "    by: user",
+      '    at: "2026-12-28T10:00:00.000Z"',
+      "    status: resolved",
+      "    resolved: Now three.",
+    ];
+    const yamlReply = [
+      "  c2:",
+      "    body: Agreed.",
+      "    by: AI",
+      '    at: "2026-12-28T10:05:00.000Z"',
+      "    re: c1",
+      "",
+    ];
+
+    function typeAndSave(markdown: string): string {
+      const { doc, comments, frontmatter, endmatter } =
+        criticMarkdownToEditorState(markdown);
+      const editor = new Editor({
+        extensions: createEditorExtensions(""),
+        content: doc,
+      });
+
+      try {
+        editor.commands.insertContentAt(1, "Edited. ");
+        return editorStateToCriticMarkdown(editor.getJSON(), comments, {
+          frontmatter,
+          endmatter,
+        });
+      } finally {
+        editor.destroy();
+      }
+    }
+
+    // The status an agent reads when it picks the file back up.
+    function agentStatus(markdown: string, id: string) {
+      return extractRoughdraftReviewIndex(markdown).items.find(
+        (item) => item.id === id,
+      )?.status;
+    }
+
+    it.each([
+      {
+        name: "a comment with inline details",
+        id: "c1",
+        input: `Cap at {==five==}{>>Why?<<}{id="c1" ${at} status="resolved" resolved="Now three."} per room.\n`,
+      },
+      {
+        name: "a comment with YAML details",
+        id: "c1",
+        input: [
+          "Cap at {==five==}{>>Why?<<}{#c1} per room.",
+          "",
+          "---",
+          "comments:",
+          "  c1:",
+          ...yamlRoot,
+          "",
+        ].join("\n"),
+      },
+      {
+        name: "a comment with inline details and a YAML reply",
+        id: "c1",
+        input: [
+          `Cap at {==five==}{>>Why?<<}{id="c1" ${at} status="resolved" resolved="Now three."} per room.`,
+          "",
+          "---",
+          "comments:",
+          ...yamlReply,
+        ].join("\n"),
+      },
+      {
+        name: "a suggestion with inline details",
+        id: "s1",
+        input: `Cap at {++five++}{id="s1" ${at} status="resolved" resolved="Now three."} per room.\n`,
+      },
+    ])("keeps $name resolved, with its summary", ({ id, input }) => {
+      expect(agentStatus(input, id)).toBe("resolved");
+
+      const saved = typeAndSave(input);
+
+      expect(saved).toContain("Edited. ");
+      expect(agentStatus(saved, id), `saved as:\n${saved}`).toBe("resolved");
+      expect(saved).toContain("Now three.");
+      expect(agentStatus(typeAndSave(saved), id)).toBe("resolved");
+    });
+
+    it("keeps a comment inside a code block resolved", () => {
+      const saved = typeAndSave(
+        `Run this.\n\n\`\`\`ts\n{==open()==}{>>Why?<<}{id="c1" ${at} status="resolved"}\n\`\`\`\n`,
+      );
+
+      // The review index skips code blocks, so read the saved file itself.
+      expect(saved).toContain(
+        `{==open()==}{>>Why?<<}{id="c1" ${at} status="resolved"}`,
+      );
+    });
+
+    it("leaves an open comment open and its details untouched", () => {
+      const comment = `{==five==}{>>Why?<<}{id="c1" ${at}}`;
+
+      expect(typeAndSave(`Cap at ${comment} per room.\n`)).toBe(
+        `Edited. Cap at ${comment} per room.\n`,
+      );
     });
   });
 
