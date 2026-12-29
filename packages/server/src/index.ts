@@ -37,7 +37,11 @@ import {
   resolveBindHosts,
 } from "./network.js";
 import { serveLiveEvents } from "./live-events.js";
-import { updateMarkdownFile, withMarkdownFileLock } from "./markdown-review.js";
+import {
+  openMarkdownFeedback,
+  updateMarkdownFile,
+  withMarkdownFileLock,
+} from "./markdown-review.js";
 import { ReviewEventQueue } from "./review-events.js";
 import { resolveUpdateStatus } from "./update-status.js";
 
@@ -836,6 +840,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       version: fileVersionFromFile(target.absolutePath),
       summary: index.summary,
       overallComment,
+      feedback: openMarkdownFeedback(index),
     });
 
     res.status(201).json(result);
@@ -891,9 +896,9 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       clearInterval(keepAlive);
       res.end(JSON.stringify(result));
       if (!(await flushed)) return false;
-      const round = result.events.at(-1)?.round;
-      if (round !== undefined) {
-        markHtmlReviewReceived(target.absolutePath, round);
+      const review = result.events.at(-1);
+      if (review?.format === "html-artifact" && review.round !== undefined) {
+        markHtmlReviewReceived(target.absolutePath, review.round);
       }
       return result.events.length > 0;
     };

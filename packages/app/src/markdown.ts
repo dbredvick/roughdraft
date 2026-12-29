@@ -137,9 +137,12 @@ function decodeDetailsSource(encoded: string | null): DetailsSource {
 }
 
 const detailsStartPattern = /^ {0,3}(?=<details[\s>])/i;
-/** Text where a tag is only an example: fences, comments, code, `\\<details>`. */
+/**
+ * Text where a tag is only an example: fences, comments and the code they
+ * quote, code, `\\<details>`.
+ */
 const literalTextPattern =
-  /\n[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*(?<fence>`{3,}|~{3,})[^\n]*(?:\n[^\n]*)*?\n[ \t>]*\k<fence>[`~]*[ \t]*(?=\n|$)|\{>>[\s\S]*?<<\}|<!--[\s\S]*?-->|(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|<))[\s\S])*?(?<!`)\k<ticks>(?!`)|(?<!\\)(?:\\\\)*\\<(?=\/?details)/;
+  /\n[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*(?<fence>`{3,}|~{3,})[^\n]*(?:\n[^\n]*)*?\n[ \t>]*\k<fence>[`~]*[ \t]*(?=\n|$)|\{>>[\s\S]*?<<\}(?:\{(?:[^"}\n]|"(?:\\.|[^"\\\n])*")*\})?|<!--[\s\S]*?-->|(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|<))[\s\S])*?(?<!`)\k<ticks>(?!`)|(?<!\\)(?:\\\\)*\\<(?=\/?details)/;
 const detailsTagPattern = new RegExp(
   `${literalTextPattern.source}|<(?<slash>/?)(?<tag>details|summary)(?=[\\s>])(?:"[^"]*"|'[^']*'|[^'">])*>`,
   "gi",
