@@ -52,8 +52,10 @@ export function CommentDock({
         previousTop = null;
         return;
       }
-      const { top: boxTop, bottom: boxBottom } = box.getBoundingClientRect();
-      const uncoveredTo = previousTop ?? boxBottom;
+      const { top: boxTop } = box.getBoundingClientRect();
+      // On opening, the keyboard may already cover the text. Only later
+      // resizes should ignore text the reader has scrolled out of view.
+      const uncoveredTo = previousTop ?? Number.POSITIVE_INFINITY;
       previousTop = boxTop;
       if (boxTop >= uncoveredTo) return;
 
