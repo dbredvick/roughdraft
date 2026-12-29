@@ -1773,6 +1773,17 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     criticChanges.find(({ commentIds }) =>
       commentIds.some((commentId) => activeTextCommentIds.includes(commentId)),
     );
+  const suggestionId = dockedSuggestion?.changeId;
+  const commentId = activeStandaloneCommentIds[0];
+  const getThreadRange = useCallback(
+    (currentEditor: Editor) => {
+      if (suggestionId)
+        return getCriticChangeRange(currentEditor, suggestionId);
+      if (commentId) return findCommentRange(currentEditor, commentId);
+      return null;
+    },
+    [suggestionId, commentId],
+  );
   const updateDraftSuggestionText = (text: string) => {
     setDraftSuggestion((current) => (current ? { ...current, text } : current));
   };
@@ -1915,9 +1926,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             <CommentDock
               className={narrowOnlyClass}
               editor={editor}
-              activeThread={
-                dockedSuggestion?.changeId ?? activeStandaloneCommentIds[0]
-              }
+              getThreadRange={getThreadRange}
               open={
                 Boolean(draftSuggestion || dockedSuggestion) ||
                 activeStandaloneCommentIds.length > 0

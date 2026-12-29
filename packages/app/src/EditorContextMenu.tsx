@@ -19,6 +19,7 @@ import {
   List,
   ListOrdered,
   MessageSquarePlus,
+  PencilLine,
   Quote,
   Trash2,
   X,
@@ -27,6 +28,7 @@ import {
   getAddCommentShortcutLabel,
   matchesAddCommentShortcut,
 } from "./comment-shortcuts";
+import { Button } from "./components/ui/button";
 import {
   Tooltip,
   TooltipContent,
@@ -59,15 +61,19 @@ interface MenuPosition {
 }
 
 interface SelectionActionPosition {
-  left: number;
-  top: number;
+  rect: DOMRect;
+  touch: boolean;
+  narrow: boolean;
+}
+
+function keepInside(start: number, size: number, available: number) {
+  return Math.max(MENU_MARGIN, Math.min(start, available - size - MENU_MARGIN));
 }
 
 interface LinkPopoverState {
   href: string;
   rawHref: string;
-  left: number;
-  top: number;
+  target: HTMLAnchorElement | Range;
   existingLink: boolean;
   focusInput: boolean;
 }
@@ -255,6 +261,7 @@ export function EditorContextMenu({
     }
   }, [selectionMenuVisible, selectionActionPosition, renderedSelectionMenu]);
   const menuRef = useRef<HTMLDivElement>(null);
+  const selectionMenuRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const linkPopoverRef = useRef<HTMLDivElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
@@ -315,8 +322,6 @@ export function EditorContextMenu({
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!position || !menu) return;
-    const keepInside = (start: number, size: number, available: number) =>
-      Math.max(MENU_MARGIN, Math.min(start, available - size - MENU_MARGIN));
     menu.style.left = `${keepInside(position.x, menu.offsetWidth, window.innerWidth)}px`;
     menu.style.top = `${keepInside(position.y, menu.offsetHeight, window.innerHeight)}px`;
   }, [position]);
@@ -354,16 +359,76 @@ export function EditorContextMenu({
       return;
     }
 
-    const containerRect = container.getBoundingClientRect();
-    const nextLeft =
-      boundingRect.left + boundingRect.width / 2 - containerRect.left;
-    const nextTop = boundingRect.top - containerRect.top - 14;
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop ?? 0;
+    if (
+      boundingRect.bottom < top ||
+      boundingRect.top > top + (viewport?.height ?? window.innerHeight)
+    ) {
+      setSelectionActionPosition(null);
+      return;
+    }
 
     setSelectionActionPosition({
-      left: nextLeft,
-      top: nextTop,
+      rect: boundingRect,
+      touch: navigator.maxTouchPoints > 0,
+      narrow: window.innerWidth < 1100,
     });
   }, [editor, onSuggestInsertion]);
+
+  useLayoutEffect(() => {
+    const menu = selectionMenuRef.current;
+    const container = containerRef.current;
+    if (!menu || !container || !renderedSelectionMenu) return;
+
+    const { rect, touch } = renderedSelectionMenu;
+    const viewport = window.visualViewport;
+    const width = viewport?.width ?? window.innerWidth;
+    const height = viewport?.height ?? window.innerHeight;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+    const containerRect = container.getBoundingClientRect();
+
+    // Measure the full menu, independent of its zoom-in animation. Leave room
+    // for the native cut/copy menu and selection handles on touch screens.
+    menu.style.maxWidth = `${width - 2 * MENU_MARGIN}px`;
+    menu.style.maxHeight = `${height - 2 * MENU_MARGIN}px`;
+    const gap = touch ? 64 : 14;
+    const above = rect.top - top;
+    const below = top + height - rect.bottom;
+    const placeAbove =
+      above >= menu.offsetHeight + gap + MENU_MARGIN || above >= below;
+    const x = rect.left - left + (rect.width - menu.offsetWidth) / 2;
+    const y = placeAbove
+      ? above - gap - menu.offsetHeight
+      : rect.bottom - top + gap;
+    menu.style.left = `${left + keepInside(x, menu.offsetWidth, width) - containerRect.left}px`;
+    menu.style.top = `${top + keepInside(y, menu.offsetHeight, height) - containerRect.top}px`;
+    menu.style.transformOrigin = placeAbove ? "bottom" : "top";
+  }, [renderedSelectionMenu]);
+
+  // Follow the link without resetting the URL draft when the page moves.
+  const linkTarget = linkPopoverState?.target;
+  const positionLinkPopover = useCallback(() => {
+    const popover = linkPopoverRef.current;
+    if (!popover || !linkTarget) return;
+
+    const rect = linkTarget.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const width = viewport?.width ?? window.innerWidth;
+    const height = viewport?.height ?? window.innerHeight;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+
+    popover.style.maxWidth = `${width - 2 * MENU_MARGIN}px`;
+    const x = rect.left - left + (rect.width - popover.offsetWidth) / 2;
+    const above = rect.top - top - 12 - popover.offsetHeight;
+    const y = above >= MENU_MARGIN ? above : rect.bottom - top + 12;
+    popover.style.left = `${left + keepInside(x, popover.offsetWidth, width)}px`;
+    popover.style.top = `${top + keepInside(y, popover.offsetHeight, height)}px`;
+  }, [linkTarget]);
+
+  useLayoutEffect(positionLinkPopover, [positionLinkPopover]);
 
   const updateLinkPopover = useCallback(() => {
     setLinkPopoverState((current) => {
@@ -394,20 +459,11 @@ export function EditorContextMenu({
         resolveLinkUrl,
         (editor.getAttributes("link").href as string | null) || anchor.href,
       );
-      const next = {
-        ...current,
-        href,
-        rawHref,
-        left: rect.left + rect.width / 2,
-        top: rect.top - 12,
-      };
-
-      return next.href === current.href &&
-        next.rawHref === current.rawHref &&
-        next.left === current.left &&
-        next.top === current.top
+      return href === current.href &&
+        rawHref === current.rawHref &&
+        anchor === current.target
         ? current
-        : next;
+        : { ...current, href, rawHref, target: anchor };
     });
   }, [backend, editor, resolveLinkUrl]);
 
@@ -453,8 +509,7 @@ export function EditorContextMenu({
       setLinkPopoverState({
         href,
         rawHref,
-        left: rect.left + rect.width / 2,
-        top: rect.top - 12,
+        target: anchor,
         existingLink: true,
         focusInput: false,
       });
@@ -489,8 +544,7 @@ export function EditorContextMenu({
         rawHref || "https://",
       ),
       rawHref,
-      left: rect.left + rect.width / 2,
-      top: rect.top - 12,
+      target: range.cloneRange(),
       existingLink: false,
       focusInput: true,
     });
@@ -503,7 +557,7 @@ export function EditorContextMenu({
       const nextHref = nextValue.trim();
 
       if (!nextHref) {
-        editor.chain().focus().unsetLink().run();
+        editor.commands.unsetLink();
         setLinkPopoverState(null);
         return;
       }
@@ -515,9 +569,10 @@ export function EditorContextMenu({
         return;
       }
 
+      // Focusing inside this transaction fires input blur synchronously on
+      // mobile, which would apply the same URL again before dispatch.
       editor
         .chain()
-        .focus()
         .extendMarkRange("link")
         .setMark("link", {
           href: resolveEditableLinkTarget(
@@ -583,6 +638,7 @@ export function EditorContextMenu({
       requestAnimationFrame(() => {
         updateSelectionActionPosition();
         updateLinkPopover();
+        positionLinkPopover();
       });
     };
 
@@ -616,6 +672,8 @@ export function EditorContextMenu({
     editor.on("blur", clearSelectionAction);
     document.addEventListener("selectionchange", handleSelectionChange);
     document.addEventListener("keydown", handleKeyDown, true);
+    window.visualViewport?.addEventListener("resize", schedulePositionUpdate);
+    window.visualViewport?.addEventListener("scroll", schedulePositionUpdate);
     window.addEventListener("resize", schedulePositionUpdate);
     window.addEventListener("scroll", schedulePositionUpdate, true);
 
@@ -628,10 +686,24 @@ export function EditorContextMenu({
       editor.off("blur", clearSelectionAction);
       document.removeEventListener("selectionchange", handleSelectionChange);
       document.removeEventListener("keydown", handleKeyDown, true);
+      window.visualViewport?.removeEventListener(
+        "resize",
+        schedulePositionUpdate,
+      );
+      window.visualViewport?.removeEventListener(
+        "scroll",
+        schedulePositionUpdate,
+      );
       window.removeEventListener("resize", schedulePositionUpdate);
       window.removeEventListener("scroll", schedulePositionUpdate, true);
     };
-  }, [editor, onAddComment, updateLinkPopover, updateSelectionActionPosition]);
+  }, [
+    editor,
+    onAddComment,
+    positionLinkPopover,
+    updateLinkPopover,
+    updateSelectionActionPosition,
+  ]);
 
   useEffect(() => {
     if (!linkPopoverState) return;
@@ -740,16 +812,13 @@ export function EditorContextMenu({
       {children}
       {renderedSelectionMenu ? (
         <div
-          className="absolute z-30 -translate-x-1/2 -translate-y-full"
-          style={{
-            left: renderedSelectionMenu.left,
-            top: renderedSelectionMenu.top,
-          }}
+          ref={selectionMenuRef}
+          className="absolute top-0 left-0 z-30 w-max"
         >
           <div
             data-testid="selection-menu"
             data-state={selectionMenuVisible ? "open" : "closed"}
-            className="w-max max-w-[calc(100vw-2rem)] origin-bottom rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 p-2 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl duration-150 ease-out data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-85 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-85"
+            className="max-h-[inherit] overflow-y-auto [transform-origin:inherit] rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 p-2 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl duration-150 ease-out data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-85 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-85"
             onMouseDown={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -859,27 +928,43 @@ export function EditorContextMenu({
                 </button>
               </div>
             ) : null}
-            <button
-              type="button"
-              data-testid="selection-menu-action-comment"
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#E8E3DB] px-3 py-2 text-left text-sm font-bold text-black shadow-[inset_0_1px_0_rgba(255,251,245,0.72)] transition hover:bg-[#ded8ce] focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600 disabled:cursor-not-allowed disabled:opacity-40"
-              disabled={
-                !onAddComment || !editor || !selectsText(editor.state.selection)
-              }
-              onMouseDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
-              onClick={() => {
-                onAddComment?.();
-                setSelectionActionPosition(null);
-              }}
-            >
-              <span className="inline-flex items-center gap-2">
+            <div className="mt-2 flex gap-1.5">
+              <Button
+                type="button"
+                data-testid="selection-menu-action-comment"
+                className="h-auto flex-1 gap-2 rounded-xl bg-[#E8E3DB] px-3 py-2 text-sm font-bold text-black shadow-[inset_0_1px_0_rgba(255,251,245,0.72)] hover:bg-[#ded8ce] dark:bg-slate-700 dark:text-slate-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] dark:hover:bg-slate-600"
+                disabled={
+                  !onAddComment ||
+                  !editor ||
+                  !selectsText(editor.state.selection)
+                }
+                onClick={() => {
+                  onAddComment?.();
+                  setSelectionActionPosition(null);
+                }}
+              >
                 <MessageSquarePlus className="size-4.5" />
-                <span>Comment</span>
-              </span>
-            </button>
+                Comment
+              </Button>
+              {(renderedSelectionMenu.narrow || renderedSelectionMenu.touch) &&
+              onSuggestReplacement &&
+              !selectionMenuState.activeCriticChangeId ? (
+                <Button
+                  type="button"
+                  data-testid="selection-menu-action-suggest-replacement"
+                  aria-label="Suggest replacement"
+                  className="h-auto flex-1 gap-2 rounded-xl bg-emerald-600 px-3 py-2 text-sm font-bold text-white hover:bg-emerald-700 dark:bg-emerald-700 dark:hover:bg-emerald-800"
+                  disabled={!editor || !selectsText(editor.state.selection)}
+                  onClick={() => {
+                    onSuggestReplacement();
+                    setSelectionActionPosition(null);
+                  }}
+                >
+                  <PencilLine className="size-4.5" />
+                  Suggest
+                </Button>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : null}
@@ -887,11 +972,7 @@ export function EditorContextMenu({
         <div
           ref={linkPopoverRef}
           data-testid="link-popover"
-          className="fixed z-[220] flex -translate-x-1/2 -translate-y-full items-center rounded-[18px] border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 px-3 py-2 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl"
-          style={{
-            left: linkPopoverState.left,
-            top: linkPopoverState.top,
-          }}
+          className="fixed z-[220] flex w-max items-center rounded-[18px] border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-800/95 px-3 py-2 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:shadow-[0_18px_48px_rgba(0,0,0,0.4)] backdrop-blur-xl"
           onMouseDown={(event) => {
             event.stopPropagation();
           }}
@@ -925,18 +1006,18 @@ export function EditorContextMenu({
                 editor?.commands.focus();
               }
             }}
-            className="h-10 w-[22rem] border-0 bg-transparent px-2 text-[17px] text-slate-900 dark:text-slate-100 outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
+            className="h-10 min-w-0 w-[22rem] border-0 bg-transparent px-2 text-[17px] text-slate-900 dark:text-slate-100 outline-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
             placeholder="https://example.com"
             aria-label="Link URL"
             data-testid="link-url-input"
           />
           <div
-            className="mx-2 h-8 w-px bg-slate-200 dark:bg-slate-700"
+            className="mx-2 h-8 w-px shrink-0 bg-slate-200 dark:bg-slate-700"
             aria-hidden="true"
           />
           <button
             type="button"
-            className="inline-flex size-9 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:focus-visible:ring-slate-600"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:focus-visible:ring-slate-600"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               applyLink(linkDraft);
@@ -959,10 +1040,10 @@ export function EditorContextMenu({
           </button>
           <button
             type="button"
-            className="inline-flex size-9 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/40 hover:text-rose-600 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 dark:focus-visible:ring-rose-800"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/40 hover:text-rose-600 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 dark:focus-visible:ring-rose-800"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              editor?.chain().focus().unsetLink().run();
+              editor?.commands.unsetLink();
               closeLinkPopover();
             }}
             aria-label="Delete link"
