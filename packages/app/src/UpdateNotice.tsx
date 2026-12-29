@@ -60,7 +60,7 @@ export function UpdateNotice({ updateStatus }: UpdateNoticeProps) {
         </Button>
         <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
           {copied ? (
-            "Copied. Paste it into a terminal."
+            "Paste it into a terminal"
           ) : (
             <>
               Copies the update command

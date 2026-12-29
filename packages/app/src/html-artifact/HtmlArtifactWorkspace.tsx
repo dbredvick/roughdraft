@@ -886,7 +886,7 @@ export function HtmlArtifactWorkspace({
                 : "Waiting for an update"}
           </span>{" "}
           {submission === "saved"
-            ? "Your agent wasn’t waiting. Tell it you’re done and it will pick up your comments."
+            ? "Your agent wasn’t waiting. Tell it you’re done and it will pick up your review."
             : submission === "sent"
               ? "Your review was sent. The submitted draft stays here until your agent reopens the file."
               : "You’re viewing the approved draft."}

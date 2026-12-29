@@ -24,7 +24,7 @@ The plan opens in your browser. Press **C** and click anything to comment on it,
 
 Markdown review works as it does upstream, and it's still the better choice when you're editing the words themselves.
 
-To remove it, run `npm rm -g @dbredvick/roughdraft` and delete `plans-and-options-in-roughdraft` from `~/.claude/skills` and `~/.agents/skills`.
+To remove it, run `npm rm -g @dbredvick/roughdraft` and delete `plans-and-options-in-roughdraft` from `~/.claude/skills` and `~/.agents/skills`. If it went to `~/.local`, add `--prefix ~/.local` to that command and take the `# Roughdraft` lines out of your shell's startup file.
 
 ## Upstream Roughdraft
 
@@ -213,7 +213,7 @@ roughdraft-dev-roughdraft open /absolute/path/to/report.html
 - Choose **Comment** (or press `C`), then click the part of the page you want to comment on, or drag across the words you mean. Outside comment mode, select words as usual and click the **Comment** button that appears (or press `C`). The numbered pin follows the part or words as you scroll or resize, and quoted words stay highlighted. Select a pin to reply, resolve, or delete the thread.
 - In a wide window, choose **Desktop** (1280px), **Tablet** (820px), or **Mobile** (390px). Roughdraft keeps the layout you chose, even when it has to zoom out to fit beside the comments. The toolbar shows the zoom percentage when the page is scaled down. If a comment was made at a different width, click the width on its card to return to that layout. In a narrow window, the card tells you if the original width is too wide to restore.
 - Comments stay in `report.html.roughdraft.json` when the agent rewrites the HTML. If Roughdraft can't find a match for a pin, the thread stays in the comment list and goes back to the agent with the rest of the open feedback.
-- When you're ready to send feedback, click **I'm done** (or **Approve** if you made no changes). The waiting command prints the open threads.
+- When you're ready to send feedback, click **Send review** (or **Approve** if you have no open comments). The waiting command prints the open threads.
 
 ```text
 c1  <button> "Choose Pro"
@@ -251,7 +251,7 @@ doctor [path]      Diagnose setup or validate Markdown
 help agent         Print the agent setup prompt
 help criticmarkup  Show CriticMarkup examples
 help html          Explain HTML review and feedback
-agent-setup        Print the agent setup prompt
+agent-setup        Print the setup prompt, or --install the planning skill
 criticmarkup       Show CriticMarkup examples
 ```
 

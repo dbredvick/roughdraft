@@ -879,7 +879,9 @@ function printHelp(log: (message: string) => void) {
   log("  help criticmarkup  Show CriticMarkup examples");
   log("  help html          Explain HTML review and feedback");
   log("  help plan          How to write a plan as an HTML artifact");
-  log("  agent-setup        Print the agent setup prompt, or --install it");
+  log(
+    "  agent-setup        Print the setup prompt, or --install the planning skill",
+  );
   log("  criticmarkup       Show CriticMarkup examples");
   log("");
   log("Flags:");
@@ -1113,7 +1115,7 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("");
   log("When the review is complete:");
   log(
-    "  Click Send review (or Approve if you made no changes) to send feedback.",
+    "  Click Send review (or Approve if you have no open comments) to finish.",
   );
   log("  The waiting `roughdraft open` command prints the open threads.");
   log('    c1  <h3> "Stream it from the server"');
