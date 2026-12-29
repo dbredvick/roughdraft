@@ -277,6 +277,8 @@ type PageCardTestOptions = Partial<{
   selected: boolean;
   focusRequestKey: string | null;
   saveBlocked: boolean;
+  onLocalContentChange: (markdown: string) => void;
+  onDirtyStateChange: (dirty: boolean) => void;
 }>;
 
 type RenderedPageCard = {
@@ -324,6 +326,8 @@ async function renderPageCard(
       saveController = controller;
     },
     saveBlocked: options.saveBlocked ?? false,
+    onLocalContentChange: options.onLocalContentChange,
+    onDirtyStateChange: options.onDirtyStateChange,
   } as const;
 
   const render = async () => {
@@ -506,6 +510,32 @@ describe("PageCard editor integration", () => {
       expect.stringContaining("Start now"),
     );
     expect(rendered.onSaveStateChange.mock.calls.at(-1)?.[0]).toBe("saved");
+  });
+
+  it("marks typing dirty immediately but publishes only the final Markdown after a pause", async () => {
+    const onLocalContentChange = vi.fn();
+    const onDirtyStateChange = vi.fn();
+    const rendered = await renderPageCard({
+      onLocalContentChange,
+      onDirtyStateChange,
+    });
+    vi.useFakeTimers();
+
+    await insertTextAtEnd(rendered.getEditor(), " a");
+    expect(onDirtyStateChange).toHaveBeenCalledWith(true);
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    await insertTextAtEnd(rendered.getEditor(), "b");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(onLocalContentChange).not.toHaveBeenCalled();
+    expect(rendered.onSave).not.toHaveBeenCalled();
+
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    expect(onLocalContentChange).toHaveBeenCalledExactlyOnceWith("Start ab\n");
+    expect(rendered.onSave).toHaveBeenCalledExactlyOnceWith(
+      "page-1",
+      "Start ab\n",
+    );
+    expect(onDirtyStateChange).toHaveBeenLastCalledWith(false);
   });
 
   it("manual save flushes pending rich-text autosave immediately", async () => {
