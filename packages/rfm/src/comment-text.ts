@@ -1,53 +1,23 @@
 /**
  * An inline comment sits in the middle of a paragraph, list item, table cell or
  * HTML element, and a line break can end any of those. So a line break in a
- * comment is written as `<br>`. The app and the CLI both read and write
- * comments with the functions here, which keeps them in agreement.
+ * comment is written as `&NewLine;`, HTML's name for one. Unlike `<br>`, it
+ * isn't something a comment is likely to be about. The app and the CLI both
+ * read and write comments with the functions here, so that they agree.
  */
-
-const breakTag = String.raw`<br\s*/?>`;
-const breakTagPattern = new RegExp(
-  [
-    String.raw`(?<backslashes>\\+)(?<tag>${breakTag})`,
-    // After a space, the comment is talking about the tag: "Drop the <br> here".
-    String.raw`(?<mentioned>(?:^|[ \t\n])(?:${breakTag})+)`,
-    // The same goes for a tag alone in backticks.
-    String.raw`(?<=(?<!\`)\`)(?<quoted>(?:${breakTag})+)(?=\`(?!\`))`,
-    breakTag,
-  ].join("|"),
-  "gi",
-);
 
 /** The text of a comment, from the way it is written between `{>>` and `<<}`. */
 export function readCommentText(written: string): string {
-  return written.replace(breakTagPattern, (match, ...args) => {
-    const { backslashes, tag, mentioned, quoted } = args.at(-1);
-    if (backslashes) {
-      const literal = backslashes.slice(0, Math.floor(backslashes.length / 2));
-      return literal + (backslashes.length % 2 ? tag : "\n");
-    }
-    if (mentioned) return match;
-    if (quoted) {
-      // In "`a`<br>`b`" the backticks belong to the code on either side.
-      const before = written.slice(0, args.at(-3));
-      if (before.split("`").length % 2 === 0) return match;
-      return match.replace(new RegExp(breakTag, "gi"), "\n");
-    }
-    return "\n";
-  });
+  return written
+    .replaceAll("&NewLine;", "\n")
+    .replace(/&amp;((?:amp;)*NewLine;)/g, "&$1");
 }
 
 /** The reverse of `readCommentText`. The result has no line breaks. */
 export function writeCommentText(text: string): string {
-  const tidy = text
-    .replace(/\r\n?/g, "\n")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/^\n+|\n+$/g, "");
-  if (!tidy.includes("\n") && readCommentText(tidy) === tidy) return tidy;
-
-  return tidy
-    .replace(new RegExp(String.raw`(\\*)(${breakTag})`, "gi"), "$1$1\\$2")
-    .replace(/(\\*)\n/g, "$1$1<br>");
+  return text
+    .replace(/&((?:amp;)*NewLine;)/g, "&amp;$1")
+    .replace(/\r\n?|\n/g, "&NewLine;");
 }
 
 /**

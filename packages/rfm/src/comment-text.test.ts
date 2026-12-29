@@ -7,27 +7,22 @@ import {
 
 describe("comment text", () => {
   it.each([
-    ["two paragraphs", "one\n\ntwo", "one<br><br>two"],
+    ["two paragraphs", "one\n\ntwo", "one&NewLine;&NewLine;two"],
+    ["a list", "Two:\n- one\n  - two", "Two:&NewLine;- one&NewLine;  - two"],
+    ["blank lines between backticks", "`\n\n`", "`&NewLine;&NewLine;`"],
+    ["a backslash before a break", "C:\\\nD:", "C:\\&NewLine;D:"],
+    ["breaks at either end", "\none\n", "&NewLine;one&NewLine;"],
     [
-      "a list",
-      "Two things:\n- one\n  - two",
-      "Two things:<br>- one<br>  - two",
+      "an HTML tag",
+      "a<br>b, `<br>` and\n<br>",
+      "a<br>b, `<br>` and&NewLine;<br>",
     ],
-    ["code at the end of a line", "`a`\n`b`", "`a`<br>`b`"],
-    ["a fence", "```\na\n```\n`b`", "```<br>a<br>```<br>`b`"],
-    ["a line that ends in a backslash", "C:\\\nD:", "C:\\\\<br>D:"],
-    ["a tag in a sentence", "Drop the <br> here", "Drop the <br> here"],
-    ["a tag in backticks", "Use `<br>`.", "Use `<br>`."],
-    ["a tag between words", "a<br>b", "a\\<br>b"],
-    ["an escaped tag", "a\\<br/>b", "a\\\\\\<br/>b"],
-    ["a tag next to a line break", "Drop <br>\nnow", "Drop \\<br><br>now"],
+    ["the marker itself", "Use &NewLine;", "Use &amp;NewLine;"],
+    ["an escaped marker", "&amp;NewLine;\n", "&amp;amp;NewLine;&NewLine;"],
+    ["other entities", "&amp; &lt;br> &#10;", "&amp; &lt;br> &#10;"],
   ])("keeps %s on one line", (_name, text, written) => {
     expect(writeCommentText(text)).toBe(written);
     expect(readCommentText(written)).toBe(text);
-  });
-
-  it("drops spaces and blank lines that can't be seen", () => {
-    expect(writeCommentText("\n one  \r\n \ntwo\n\n")).toBe(" one<br><br>two");
   });
 
   it.each([

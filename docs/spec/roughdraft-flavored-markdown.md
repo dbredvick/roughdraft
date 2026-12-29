@@ -38,21 +38,15 @@ comment = "{>>" comment-text "<<}" [ metadata ]
 
 Comment text is plain inline Markdown content. Comment text MUST NOT contain the literal closing delimiter `<<}` unless the implementation defines an escaping extension. Writers that do not implement escaping MUST reject comment or reply text containing raw CriticMarkup close delimiters instead of emitting ambiguous review markup.
 
-A line break in comment text is written as `<br>`, so that the comment stays on one line. A real line break can end the paragraph, list item, table cell or HTML element the comment is in, and the comment would be lost. Two paragraphs are written like this:
+A line break in comment text is written as `&NewLine;`, so that the comment stays on one line. A real line break can end the paragraph, list item, table cell or HTML element the comment is in, and the comment would be lost. Two paragraphs are written like this:
 
 ```markdown
-Ship it on {==Friday==}{>>Is QA done by then?<br><br>If not, Monday is fine.<<}{#c1}.
+Ship it on {==Friday==}{>>Is QA done by then?&NewLine;&NewLine;If not, Monday is fine.<<}{#c1}.
 ```
 
-Readers MUST turn `<br>` (or `<br/>`) in an inline comment into a line break, with these exceptions, where the tag is text the comment is talking about:
+Readers MUST turn every `&NewLine;` in an inline comment into a line break. When the text itself contains `&NewLine;`, writers MUST write it as `&amp;NewLine;`, and add another `amp;` to text that already looks like that. Readers take one `amp;` off again. Nothing else in a comment is decoded: `<br>` and other entities are plain text.
 
-- It starts the comment or comes after a space, as in `Drop the <br> here`.
-- It stands alone in backticks.
-- It has a backslash before it, as in `one\<br>two`. Readers drop that backslash. Of several backslashes, each pair stands for one, and one left over makes the tag text.
-
-Writers MUST add that backslash where a tag in the text would otherwise be read as a line break. If the comment has line breaks too, they add it to every tag in the text.
-
-Readers SHOULD also accept comments written over several lines, including ones with blank lines, and leave out the indent or `>` that a list item or quote puts before each line. Comment bodies in YAML endmatter use YAML's own line breaks, and `<br>` means nothing there.
+Readers SHOULD also accept comments written over several lines, including ones with blank lines, and leave out the indent or `>` that a list item or quote puts before each line. Comment bodies in YAML endmatter use YAML's own line breaks, and `&NewLine;` means nothing there.
 
 A comment MAY appear by itself when the feedback applies to the surrounding paragraph or document:
 

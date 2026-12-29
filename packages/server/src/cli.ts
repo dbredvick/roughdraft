@@ -1334,7 +1334,7 @@ function printCriticMarkupHelp(log: (message: string) => void) {
     "  Set `by` to your agent or author label and `at` to the current ISO timestamp.",
   );
   log(
-    "  Write a line break in a comment as <br>: {>>First point.<br><br>Second point.<<}",
+    "  Write a line break in a comment as &NewLine;: {>>First point.&NewLine;&NewLine;Second point.<<}",
   );
   log("");
   log("Anchored comment with id:");

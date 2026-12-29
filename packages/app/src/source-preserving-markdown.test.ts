@@ -1023,7 +1023,10 @@ describe("comments with several lines", () => {
     const reopened = criticMarkdownToEditorState(saved);
 
     expect(saved).toBe(
-      source.replace("Ship", "{==Ship==}{>>one<br><br>- two<br>- three<<}"),
+      source.replace(
+        "Ship",
+        "{==Ship==}{>>one&NewLine;&NewLine;- two&NewLine;- three<<}",
+      ),
     );
     expect([...reopened.comments.values()].map((c) => c.content)).toEqual([
       text,
@@ -1084,6 +1087,23 @@ describe("comments with several lines", () => {
       expect(reopened.comments.get("c1")?.content).toBe("one\n\ntwo");
       expect(textOf(reopened.doc)).toContain("Ship them");
     });
+  });
+
+  it.each([
+    ["on one line", "Is a<br>b or `<br>` right?"],
+    ["over several lines", "Is a<br>b\n\nor `<br>` right?"],
+  ])("written before, %s, keep the HTML tags they talk about", (_name, body) => {
+    const source = `{==Ship==}{>>${body}<<}${details} it\n`;
+    const { comments } = criticMarkdownToEditorState(source);
+    expect(comments.get("c1")?.content).toBe(body);
+
+    const edited = save(source, replaceText(" it", " them"));
+    expect(
+      criticMarkdownToEditorState(edited).comments.get("c1")?.content,
+    ).toBe(body);
+    expect(extractRoughdraftReviewIndex(edited).items).toMatchObject([
+      { id: "c1", text: body },
+    ]);
   });
 
   it("are left alone in code", () => {

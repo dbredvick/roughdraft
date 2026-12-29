@@ -737,7 +737,7 @@ describe("RFM mutation helpers", () => {
       },
     );
 
-    expect(updated).toContain("{>>One.<br><br>Two.<<}");
+    expect(updated).toContain("{>>One.&NewLine;&NewLine;Two.<<}");
     expect(extractRoughdraftReviewIndex(updated).items.at(-1)).toMatchObject({
       parentId: "c1",
       text: "One.\n\nTwo.",
