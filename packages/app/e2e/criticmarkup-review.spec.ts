@@ -333,6 +333,42 @@ test.describe("CriticMarkup review flows", () => {
     });
   }
 
+  test("keeps a table whole when the CLI's answer has pipes in it @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "table.md",
+      `| Phase | Date |\n| --- | --- |\n| Launch | {==Friday==}{>>Why?<<}{id="c1" by="user" at="${at}"} |\n`,
+    );
+    await openMarkdownFile(page, filePath, "rich-text");
+    const cell = richTextEditor(page).getByRole("cell").last();
+    await expect(cell).toHaveText("Friday");
+
+    await runCli(["reply", filePath, "c1", "Either works."]);
+    await runCli(["resolve", filePath, "c1", "--summary", "Friday | Monday"]);
+
+    await expect(page.getByTestId("comment-rail-c1-resolved")).toContainText(
+      "Resolved: Friday | Monday",
+    );
+    await expect(cell).toHaveText("Friday");
+
+    // The next save from the page keeps it all.
+    await cell.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("!");
+    await expect
+      .poll(() => readProjectFile(projectDir, "table.md"))
+      .toContain("!");
+    const saved = readProjectFile(projectDir, "table.md");
+    const { items } = extractRoughdraftReviewIndex(saved);
+    expect(items.filter((item) => item.kind !== "suggestion")).toMatchObject([
+      { id: "c1", status: "resolved" },
+      { id: "c2", parentId: "c1", text: "Either works." },
+    ]);
+    expect(saved).toContain("resolved: Friday | Monday");
+  });
+
   test("creates a new root comment and saves it to disk @smoke", async ({
     page,
   }) => {

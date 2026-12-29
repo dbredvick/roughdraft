@@ -689,7 +689,8 @@ export function appendRoughdraftReply(
   // the paragraph or table row, and a reply would sort above any kept in YAML.
   const belongsInYaml =
     parentSource.includes(`id="${parent.id}"`) &&
-    (endmatter.comments.size > 0 || /[\r\n|]/.test(message));
+    (endmatter.comments.size > 0 ||
+      /[\r\n|]/.test(`${message}${options.author ?? ""}`));
   if (isEndmatterBackedItem(markdown, parent) || belongsInYaml) {
     const replyId = options.id ?? nextCommentId(index.items);
     const comments = new Map(endmatter.comments);
@@ -773,6 +774,21 @@ export function markRoughdraftResolved(
   metadata.attrs.set("status", "resolved");
   if (summary) {
     metadata.attrs.set("resolved", summary);
+  }
+
+  // A pipe would end the table cell the comment is in, so the details move to
+  // the YAML. The reference left behind sits before the YAML just written.
+  if (summary?.includes("|")) {
+    const { id: _id, ...details } = Object.fromEntries(metadata.attrs);
+    const comments = new Map(endmatter.comments);
+    const suggestions = new Map(endmatter.suggestions);
+    const map = target.kind === "suggestion" ? suggestions : comments;
+    map.set(target.id, details);
+    const updated = writeRoughdraftEndmatter(markdown, {
+      comments,
+      suggestions,
+    });
+    return `${updated.slice(0, metadata.offset)}{#${target.id}}${updated.slice(metadata.endOffset)}`;
   }
 
   return `${markdown.slice(0, metadata.offset)}${serializeMetadataAttributes(

@@ -739,6 +739,52 @@ describe("RFM mutation helpers", () => {
     ).toThrow(/Reply text is empty/);
   });
 
+  it.each([
+    ["comment", "{==Friday==}{>>Why?<<}", "c1"],
+    ["suggestion", "{~~Friday~>Monday~~}", "s1"],
+  ])("keeps a table row whole when a %s in it is resolved with a pipe in the summary", (_, markup, id) => {
+    const at = "2026-04-28T12:00:00.000Z";
+    const row = (details: string) =>
+      `| Phase | Date |\n| --- | --- |\n| Launch | ${markup}${details} |\n`;
+
+    const updated = markRoughdraftResolved(
+      row(`{id="${id}" by="user" at="${at}"}`),
+      { targetId: id, summary: "Use Friday | Monday" },
+    );
+
+    expect(updated.startsWith(`${row(`{#${id}}`)}\n---\n`)).toBe(true);
+    expect(updated).toContain("resolved: Use Friday | Monday");
+    expect(extractRoughdraftReviewIndex(updated)).toMatchObject({
+      diagnostics: [],
+      items: [{ id, author: "user", createdAt: at, status: "resolved" }],
+    });
+  });
+
+  it("leaves YAML that isn't review data alone when details move out of a table", () => {
+    const markdown =
+      '| {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"} | b |\n| --- | --- |\n\n---\ncomments:\n  policy: { owner: Sam }\n';
+
+    const updated = markRoughdraftResolved(markdown, {
+      targetId: "c1",
+      summary: "a | b",
+    });
+
+    expect(updated).toContain("  policy: { owner: Sam }\n");
+  });
+
+  it("keeps a table row whole when a reply's author has a pipe in their name", () => {
+    const body =
+      '| {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"} | b |\n| --- | --- |\n';
+
+    const updated = appendRoughdraftReply(body, {
+      parentId: "c1",
+      message: "Done",
+      author: "Claude | QA",
+    });
+
+    expect(updated.startsWith(`${body}\n---\n`)).toBe(true);
+  });
+
   it("keeps a resolution summary on one line so the comment stays readable", () => {
     const markdown =
       'Ship {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}.\n';
