@@ -445,7 +445,10 @@ test.describe("CriticMarkup review flows", () => {
       element.scrollIntoView({ block: "end" }),
     );
     await selectRichText(page, "Section 140");
-    await page.getByTestId("selection-menu-action-comment").click();
+    // A click retry during the menu animation can scroll the heading
+    // away from the bottom edge before the box even opens.
+    const menu = await settledSelectionMenu(page);
+    await menu.getByTestId("selection-menu-action-comment").click();
     await expect(commentEditor).toBeFocused();
     await expectHeadingAboveBox();
     await expect(commentEditor).toBeInViewport({ ratio: 1 });
@@ -465,6 +468,40 @@ test.describe("CriticMarkup review flows", () => {
       .toMatch(/## \{==Section 140==\}\{>>Who owns this\?/);
     await expect(box.getByText("Who owns this?")).toBeInViewport();
     await expectHeadingAboveBox();
+  });
+
+  test("brings a selection back into view when commenting after scrolling up @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "plan.md",
+      `## Budget\n\n${"A line of the budget.\n\n".repeat(30)}## Timeline\n`,
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+
+    const editor = richTextEditor(page);
+    const heading = editor.getByRole("heading", { name: "Timeline" });
+    await editor.focus();
+    await heading.evaluate((element) =>
+      element.scrollIntoView({ block: "end" }),
+    );
+    await selectRichText(page, "Timeline");
+    await settledSelectionMenu(page);
+
+    // Read back over the budget before commenting on the selected heading.
+    await editor
+      .getByRole("heading", { name: "Budget" })
+      .evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await expect(heading).not.toBeInViewport();
+    const modifier = await commentShortcutModifier(page);
+    await page.keyboard.press(`${modifier}+Alt+KeyM`);
+    await expect(page.getByTestId("comment-banner-c1-editor")).toBeFocused();
+    await expectAboveBox(
+      heading,
+      page.getByTestId("document-comment-fallback"),
+    );
   });
 
   test("keeps the text you suggest replacing in view in a narrow window @smoke", async ({
@@ -883,7 +920,8 @@ test.describe("CriticMarkup review flows", () => {
         element.scrollIntoView({ block: "center" }),
       );
       await selectRichText(page, text);
-      await page.getByTestId("selection-menu-action-comment").click();
+      const menu = await settledSelectionMenu(page);
+      await menu.getByTestId("selection-menu-action-comment").click();
       await expect(page.getByTestId("comment-banner-c1-editor")).toBeFocused();
 
       if (!resizeOnFocus) {
@@ -1539,6 +1577,16 @@ test.describe("CriticMarkup review flows", () => {
     return menu;
   }
 
+  function commentShortcutModifier(page: Page) {
+    return page.evaluate(() => {
+      const { userAgentData } = navigator as Navigator & {
+        userAgentData?: { platform: string };
+      };
+      const platform = userAgentData?.platform ?? navigator.platform;
+      return /mac/i.test(platform) ? "Meta" : "Control";
+    });
+  }
+
   const selectPlan = async (page: Page) => {
     await selectRichText(page, "Release plan");
     const menu = await settledSelectionMenu(page);
@@ -1576,13 +1624,7 @@ test.describe("CriticMarkup review flows", () => {
       doc: comment,
       prepare: async (page) => {
         await selectPlan(page);
-        const modifier = await page.evaluate(() => {
-          const { userAgentData } = navigator as Navigator & {
-            userAgentData?: { platform: string };
-          };
-          const platform = userAgentData?.platform ?? navigator.platform;
-          return /mac/i.test(platform) ? "Meta" : "Control";
-        });
+        const modifier = await commentShortcutModifier(page);
         // Held down already, so each step below is a single event.
         await page.keyboard.down(modifier);
         await page.keyboard.down("Alt");
