@@ -17,6 +17,7 @@ export interface ReviewCompletedEventInput {
   /** Present for HTML artifacts; Markdown events keep their original shape. */
   format?: "html-artifact";
   reviewPath?: string;
+  round?: number;
   feedback?: HtmlFeedbackItem[];
 }
 

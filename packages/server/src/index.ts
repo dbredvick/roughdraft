@@ -17,9 +17,10 @@ import {
 import { servableProjectFile } from "./project-files.js";
 import {
   addHtmlReviewThread,
-  claimUndeliveredHtmlReview,
   HtmlReviewFileError,
   hasUndeliveredHtmlReview,
+  markHtmlReviewReceived,
+  pendingHtmlReview,
   htmlReviewFeedback,
   htmlReviewPathFor,
   htmlReviewSummary,
@@ -697,6 +698,9 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
+  /** Watch requests in progress; each settles on whether its command got a review. */
+  const handovers = new Set<{ path: string; received: Promise<boolean> }>();
+
   function emitHtmlReview(
     target: { absolutePath: string; projectDir: string; relativePath: string },
     review: ReturnType<typeof readHtmlReview>,
@@ -712,11 +716,12 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       overallComment,
       format: "html-artifact",
       reviewPath: htmlReviewPathFor(target.absolutePath),
+      round: review.lastReview?.round,
       feedback: htmlReviewFeedback(review),
     });
   }
 
-  app.post("/api/review-events", (req, res) => {
+  app.post("/api/review-events", async (req, res) => {
     const target = reviewablePathFromRequest(req, res);
     if (!target) return;
 
@@ -765,17 +770,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
           const next = recordHtmlReviewRound(withComment, {
             parts: req.body?.parts,
             outsidePartsHash: req.body?.outsidePartsHash,
-            submission: {
-              html,
-              status:
-                reviewEvents.waiterCountForDocument(target.absolutePath) === 0
-                  ? "saved"
-                  : withComment.threads.some(
-                        (thread) => thread.status === "open",
-                      )
-                    ? "sent"
-                    : "approved",
-            },
+            submission: { html },
           }).review;
           return { review: next, result: next };
         });
@@ -787,13 +782,20 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         throw error;
       }
 
-      const result = emitHtmlReview(
+      const { event } = emitHtmlReview(
         target,
         review,
         fileVersionFromContent(stats, html),
         overallComment,
       );
-      res.status(201).json(result);
+      // A command can go away while the review is on its way to it, so tell
+      // the reviewer what happened and not what was attempted.
+      const received = await Promise.all(
+        [...handovers]
+          .filter(({ path }) => path === target.absolutePath)
+          .map((handover) => handover.received),
+      );
+      res.status(201).json({ delivered: received.includes(true), event });
       return;
     }
 
@@ -862,26 +864,47 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       disconnected.signal,
     );
 
-    // The reviewer finished while no command was waiting: hand it over now.
-    if (isHtmlArtifactPath(target.absolutePath)) {
-      try {
-        const undelivered = claimUndeliveredHtmlReview(target.absolutePath);
-        if (undelivered) {
+    const flushed = new Promise<boolean>((resolve) => {
+      res.once("finish", () => resolve(true));
+      res.once("close", () => resolve(false));
+    });
+    const handOver = async () => {
+      const result = await waiting;
+      clearInterval(keepAlive);
+      res.end(JSON.stringify(result));
+      if (!(await flushed)) return false;
+      const round = result.events.at(-1)?.round;
+      if (round !== undefined) {
+        markHtmlReviewReceived(target.absolutePath, round);
+      }
+      return result.events.length > 0;
+    };
+    const handover = { path: target.absolutePath, received: handOver() };
+    handovers.add(handover);
+
+    try {
+      // The page stays locked until the agent opens the next round, so there
+      // is nothing to wait for but the review it already has.
+      if (isHtmlArtifactPath(target.absolutePath)) {
+        const pending = pendingHtmlReview(target.absolutePath);
+        if (pending) {
           emitHtmlReview(
             target,
-            undelivered,
+            pending,
             fileVersionFromFile(target.absolutePath),
           );
         }
-      } catch (error) {
-        // The page tells the reviewer about an unreadable review file.
-        if (!(error instanceof HtmlReviewFileError)) throw error;
       }
+    } catch (error) {
+      // The page tells the reviewer about an unreadable review file.
+      if (!(error instanceof HtmlReviewFileError)) throw error;
     }
 
-    const result = await waiting;
-    clearInterval(keepAlive);
-    res.end(JSON.stringify(result));
+    try {
+      await handover.received;
+    } finally {
+      handovers.delete(handover);
+    }
   });
 
   app.get("/api/review-events/status", (req, res) => {

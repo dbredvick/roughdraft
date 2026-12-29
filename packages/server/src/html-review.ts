@@ -439,7 +439,7 @@ export function recordHtmlReviewRound(
     parts: unknown;
     outsidePartsHash?: unknown;
     at?: string;
-    submission?: Pick<HtmlReviewSubmission, "html" | "status">;
+    submission?: Pick<HtmlReviewSubmission, "html">;
   },
 ): { review: HtmlReviewFile; result: HtmlReviewRound } {
   const round: HtmlReviewRound = {
@@ -457,7 +457,14 @@ export function recordHtmlReviewRound(
       ...review,
       lastReview: round,
       ...(input.submission
-        ? { submission: { ...input.submission, threads: review.threads } }
+        ? {
+            // Saved until an agent's command has actually received it.
+            submission: {
+              ...input.submission,
+              status: "saved" as const,
+              threads: review.threads,
+            },
+          }
         : {}),
     },
     result: round,
@@ -474,16 +481,12 @@ export function reopenHtmlReview(artifactPath: string): void {
 }
 
 /**
- * A review the reviewer finished while no agent was waiting, as long as the
- * agent hasn't acted on it since. Once the page or a thread has changed, the
- * agent has read the comments some other way.
+ * A review no agent has received yet, as long as the agent hasn't acted on it
+ * since. Once the page or a thread has changed, the agent has read the
+ * comments some other way.
  */
 export function hasUndeliveredHtmlReview(artifactPath: string): boolean {
-  return isUndelivered(artifactPath, readHtmlReview(artifactPath));
-}
-
-function isUndelivered(artifactPath: string, review: HtmlReviewFile): boolean {
-  const { submission, threads } = review;
+  const { submission, threads } = readHtmlReview(artifactPath);
   return (
     submission?.status === "saved" &&
     submission.html === fs.readFileSync(artifactPath, "utf8") &&
@@ -491,25 +494,43 @@ function isUndelivered(artifactPath: string, review: HtmlReviewFile): boolean {
   );
 }
 
-/** Hands an undelivered review to the agent that is now waiting for it. */
-export function claimUndeliveredHtmlReview(
+/**
+ * The review the reviewer submitted, until the agent opens the next round.
+ * Its threads are the ones they sent: a thread the agent has resolved since
+ * must not make the review read as an approval.
+ */
+export function pendingHtmlReview(artifactPath: string): HtmlReviewFile | null {
+  const review = readHtmlReview(artifactPath);
+  return review.submission
+    ? { ...review, threads: review.submission.threads }
+    : null;
+}
+
+/** Records that an agent's command was given the review from this round. */
+export function markHtmlReviewReceived(
   artifactPath: string,
-): HtmlReviewFile | null {
-  if (!hasUndeliveredHtmlReview(artifactPath)) return null;
-  return updateHtmlReview(artifactPath, (review) => {
-    const next: HtmlReviewFile = review.submission
-      ? {
-          ...review,
-          submission: {
-            ...review.submission,
-            status: review.threads.some((thread) => thread.status === "open")
-              ? "sent"
-              : "approved",
-          },
-        }
-      : review;
-    return { review: next, result: next };
-  });
+  round: number,
+): void {
+  const isWaiting = ({ submission, lastReview }: HtmlReviewFile) =>
+    submission?.status === "saved" && lastReview?.round === round;
+  if (!isWaiting(readHtmlReview(artifactPath))) return;
+  updateHtmlReview(artifactPath, (review) => ({
+    review:
+      review.submission && isWaiting(review)
+        ? {
+            ...review,
+            submission: {
+              ...review.submission,
+              status: review.submission.threads.some(
+                (thread) => thread.status === "open",
+              )
+                ? "sent"
+                : "approved",
+            },
+          }
+        : review,
+    result: undefined,
+  }));
 }
 
 export function htmlReviewForReader({ submission, ...review }: HtmlReviewFile) {

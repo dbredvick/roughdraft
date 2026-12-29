@@ -253,6 +253,53 @@ describe("HtmlArtifactWorkspace", () => {
     ).toBe("hidden");
   });
 
+  it("doesn't call the review saved while it is still on its way to the agent", async () => {
+    const openThread = {
+      id: "c1",
+      body: "Make this the primary action",
+      by: "user",
+      at: "2026-12-05T12:00:00.000Z",
+      status: "open",
+      anchor,
+      replies: [],
+    };
+    const submitted = (submissionStatus: string) =>
+      Object.assign(review([openThread]), {
+        submissionStatus,
+        lastReview: { round: 1, at: "2026-12-05T12:01:00.000Z" },
+      });
+    currentReview = review([openThread]);
+    let agentReceives = () => {};
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: true, watcherCount: 1 }),
+      completeReview: async () => {
+        currentReview = submitted("saved");
+        FakeEventSource.listeners.get("connected")?.();
+        await new Promise<void>((resolve) => {
+          agentReceives = resolve;
+        });
+        currentReview = submitted("sent");
+        return { delivered: true };
+      },
+    } as unknown as StorageBackend);
+
+    const button = () => byTestId(container, "review-handoff-button");
+    const banner = () => byTestId(container, "html-artifact-waiting");
+    await act(async () => (button() as HTMLButtonElement).click());
+    await vi.waitFor(() =>
+      act(async () =>
+        expect(byTestId(container, "html-artifact-comment-toggle")).toBeNull(),
+      ),
+    );
+    expect(button()?.textContent).toBe("Sending");
+    expect(banner()).toBeNull();
+
+    await act(async () => agentReceives());
+    expect(button()?.textContent).toBe("Sent");
+    expect(banner()?.textContent).toContain("Waiting for an update");
+  });
+
   it("gives the reviewer a message to paste when no agent received the review", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });

@@ -13,11 +13,12 @@ Every push to the fork's `main` packs the workspace and publishes it as a GitHub
 - The package is named `@dbredvick/roughdraft` and marked private. It is never published. With upstream's name, `npm update -g` could replace the fork with upstream's version.
 - Its dependencies are inside the tarball. An install needs GitHub, not the npm registry, and gets the versions CI tested.
 - `build-info.json` records the commit. `roughdraft --version` prints it, and the update check compares it with the latest release. The upstream check, which recommends `npm i -g roughdraft@latest`, would have removed the fork.
+- It reports success only after a new login shell has run the command. Where npm's global folder belongs to root, it installs to `~/.local` and adds that to the PATH in `~/.zprofile` or bash's equivalent. If a new shell still can't run it, it fails, says what to add, and leaves the agent skill out.
 - The installer stops a running server, since that process would keep serving the old version.
 
 Installing straight from git was the alternative. npm can't build a pnpm workspace on install, and it would compile the app on every machine.
 
-### 2. One skill for both agents, and nothing in the user's own files
+### 2. One skill for both agents, and nothing in the user's own instructions
 
 `roughdraft agent-setup --install` writes `packages/skill/SKILL.md` to `~/.claude/skills` and `~/.agents/skills` (which Codex reads). It never edits `CLAUDE.md` or `AGENTS.md`, and it leaves a skill of the same name alone if Roughdraft didn't write it.
 
@@ -30,7 +31,8 @@ Reviews take minutes to hours, and agents' shell commands get cut off. So:
 - The server sends whitespace every 30 seconds while a command waits. Node's `fetch` gives up after five minutes without a response, which used to end every longer review.
 - The command prints a line every minute while it waits. Codex has to poll it, and gave up on a silent one after a few minutes.
 - A command that goes away stops counting as a waiting agent. Before, the reviewer was told "sent" when nobody had received anything.
-- The reviewer can send without an agent waiting. The review is marked `saved`, and the next `roughdraft watch` or `roughdraft open` that will wait gets it immediately. If the page or a thread has changed since, the agent has already acted on it, so `open` starts the next round as usual.
+- The reviewer can send without an agent waiting. Every review is stored as `saved` and becomes `sent` once the response for that round has gone out to a command that is still connected, so one that dies while receiving it loses nothing.
+- The page stays locked until the agent opens the next round, so `roughdraft watch` always returns the submitted review rather than wait for one that can't come. `roughdraft open` returns it too if no command has received it. If the page or a thread has changed since, the agent has already acted on it, so `open` starts the next round as usual.
 
 ### 4. Open documents listen over a WebSocket
 

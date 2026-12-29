@@ -135,6 +135,8 @@ export function HtmlArtifactWorkspace({
   const frameReady = frameLocation === "artifact";
   const [commentingRequested, setCommenting] = useState(false);
   const submission = review?.submissionStatus;
+  // Every review is saved first and sent a moment later.
+  const [handingOver, setHandingOver] = useState(false);
   const commenting =
     commentingRequested && !submission && frameLocation !== "elsewhere";
   const isWide = useMediaQuery(WIDE_LAYOUT_QUERY);
@@ -659,16 +661,21 @@ export function HtmlArtifactWorkspace({
       // Ending the round saves what the page looked like, so the next round
       // can show what the agent changed.
       const snapshot = await requestSnapshot();
+      setHandingOver(true);
       try {
-        return await backend.completeReview(relativePath, {
+        const result = await backend.completeReview(relativePath, {
           ...options,
           parts: snapshot?.parts,
           outsidePartsHash: snapshot?.outsidePartsHash,
           artifactVersion: snapshot?.version ?? artifact?.version,
         });
+        await refreshArtifact.current?.();
+        return result;
       } catch (error) {
         if (error instanceof Error) setError(error.message);
         throw error;
+      } finally {
+        setHandingOver(false);
       }
     },
     [artifact?.version, backend, requestSnapshot, relativePath],
@@ -865,7 +872,7 @@ export function HtmlArtifactWorkspace({
           onCompleteReview={handleCompleteReview}
         />
       </header>
-      {submission ? (
+      {submission && !(handingOver && submission === "saved") ? (
         <div
           data-testid="html-artifact-waiting"
           role="status"

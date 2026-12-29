@@ -12,7 +12,7 @@ Install it on a Mac with Node 20 or newer:
 curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash
 ```
 
-That gives you the `roughdraft` command and a skill for Claude Code and Codex that makes HTML their default for plans. Run the same line again to update. If you had the npm version, this replaces it.
+That gives you the `roughdraft` command and a skill for Claude Code and Codex that makes HTML their default for plans. Run the same line again to update. If you had the npm version, this replaces it. If npm's global folder needs root, it installs to `~/.local` and adds `~/.local/bin` to your PATH in your shell's startup file.
 
 To start, open a new Claude Code or Codex session and ask for a plan the way you normally would:
 
