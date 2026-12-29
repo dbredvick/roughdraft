@@ -1171,6 +1171,51 @@ const command = "{==roughdraft open==}{>>test<<}{id="c1" by="user" at="2026-04-2
     expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
   });
 
+  const by = 'by="user" at="2024-01-15T10:30:00.000Z"';
+  it.each([
+    [
+      "a suggestion among other words",
+      `{==Use one {++two++}{id="s1" ${by}} three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+    ],
+    [
+      "a whole replacement among other words",
+      `{==Use {~~one~>two~~}{id="s1" ${by}} three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+    ],
+    [
+      "two suggestions side by side",
+      `Use {=={--one--}{id="s1" ${by}}{++two++}{id="s2" ${by}}==}{>>Why?<<}{id="c1" ${by}} three.\n`,
+    ],
+    [
+      "a suggestion among other words, with details in YAML",
+      `{==Use one {++two++}{#s1} three.==}{>>Why?<<}{#c1}
+
+---
+comments:
+  c1:
+    by: user
+    at: "2024-01-15T10:30:00.000Z"
+suggestions:
+  s1:
+    by: user
+    at: "2024-01-15T10:30:00.000Z"
+`,
+    ],
+  ])("keeps all the text under a comment that covers %s", (_, input) => {
+    const { doc, comments } = criticMarkdownToEditorState(input);
+
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
+  });
+
+  it("keeps a comment beside its suggestion when it also covers the space after it", () => {
+    const { doc, comments } = criticMarkdownToEditorState(
+      `{=={++two++}{id="s1" ${by}} ==}{>>Why?<<}{id="c1" ${by}}three.\n`,
+    );
+
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(
+      `{++two++}{id="s1" ${by}}{>>Why?<<}{id="c1" ${by}} three.\n`,
+    );
+  });
+
   it("preserves suggested changes in headings and list items", () => {
     const input = `## Use {++new title++}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"}
 
