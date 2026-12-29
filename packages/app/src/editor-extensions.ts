@@ -830,9 +830,22 @@ const RawMarkdownBlock = Node.create({
   },
 });
 
-/** Comments and suggestions attach to text, not to a selected image or block. */
+/**
+ * Comments and suggestions attach to text, not to a selected image or block, or
+ * to a selection holding only the break between two paragraphs.
+ */
 export function selectsText(selection: Selection): boolean {
-  return !selection.empty && !(selection instanceof NodeSelection);
+  if (selection.empty || selection instanceof NodeSelection) return false;
+
+  // Selected table cells are one range each.
+  return selection.ranges.some(({ $from, $to }) => {
+    let found = false;
+    $from.doc.nodesBetween($from.pos, $to.pos, (node) => {
+      found ||= isReviewable(node);
+      return !found;
+    });
+    return found;
+  });
 }
 
 export function createEditorExtensions(placeholder: string) {
