@@ -637,6 +637,22 @@ test.describe("CriticMarkup review flows", () => {
       await openMarkdownFile(page, filePath, "rich-text");
       return filePath;
     };
+    // The browser reports a new selection a moment after a key moves it, and
+    // the editor can undo a move it hasn't heard about. The menu follows the
+    // editor's own selection, so wait for it before pressing the next key.
+    const select = async (page: Page, words: string, lastWords?: string) => {
+      await selectRichText(page, words, lastWords);
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeVisible();
+    };
+    const placeCaretAfter = async (page: Page, words: string) => {
+      await select(page, words);
+      await page.keyboard.press("ArrowRight");
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeHidden();
+    };
     const expectHealthy = async (filePath: string) => {
       expect(read().match(/id="c1"/g)).toHaveLength(1);
       expect(await runCli(["doctor", filePath])).toBe(0);
@@ -649,11 +665,7 @@ test.describe("CriticMarkup review flows", () => {
         page,
         `{==Use one two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
       );
-      await selectRichText(page, "one");
-      await expect(
-        page.getByTestId("selection-menu-action-comment"),
-      ).toBeVisible();
-      await page.keyboard.press("ArrowRight");
+      await placeCaretAfter(page, "one");
       await page.keyboard.type("s");
 
       await expect.poll(read).toContain("{++s++}");
@@ -678,10 +690,7 @@ test.describe("CriticMarkup review flows", () => {
         page,
         `{==Use one two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
       );
-      await selectRichText(page, "two");
-      await expect(
-        page.getByTestId("selection-menu-action-comment"),
-      ).toBeVisible();
+      await select(page, "two");
       await page.keyboard.type("2");
 
       await expect.poll(read).toContain("s1");
@@ -705,10 +714,7 @@ test.describe("CriticMarkup review flows", () => {
         `{==Use one two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
       );
       const editor = richTextEditor(page);
-      await selectRichText(page, "one");
-      await expect(
-        page.getByTestId("selection-menu-action-comment"),
-      ).toBeVisible();
+      await select(page, "one");
       await editor.evaluate((element) => {
         const clipboardData = new DataTransfer();
         clipboardData.setData("text/plain", "1");
@@ -740,14 +746,7 @@ test.describe("CriticMarkup review flows", () => {
         page,
         `{==Use one two==}{>>Why?<<}{id="c1" ${by}} {==three four.==}{>>How?<<}{id="c2" ${by}}\n`,
       );
-      await selectRichText(page, "Use one two");
-      await expect(
-        page.getByTestId("selection-menu-action-comment"),
-      ).toBeVisible();
-      await page.keyboard.press("ArrowRight");
-      for (const _ of "two") await page.keyboard.press("ArrowLeft");
-      for (const _ of "two three")
-        await page.keyboard.press("Shift+ArrowRight");
+      await select(page, "two", "three");
       await page.keyboard.type("23");
 
       await expect.poll(read).toContain("~>23~~}");
@@ -791,13 +790,11 @@ test.describe("CriticMarkup review flows", () => {
       await expect(rail.getByText("Why?")).toHaveCount(1);
       await expect(rail.getByText("Agreed.")).toHaveCount(1);
 
-      await richTextEditor(page).click();
-      await page.keyboard.press("Home");
-      await page.keyboard.press("ArrowRight");
+      await placeCaretAfter(page, "Use");
       await page.keyboard.type("!");
       await expect.poll(read).toContain("{++!++}");
       expect(text()).toBe(
-        "{==U{++!++}{s2}se one {++two++}{s1}{>>Agreed.<<}{c2} three.==}{>>Why?<<}{c1}\n",
+        "{==Use{++!++}{s2} one {++two++}{s1}{>>Agreed.<<}{c2} three.==}{>>Why?<<}{c1}\n",
       );
       await expectHealthy(filePath);
     });

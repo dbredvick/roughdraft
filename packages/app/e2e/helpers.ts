@@ -64,38 +64,53 @@ export async function appendInCodeEditor(page: Page, text: string) {
   await page.keyboard.type(text);
 }
 
-export async function selectRichText(page: Page, text: string) {
+/** Selects `text`, or everything from it through `endText` further on. */
+export async function selectRichText(page: Page, text: string, endText = text) {
   await richTextEditor(page).focus();
-  await page.evaluate((targetText) => {
-    const editor = document.querySelector(".ProseMirror");
-    if (!editor) {
-      throw new Error("Could not find rich-text editor");
-    }
-
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-    let node = walker.nextNode();
-
-    while (node) {
-      const index = node.textContent?.indexOf(targetText) ?? -1;
-
-      if (index >= 0) {
-        const range = document.createRange();
-        range.setStart(node, index);
-        range.setEnd(node, index + targetText.length);
-
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-
-        document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
-        return;
+  await page.evaluate(
+    ([startText, endText]) => {
+      const editor = document.querySelector(".ProseMirror");
+      if (!editor) {
+        throw new Error("Could not find rich-text editor");
       }
 
-      node = walker.nextNode();
-    }
+      const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let node = walker.nextNode();
+      let started = false;
 
-    throw new Error(`Could not find text "${targetText}"`);
-  }, text);
+      while (node) {
+        const start = started
+          ? -1
+          : (node.textContent?.indexOf(startText) ?? -1);
+        if (start >= 0) {
+          range.setStart(node, start);
+          started = true;
+        }
+
+        const end = started
+          ? (node.textContent?.indexOf(endText, Math.max(start, 0)) ?? -1)
+          : -1;
+        if (end >= 0) {
+          range.setEnd(node, end + endText.length);
+
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+
+          document.dispatchEvent(
+            new Event("selectionchange", { bubbles: true }),
+          );
+          return;
+        }
+
+        node = walker.nextNode();
+      }
+
+      throw new Error(`Could not find text "${started ? endText : startText}"`);
+    },
+    [text, endText] as const,
+  );
 }
 
 export function logE2eEvent(event: string, data: Record<string, unknown> = {}) {
