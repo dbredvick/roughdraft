@@ -66,36 +66,45 @@ export async function appendInCodeEditor(page: Page, text: string) {
 
 export async function selectRichText(page: Page, text: string) {
   await richTextEditor(page).focus();
-  await page.evaluate((targetText) => {
-    const editor = document.querySelector(".ProseMirror");
-    if (!editor) {
-      throw new Error("Could not find rich-text editor");
-    }
+  return richTextPoint(page, text, { select: true });
+}
 
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-    const range = document.createRange();
-    const start = editor.textContent.indexOf(targetText);
-    const end = start + targetText.length;
-    let offset = 0;
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const next = offset + (node.textContent?.length ?? 0);
-      if (offset <= start && start < next) range.setStart(node, start - offset);
-      if (start >= 0 && end <= next) {
-        range.setEnd(node, end - offset);
-
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-
-        document.dispatchEvent(new Event("selectionchange", { bubbles: true }));
-        return;
+// Measuring a drop target must not move the selection or its floating menu.
+export function richTextPoint(
+  page: Page,
+  text: string,
+  { select = false } = {},
+) {
+  return richTextEditor(page).evaluate(
+    (editor, { targetText, select }) => {
+      const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      const start = editor.textContent.indexOf(targetText);
+      const end = start + targetText.length;
+      let offset = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const next = offset + (node.textContent?.length ?? 0);
+        if (offset <= start && start < next)
+          range.setStart(node, start - offset);
+        if (start >= 0 && end <= next) {
+          range.setEnd(node, end - offset);
+          if (select) {
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            document.dispatchEvent(
+              new Event("selectionchange", { bubbles: true }),
+            );
+          }
+          const rect = range.getBoundingClientRect();
+          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        }
+        offset = next;
       }
-
-      offset = next;
-    }
-
-    throw new Error(`Could not find text "${targetText}"`);
-  }, text);
+      throw new Error(`Could not find text "${targetText}"`);
+    },
+    { targetText: text, select },
+  );
 }
 
 export function logE2eEvent(event: string, data: Record<string, unknown> = {}) {

@@ -121,13 +121,47 @@ describe("saving rich text over the author's Markdown", () => {
       "Hi.\n\n- One\n\n    More on one.\n\n- Two\n\n        code\n\nBye.\n",
     ],
     [
-      "HTML shown as written",
+      "HTML comments and details blocks",
       "Hi.\n<!-- note -->\n<details>\n<summary>S</summary>\n\n**x**\n</details>\n\n- One\n  <!-- in a list -->\n\nBye.\n",
     ],
   ])("keeps %s while the reader edits elsewhere", (_name, source) => {
     expect(save(source)).toBe(source);
     expect(save(source, replaceText("Bye.", "Done."))).toBe(
       source.replace("Bye.", "Done."),
+    );
+  });
+
+  it.each([
+    [
+      "with its tags on one line",
+      "<details><summary>S</summary>\n\n* One\n* Two\n\nLunch\n</details>\n",
+    ],
+    [
+      "without blank lines",
+      "<details>\n<summary>S</summary>\nLunch\n</details>\n",
+    ],
+    [
+      "with indented tags",
+      "  <details>\n    <summary>\n      <b>S</b>\n    </summary>\n\n## Lunch\n\n__Last.__\n\n  </details>\n",
+    ],
+  ])("changes only the edited line in a details block %s", (_name, block) => {
+    const source = `Hi.\n\n${block}\nBye.\n`;
+
+    expect(save(source)).toBe(source);
+    expect(save(source, replaceText("Lunch", "Dinner"))).toBe(
+      source.replace("Lunch", "Dinner"),
+    );
+    expect(save(source, replaceText("Bye.", "Done."))).toBe(
+      source.replace("Bye.", "Done."),
+    );
+  });
+
+  it("keeps the author's tags when the heading of a details block is edited", () => {
+    const source =
+      "<details open>\n<summary><b>Costs</b> in <code>&lt;USD&gt;</code></summary>\n\n* One\n\n</details>\n";
+
+    expect(save(source, replaceText("Costs", "Prices"))).toBe(
+      source.replace("Costs", "Prices"),
     );
   });
 
@@ -371,6 +405,38 @@ suggestions:
 
     expect(save(source, replaceText("three", "3"))).toBe(
       source.replace("three", "3"),
+    );
+  });
+
+  it.each([
+    [
+      "its heading",
+      "Costs",
+      "a <Button> or </summary>",
+      "a &lt;Button> or &lt;/summary>",
+    ],
+    [
+      "its body",
+      "Lunch",
+      "a <Button> or </details>",
+      "a \\<Button> or \\</details>",
+    ],
+  ])("keeps a tag typed into a details block in %s", (_name, from, typed, written) => {
+    const source =
+      "<details>\n<summary><b>Costs</b> in <code>a</code></summary>\n\nLunch\n\nMore.\n\n</details>\n\nBye.\n";
+    const saved = save(source, replaceText(from, typed));
+
+    // Raw HTML has no backslash escapes, and a summary is raw HTML on GitHub.
+    expect(saved).toBe(source.replace(from, written));
+    const shown = (markdown: string) => {
+      const [details, after] =
+        criticMarkdownToEditorState(markdown).doc.content ?? [];
+      return [...(details?.content ?? []), after].map((node) =>
+        textOf(node ?? {}),
+      );
+    };
+    expect(shown(saved)).toEqual(
+      shown(source).map((text) => text.replace(from, typed)),
     );
   });
 

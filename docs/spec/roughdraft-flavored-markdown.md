@@ -26,7 +26,7 @@ Roughdraft uses these CriticMarkup-compatible markers:
 
 An implementation MUST treat the opening and closing marker pairs as review delimiters outside inline code and fenced code blocks.
 
-Implementations MUST treat review markers inside inline code spans and fenced code blocks as literal example text. They MUST NOT create comments, suggestions, or highlights from those code contexts.
+Implementations MUST treat review markers inside inline code spans and fenced code blocks as literal example text. They MUST NOT create comments, suggestions, or highlights from those code contexts. An HTML `<details>` block is not a code context, so review markers in its summary and body are live.
 
 ## Comments
 

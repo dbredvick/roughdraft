@@ -28,10 +28,12 @@ import {
 } from "./components/ui/tooltip";
 import { selectsText } from "./editor-extensions";
 import { rawInlineHtmlAttribute, toHtml } from "./markdown";
+import type { DocumentInteractionMode } from "./PageCard";
 import type { StorageBackend } from "./storage";
 
 interface EditorContextMenuProps {
   editor: Editor | null;
+  interactionMode: DocumentInteractionMode;
   backend: StorageBackend;
   resolveLinkUrl?: (path: string) => string | null;
   onAddComment?: () => void;
@@ -42,6 +44,7 @@ interface EditorContextMenuProps {
 }
 
 interface MenuPosition {
+  clipboardBlocked?: boolean;
   x: number;
   y: number;
 }
@@ -210,6 +213,7 @@ function SelectionMenuButton({
 
 export function EditorContextMenu({
   editor,
+  interactionMode,
   backend,
   resolveLinkUrl,
   onAddComment,
@@ -622,44 +626,60 @@ export function EditorContextMenu({
     });
   }, [linkPopoverState]);
 
-  const handlePasteText = useCallback(async () => {
-    if (!editor) return;
+  async function handlePaste(format: "text" | "markdown") {
+    if (!editor?.isEditable) return;
+    if (format === "markdown" && interactionMode !== "editing") return;
 
+    const menu = menuRef.current;
+    const { doc, selection } = editor.state;
+    let text: string;
     try {
-      const text = await navigator.clipboard.readText();
-      if (text) {
-        editor.chain().focus().insertContent(text).run();
+      text = await navigator.clipboard.readText();
+    } catch {
+      if (menuRef.current === menu && !editor.isDestroyed) {
+        editor.view.focus();
+        setPosition(
+          (current) => current && { ...current, clipboardBlocked: true },
+        );
       }
-    } finally {
-      close();
+      return;
     }
-  }, [close, editor]);
+    if (menuRef.current !== menu) return;
+    close();
+    // A permission prompt can outlive the menu or the selection.
+    if (
+      !text ||
+      editor.isDestroyed ||
+      !editor.isEditable ||
+      editor.state.doc !== doc ||
+      !editor.state.selection.eq(selection)
+    )
+      return;
 
-  const handlePasteMarkdown = useCallback(async () => {
-    if (!editor) return;
-
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text) {
-        editor
-          .chain()
-          .focus()
-          .insertContent(
-            toHtml(text, {
-              resolveFileUrl: (path) => backend.resolveFileUrl(path),
-              resolveLinkUrl,
-            }),
-          )
-          .run();
-      }
-    } finally {
-      close();
+    editor.view.focus();
+    if (format === "text" || editor.isActive("codeBlock")) {
+      // pasteText runs the same handlePaste hooks as the keyboard. Supply
+      // the raw text too, since ProseMirror's default event has no data.
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      editor.view.pasteText(
+        text,
+        new ClipboardEvent("paste", { clipboardData }),
+      );
+    } else {
+      editor.view.pasteHTML(
+        toHtml(text, {
+          resolveFileUrl: (path) => backend.resolveFileUrl(path),
+          resolveLinkUrl,
+        }),
+      );
     }
-  }, [backend, close, editor, resolveLinkUrl]);
+  }
 
   return (
     <div
       ref={containerRef}
+      onPasteCapture={close}
       className="relative"
       onMouseDownCapture={(event) => {
         if (!editor || !containerRef.current) return;
@@ -675,8 +695,12 @@ export function EditorContextMenu({
           return;
         }
 
-        // HTML shown as written is selected by a click, so it can be reviewed.
-        if (candidate?.closest(`[${rawInlineHtmlAttribute}]`)) {
+        // Opening the link moves the cursor. Keep the selection for context
+        // menu actions and let clicks on literal HTML select it for review.
+        if (
+          event.button === 2 ||
+          candidate?.closest(`[${rawInlineHtmlAttribute}]`)
+        ) {
           closeLinkPopover();
           return;
         }
@@ -1033,19 +1057,31 @@ export function EditorContextMenu({
           <button
             type="button"
             data-testid="editor-context-menu-action-paste"
-            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700"
-            onClick={() => void handlePasteText()}
+            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!editor || interactionMode === "viewing"}
+            onClick={() => void handlePaste("text")}
           >
             Paste
           </button>
           <button
             type="button"
             data-testid="editor-context-menu-action-paste-markdown"
-            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700"
-            onClick={() => void handlePasteMarkdown()}
+            className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!editor || interactionMode !== "editing"}
+            onClick={() => void handlePaste("markdown")}
           >
             Paste Markdown
           </button>
+          {position.clipboardBlocked ? (
+            <p
+              role="status"
+              data-testid="editor-context-menu-paste-error"
+              className="w-56 px-3 py-2 text-xs text-slate-600 dark:text-slate-300"
+            >
+              Roughdraft couldn’t read the clipboard. Try pasting with your
+              keyboard.
+            </p>
+          ) : null}
         </div>
       ) : null}
     </div>

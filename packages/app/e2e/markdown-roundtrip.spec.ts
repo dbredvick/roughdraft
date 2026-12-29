@@ -536,24 +536,15 @@ test.describe("markdown round-trips", () => {
     });
   }
 
-  test("shows details, HTML comments and indented text after a list without writing them @smoke", async ({
+  test("shows HTML comments and indented text after a list without writing them @smoke", async ({
     page,
   }) => {
     const content = [
       "Before.",
       "",
-      "<details>",
-      "<summary>Budget notes</summary>",
-      "",
-      "Lunch costs forty dollars.",
-      "",
-      "</details>",
-      "",
-      "Between one.",
-      "",
       "<!-- Ask Sam about parking -->",
       "",
-      "Between two.",
+      "Between.",
       "",
       "- Book the room",
       "",
@@ -571,8 +562,6 @@ test.describe("markdown round-trips", () => {
     await expect(editor.getByText("After.")).toBeVisible();
     // The whole document renders at once, so report every missing part.
     for (const text of [
-      "Budget notes",
-      "Lunch costs forty dollars.",
       "Ask Sam about parking",
       "Book the room",
       "Bring the projector.",
@@ -582,16 +571,16 @@ test.describe("markdown round-trips", () => {
         .soft(editor.getByText(text), text)
         .toBeVisible({ timeout: 2_000 });
     }
-    const details = editor.getByText("Budget notes");
-    expect(await details.innerText()).toBe(
-      "<details>\n<summary>Budget notes</summary>\n\nLunch costs forty dollars.\n\n</details>",
+    const htmlComment = editor.getByText("Ask Sam about parking");
+    expect(await htmlComment.innerText()).toBe(
+      "<!-- Ask Sam about parking -->",
     );
 
     // Comments attach to text, so a selected block must not offer one.
-    await selectRichText(page, "Between one.");
+    await selectRichText(page, "Between.");
     const commentAction = page.getByTestId("selection-menu-action-comment");
     await expect(commentAction).toBeVisible();
-    await details.click();
+    await htmlComment.click();
     await expect(commentAction).toBeHidden();
     await page.waitForTimeout(autosaveSettledMs);
 
@@ -745,7 +734,7 @@ test.describe("markdown round-trips", () => {
     expect(read()).toBe(original);
   });
 
-  for (const method of ["typed", "pasted"]) {
+  for (const method of ["typed", "pasted", "right-click Paste"]) {
     test(`keeps a ${method} replacement inside its HTML link`, async ({
       page,
     }) => {
@@ -754,9 +743,15 @@ test.describe("markdown round-trips", () => {
       const read = () => readProjectFile(projectDir, "replace.md");
       await openMarkdownFile(page, file, "rich-text");
       await expect(richTextEditor(page)).toContainText("one more day");
-      await selectRichText(page, "day");
+      const { x, y } = await selectRichText(page, "day");
       if (method === "typed") {
         await page.keyboard.type("week");
+      } else if (method === "right-click Paste") {
+        await page.evaluate(() => {
+          navigator.clipboard.readText = async () => "week";
+        });
+        await page.mouse.click(x, y, { button: "right" });
+        await page.getByTestId("editor-context-menu-action-paste").click();
       } else {
         await richTextEditor(page).evaluate((editor) => {
           const clipboardData = new DataTransfer();
