@@ -186,14 +186,18 @@ test.describe("markdown round-trips", () => {
     });
   });
 
-  test("keeps literal tags and stars through a rich-text edit and reopen", async ({
+  test("keeps literal tags, stars and encoded spaces through a rich-text edit and reopen", async ({
     page,
   }) => {
-    const source = "Ship \\<kbd> &lt;b&gt; \\*now\\*\n";
+    const source = "Ship \\<kbd> &lt;b&gt; &#32; \\*now\\*&#x20;\n";
     const filePath = writeProjectFile(projectDir, "escapes.md", source);
     const editor = richTextEditor(page);
     await openMarkdownFile(page, filePath, "rich-text");
-    await expect(editor).toHaveText("Ship <kbd> <b> *now*");
+    // toHaveText normalizes the spaces we want to check.
+    await expect(editor).toHaveJSProperty(
+      "textContent",
+      "Ship <kbd> <b>   *now* ",
+    );
     await selectRichText(page, "Ship");
     await page.keyboard.type("Send");
     await page.getByTestId("comment-rail-s1-action-accept").click();
@@ -202,7 +206,10 @@ test.describe("markdown round-trips", () => {
       .poll(() => readProjectFile(projectDir, "escapes.md"))
       .toBe(source.replace("Ship", "Send"));
     await page.reload();
-    await expect(editor).toHaveText("Send <kbd> <b> *now*");
+    await expect(editor).toHaveJSProperty(
+      "textContent",
+      "Send <kbd> <b>   *now* ",
+    );
 
     logE2eEvent("markdown-roundtrip.escapes-preserved");
   });

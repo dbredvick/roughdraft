@@ -27,7 +27,7 @@ import {
   type MarkdownOptions,
   type YamlDocumentMetadataSplit,
 } from "../markdown";
-import { markdownEscapes, restoreMarkdownEscapes } from "../markdown-escapes";
+import { convertMarkdownEscapes, markdownEscapes } from "../markdown-escapes";
 
 export interface CriticComment {
   id: string;
@@ -1569,7 +1569,10 @@ export function criticMarkdownToEditorState(
   parser.use(markdownEscapes);
   const tokens = parser.lexer(body);
   const html = parser.parser(tokens);
-  const doc = generateJSON(html, extensions) as JSONContent & {
+  const doc = convertMarkdownEscapes(
+    generateJSON(html, extensions),
+    "literal",
+  ) as JSONContent & {
     yamlFrontmatter?: string;
     yamlEndmatter?: string;
   };
@@ -1646,7 +1649,7 @@ export function editorStateToCriticBody(
   comments: Map<string, CriticComment>,
   useEndmatter: boolean,
 ): string {
-  const html = generateHTML(restoreMarkdownEscapes(doc), extensions);
+  const html = generateHTML(convertMarkdownEscapes(doc, "source"), extensions);
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, comments, useEndmatter);

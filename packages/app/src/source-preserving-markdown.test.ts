@@ -119,6 +119,17 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it.each([
+    "Ship now&#32;",
+    "Ship now&#x20;",
+    "Ship &#32; now",
+  ])("keeps encoded spaces and adjacent plain spaces when editing %s", (line) => {
+    const source = `${line}\n`;
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
   it("does not restore a literal the reader replaced", () => {
     const source = "Ship &lt; or \\* today\n";
     expect(save(source, replaceText("<", "less than"))).toBe(

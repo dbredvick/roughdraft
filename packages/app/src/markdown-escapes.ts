@@ -8,15 +8,18 @@ const entityOrHtmlCharacter = new RegExp(`${entity.source}|[&<>"]`, "g");
 // Only the editor needs to remember the spelling behind a visible character.
 // Marked tokenizes backslash escapes, but leaves entities inside text tokens.
 function renderEscapedText(token: Tokens.Text | Tokens.Escape) {
-  // Preserve encoded spaces beside ordinary spaces during ProseMirror parsing.
-  const span = (source: string, html: string) =>
-    `<span style="white-space: pre" data-markdown-escape="${escapeHtml(source)}">${html}</span>`;
+  // Carry the spelling through DOM parsing. ProseMirror would trim a decoded
+  // &#32; at the end of a block or collapse the plain space after it.
+  const span = (source: string) => {
+    const html = escapeHtml(source);
+    return `<span data-markdown-escape="${html}">${html}</span>`;
+  };
 
-  if (token.type === "escape") return span(token.raw, escapeHtml(token.text));
+  if (token.type === "escape") return span(token.raw);
   if (token.tokens || token.escaped || !token.text.includes("&")) return false;
 
   return token.text.replace(entityOrHtmlCharacter, (part) =>
-    part.length > 1 ? span(part, part) : escapeHtml(part),
+    part.length > 1 ? span(part) : escapeHtml(part),
   );
 }
 
@@ -85,11 +88,18 @@ export const MarkdownEscape = Mark.create({
   },
 });
 
-// Restore literals before Turndown trims whitespace such as &nbsp;. Adjacent
-// identical marks can merge, and a replacement can inherit the old mark.
-export function restoreMarkdownEscapes(node: JSONContent): JSONContent {
+// Decode after ProseMirror parses the HTML, then restore the source before
+// Turndown trims whitespace. Adjacent identical marks can merge, and a
+// replacement can inherit the old mark, so only convert matching text.
+export function convertMarkdownEscapes(
+  node: JSONContent,
+  to: "literal" | "source",
+): JSONContent {
   if (node.content) {
-    return { ...node, content: node.content.map(restoreMarkdownEscapes) };
+    return {
+      ...node,
+      content: node.content.map((child) => convertMarkdownEscapes(child, to)),
+    };
   }
   if (!node.text || node.marks?.some((mark) => mark.type === "code")) {
     return node;
@@ -98,5 +108,6 @@ export function restoreMarkdownEscapes(node: JSONContent): JSONContent {
     (mark) => mark.type === "markdownEscape",
   )?.attrs;
   if (!attrs?.literal || !attrs.source) return node;
-  return { ...node, text: node.text.replaceAll(attrs.literal, attrs.source) };
+  const from = to === "literal" ? "source" : "literal";
+  return { ...node, text: node.text.replaceAll(attrs[from], attrs[to]) };
 }
