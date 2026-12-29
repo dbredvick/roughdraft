@@ -37,9 +37,14 @@ export interface DraftSuggestionState {
   text: string;
 }
 
+/** Names a line break, which has no text to quote. */
+function getSuggestionText(text: string) {
+  return text.trim() || (text.includes("\n") ? "Line break" : "");
+}
+
 function getSuggestionPreview(suggestion: CriticChangeRailItem) {
-  const oldText = suggestion.oldText.trim();
-  const newText = suggestion.newText.trim();
+  const oldText = getSuggestionText(suggestion.oldText);
+  const newText = getSuggestionText(suggestion.newText);
 
   if (suggestion.kind === "addition") return newText || "Inserted text";
   if (suggestion.kind === "deletion") return oldText || "Deleted text";
@@ -89,8 +94,8 @@ function SuggestionCommentContent({
 }: {
   suggestion: CriticChangeRailItem;
 }) {
-  const oldText = suggestion.oldText.trim();
-  const newText = suggestion.newText.trim();
+  const oldText = getSuggestionText(suggestion.oldText);
+  const newText = getSuggestionText(suggestion.newText);
 
   if (suggestion.kind === "addition") {
     return (

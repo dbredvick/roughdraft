@@ -67,9 +67,9 @@ import {
 } from "./storage";
 import { createDraftRecovery, DraftRecoveryDialog } from "./DraftRecovery";
 import {
-  createRemovals,
   getDocumentCriticChanges,
   insertSuggestion,
+  positionAfterSuggestion,
   suggestContent,
   suggestDeletion,
 } from "./suggesting-mode";
@@ -164,7 +164,11 @@ function getDraftSourceText(
   doc: ProseMirrorNode,
   { type, from, to }: Pick<DraftSuggestionState, "type" | "from" | "to">,
 ) {
-  if (type === "replacement") return doc.textBetween(from, to, "\n");
+  if (type === "replacement") {
+    return doc.textBetween(from, to, "\n", (node) =>
+      node.type.name === "hardBreak" ? "\n" : "",
+    );
+  }
   const before = doc.textBetween(Math.max(1, from - 24), from, " ");
   const after = doc.textBetween(
     from,
@@ -174,8 +178,12 @@ function getDraftSourceText(
   return `${before}▮${after}`.trim();
 }
 
-/** Stands in for an image, so offsets in the text match the document's. */
-const IMAGE_CHARACTER = "\ufffc";
+/**
+ * Stands in for what isn't text, so offsets in the text match the document's. A
+ * line break separates words, and an image doesn't.
+ */
+const getLeafCharacter = (node: ProseMirrorNode) =>
+  node.type.name === "hardBreak" ? "\n" : "\ufffc";
 
 function areCommentIdListsEqual(
   current: string[] | null | undefined,
@@ -448,7 +456,10 @@ function getDocumentCriticChangeRailItems(
     };
     existing.kind = kind;
 
-    const text = node.textContent || node.attrs.alt || "Image";
+    const text =
+      node.type.name === "hardBreak"
+        ? "\n"
+        : node.textContent || node.attrs.alt || "Image";
     if (change.kind === "addition" || change.kind === "substitution-new") {
       existing.newText += text;
     } else {
@@ -867,7 +878,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             return true;
           const tr = view.state.tr;
           if (moved) suggestDeletion(tr, selection.from, selection.to);
-          const position = tr.mapping.map(target);
+          const position = positionAfterSuggestion(
+            tr.doc,
+            tr.mapping.map(target),
+          );
           // A drop stays independently reviewable even beside another addition.
           insertSuggestion(
             tr,
@@ -990,7 +1004,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   blockStart,
                   selection.from,
                   undefined,
-                  IMAGE_CHARACTER,
+                  getLeafCharacter,
                 );
                 const match = textBefore.match(/\S+\s*$/);
                 from = match
@@ -1005,7 +1019,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   selection.to,
                   blockEnd,
                   undefined,
-                  IMAGE_CHARACTER,
+                  getLeafCharacter,
                 );
                 const match = textAfter.match(/^\s*\S+/);
                 to = match
@@ -1347,14 +1361,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       .command(({ tr, state }) => {
         // Selected table cells are a range each.
         for (const { $from, $to } of state.selection.ranges) {
-          const range = { from: $from.pos, to: $to.pos };
-          for (const removal of createRemovals(tr.doc, range, "deletion")) {
-            tr.addMark(
-              removal.from,
-              removal.to,
-              state.schema.marks.criticChange.create(removal.change),
-            );
-          }
+          const { mapping } = tr;
+          suggestDeletion(tr, mapping.map($from.pos), mapping.map($to.pos));
         }
         return true;
       })
@@ -1396,46 +1404,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       return;
     }
 
-    if (draftSuggestion.type === "insertion") {
-      const { from } = draftSuggestion;
-      const { tr } = currentEditor.state;
-      const changeId = suggestContent(tr, from, from, [
-        currentEditor.schema.text(nextText),
-      ]);
-      currentEditor.view.dispatch(tr);
-      currentEditor.commands.focus();
-      showAppliedSuggestion(changeId);
-      return;
-    }
-
     const { from, to } = draftSuggestion;
-    const removals = createRemovals(
-      currentEditor.state.doc,
-      { from, to },
-      "substitution-old",
-    );
-
-    currentEditor
-      .chain()
-      .focus()
-      .command(({ tr, state }) => {
-        const { criticChange } = state.schema.marks;
-        for (const { change, ...range } of removals) {
-          tr.addMark(range.from, range.to, criticChange.create(change));
-          if (change.kind !== "substitution-old") continue;
-          insertSuggestion(
-            tr,
-            range.to,
-            [state.schema.text(nextText)],
-            criticChange.create({ ...change, kind: "substitution-new" }),
-            { doc: tr.doc, ...range },
-          );
-        }
-        return true;
-      })
-      .run();
-    // Split between comments, the last one is where the new text went.
-    showAppliedSuggestion(removals[removals.length - 1].change.changeId);
+    const { tr } = currentEditor.state;
+    const changeId = suggestContent(tr, from, to, [
+      currentEditor.schema.text(nextText),
+    ]);
+    currentEditor.view.dispatch(tr);
+    currentEditor.commands.focus();
+    showAppliedSuggestion(changeId);
   }, [draftSuggestion, emitMarkdownChange, refreshCriticChangesNow]);
 
   const handleSuggestInsertion = useCallback(() => {

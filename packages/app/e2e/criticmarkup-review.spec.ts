@@ -46,6 +46,38 @@ test.describe("CriticMarkup review flows", () => {
     removeMarkdownProject(projectDir);
   });
 
+  const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
+  const read = () => readProjectFile(projectDir, "commented.md");
+  /** The file with each item's details cut down to its id. */
+  const text = () =>
+    read().replace(/\{id="(\w+)" by="user" at="[^"]+"[^}]*\}/g, "{$1}");
+  const open = async (page: Page, markdown: string) => {
+    const filePath = writeProjectFile(projectDir, "commented.md", markdown);
+    await openMarkdownFile(page, filePath, "rich-text");
+    return filePath;
+  };
+  // The browser reports a new selection a moment after a key moves it, and
+  // the editor can undo a move it hasn't heard about. The menu follows the
+  // editor's own selection, so wait for it before pressing the next key.
+  const select = async (page: Page, words: string, lastWords?: string) => {
+    await selectRichText(page, words, lastWords);
+    await expect(
+      page.getByTestId("selection-menu-action-comment"),
+    ).toBeVisible();
+  };
+  const placeCaretAfter = async (page: Page, words: string) => {
+    await select(page, words);
+    await page.keyboard.press("ArrowRight");
+    await expect(
+      page.getByTestId("selection-menu-action-comment"),
+    ).toBeHidden();
+  };
+  const expectHealthy = async (filePath: string) => {
+    const ids = [...read().matchAll(/\{id="(\w+)"/g)].map(([, id]) => id);
+    expect(ids).toEqual([...new Set(ids)]);
+    expect(await runCli(["doctor", filePath])).toBe(0);
+  };
+
   test.describe("right-click Paste", () => {
     const source = "Ask before changing it.\n\n```js\nconst value = 1;\n```\n";
 
@@ -1646,37 +1678,6 @@ test.describe("CriticMarkup review flows", () => {
   });
 
   test.describe("suggestions inside text a comment covers", () => {
-    const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
-    const read = () => readProjectFile(projectDir, "commented.md");
-    /** The file with each item's details cut down to its id. */
-    const text = () =>
-      read().replace(/\{id="(\w+)" by="user" at="[^"]+"[^}]*\}/g, "{$1}");
-    const open = async (page: Page, markdown: string) => {
-      const filePath = writeProjectFile(projectDir, "commented.md", markdown);
-      await openMarkdownFile(page, filePath, "rich-text");
-      return filePath;
-    };
-    // The browser reports a new selection a moment after a key moves it, and
-    // the editor can undo a move it hasn't heard about. The menu follows the
-    // editor's own selection, so wait for it before pressing the next key.
-    const select = async (page: Page, words: string, lastWords?: string) => {
-      await selectRichText(page, words, lastWords);
-      await expect(
-        page.getByTestId("selection-menu-action-comment"),
-      ).toBeVisible();
-    };
-    const placeCaretAfter = async (page: Page, words: string) => {
-      await select(page, words);
-      await page.keyboard.press("ArrowRight");
-      await expect(
-        page.getByTestId("selection-menu-action-comment"),
-      ).toBeHidden();
-    };
-    const expectHealthy = async (filePath: string) => {
-      expect(read().match(/id="c1"/g)).toHaveLength(1);
-      expect(await runCli(["doctor", filePath])).toBe(0);
-    };
-
     test("writes the comment once when text is inserted @smoke", async ({
       page,
     }) => {
@@ -1898,6 +1899,153 @@ test.describe("CriticMarkup review flows", () => {
       await expect.poll(read).toContain("{++!++}");
       expect(text()).toBe(
         "{==Use{++!++}{s2} one {++two++}{s1}{>>Agreed.<<}{c2} three.==}{>>Why?<<}{c1}\n",
+      );
+      await expectHealthy(filePath);
+    });
+  });
+
+  test.describe("suggestions stay in one piece", () => {
+    const answer = async (page: Page, id: string, action: string) => {
+      await page.getByTestId(`comment-rail-${id}-action-${action}`).click();
+      await expect.poll(read).not.toContain(`id="${id}"`);
+    };
+
+    for (const { action, expected } of [
+      { action: "accept", expected: "Use {++X++}{s2} two.\n" },
+      { action: "reject", expected: "Use one{++X++}{s2} two.\n" },
+    ]) {
+      test(`when typing inside struck-out text, then ${action}ing the deletion @smoke`, async ({
+        page,
+      }) => {
+        const filePath = await open(
+          page,
+          `Use {--one--}{id="s1" ${by}} two.\n`,
+        );
+        await placeCaretAfter(page, "o");
+        await page.keyboard.type("X");
+
+        await expect.poll(read).toContain("{++X++}");
+        expect(text()).toBe("Use {--one--}{s1}{++X++}{s2} two.\n");
+        await expectHealthy(filePath);
+
+        await page.reload();
+        await answer(page, "s1", action);
+        expect(text()).toBe(expected);
+        await expectHealthy(filePath);
+      });
+    }
+
+    for (const { name, lineBreak } of [
+      { name: "two spaces", lineBreak: "  \n" },
+      { name: "a backslash", lineBreak: "\\\n" },
+    ]) {
+      const original = `Use one two${lineBreak}three four.\n`;
+      for (const { action, expected } of [
+        { action: "accept", expected: "Use one X four.\n" },
+        { action: "reject", expected: original },
+      ]) {
+        test(`when replacing text across a line break made with ${name}, then ${action}ing it @smoke`, async ({
+          page,
+        }) => {
+          const filePath = await open(page, original);
+          await select(page, "two", "three");
+          await page.keyboard.type("X");
+
+          await expect.poll(read).toContain("X");
+          expect(text()).toBe(
+            `Use one {~~two${lineBreak}three~>X~~}{s1} four.\n`,
+          );
+          await expectHealthy(filePath);
+
+          await page.reload();
+          await answer(page, "s1", action);
+          expect(text()).toBe(expected);
+          await expectHealthy(filePath);
+        });
+      }
+    }
+
+    for (const { change, saved, accepted } of [
+      {
+        change: "deletion",
+        saved: "Use one {--two  \nthree--}{s1} four.\n",
+        accepted: "Use one four.\n",
+      },
+      {
+        change: "replacement",
+        saved: "Use one {~~two  \nthree~>X~~}{s1} four.\n",
+        accepted: "Use one X four.\n",
+      },
+    ]) {
+      test(`when accepting a ${change} suggested from the menu across a line break @smoke`, async ({
+        page,
+      }) => {
+        await open(page, "Use one two  \nthree four.\n");
+        await select(page, "two", "three");
+        await richTextEditor(page)
+          .getByText("three four.")
+          .click({ button: "right", position: { x: 10, y: 34 } });
+        await page
+          .getByTestId(`editor-context-menu-action-suggest-${change}`)
+          .click();
+        if (change === "replacement") {
+          const rail = page.getByTestId("document-review-rail");
+          await rail.getByTestId("draft-suggestion-editor").fill("X");
+          await rail.getByTestId("draft-suggestion-action-apply").click();
+        }
+        await expect.poll(read).toContain("s1");
+        expect(text()).toBe(saved);
+
+        await answer(page, "s1", "accept");
+        expect(text()).toBe(accepted);
+      });
+    }
+
+    test("when Backspace at the start of a line removes only the break @smoke", async ({
+      page,
+    }) => {
+      const original = "Use one  \ntwo.\n";
+      const filePath = await open(page, original);
+      await select(page, "two");
+      await page.keyboard.press("ArrowLeft");
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeHidden();
+      await page.keyboard.press("Backspace");
+
+      await expect.poll(read).toContain("s1");
+      expect(text()).toBe("Use one{--  \n--}{s1}two.\n");
+      await expectHealthy(filePath);
+
+      await page.reload();
+      await expect(page.getByTestId("suggestion-thread-s1")).toContainText(
+        "Line break",
+      );
+      await answer(page, "s1", "reject");
+      expect(text()).toBe(original);
+    });
+
+    test("when a word is dropped inside struck-out text @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `Use this word right {--there--}{id="s1" ${by}} now.\n`,
+      );
+      // The document moves over as the rail opens.
+      let target = await richTextPoint(page, "there");
+      await expect(async () => {
+        const last = target;
+        await page.waitForTimeout(100);
+        target = await richTextPoint(page, "there");
+        expect(target).toEqual(last);
+        await expect(page.getByTestId("suggestion-thread-s1")).toBeVisible();
+      }).toPass();
+      await dragWord(page, target);
+
+      await expect.poll(read).toContain("{++word++}");
+      expect(text()).toBe(
+        "Use this {--word--}{s2} right {--there--}{s1}{++word++}{s3} now.\n",
       );
       await expectHealthy(filePath);
     });
