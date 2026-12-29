@@ -1621,6 +1621,35 @@ describe("PageCard editor integration", () => {
     expect(rendered.container.textContent).toContain("Me");
   });
 
+  it("starts no comment when the selection is only the break between two paragraphs", async () => {
+    const rendered = await renderPageCard({
+      page: {
+        id: "doc-comment-break-1",
+        title: "Doc Comment Break 1",
+        content: "First paragraph\n\nSecond paragraph",
+      },
+      selected: true,
+    });
+    const editor = rendered.getEditor();
+
+    await act(async () => {
+      editor.commands.focus();
+      editor.commands.setTextSelection({
+        from: findTextRange(editor, "First paragraph")?.to ?? 0,
+        to: findTextRange(editor, "Second paragraph")?.from ?? 0,
+      });
+    });
+    expect(editor.state.selection.empty).toBe(false);
+    await addCommentWithShortcut();
+
+    // A draft left behind by the break would have taken c1.
+    await selectText(editor, "Second");
+    await addCommentWithShortcut();
+    expect(
+      queryByTestId(rendered.container, "comment-banner-c1-editor"),
+    ).not.toBeNull();
+  });
+
   it("does not autosave a newly-created empty comment before it is submitted", async () => {
     const rendered = await renderPageCard({
       page: {
