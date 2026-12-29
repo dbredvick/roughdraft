@@ -147,6 +147,60 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it("keeps hand wrapping and emphasis when one word in the paragraph changes", () => {
+    const source = "Compare *x* with __y__\nbefore publishing the draft.\n";
+
+    expect(save(source, replaceText("draft", "report"))).toBe(
+      source.replace("draft", "report"),
+    );
+  });
+
+  it("keeps the wrapping around edits on both sides of an emphasized word", () => {
+    const source =
+      "# Notes\nCheck the first\n*version* and the last\nversion.\n";
+
+    expect(
+      save(source, (doc) => {
+        replaceText("first", "early")(doc);
+        replaceText("last", "final")(doc);
+      }),
+    ).toBe(source.replace("first", "early").replace("last", "final"));
+  });
+
+  it("preserves a wrapped paragraph in a Windows file with review metadata", () => {
+    const source = `# Review
+
+Compare *x* with __y__
+before publishing.
+
+---
+comments:
+  c1:
+    body: Looks good.
+    by: AI
+    at: "2026-12-28T10:00:00.000Z"
+`.replaceAll("\n", "\r\n");
+
+    expect(save(source, replaceText("before", "after"))).toBe(
+      source.replace("before", "after"),
+    );
+  });
+
+  it("drops a wrap that would turn the edited text into a list", () => {
+    const source = "The score is\nminus five.\n";
+    expect(save(source, replaceText("minus", "-"))).toBe(
+      "The score is - five.\n",
+    );
+  });
+
+  it("keeps a wrap and both emphasis styles around a suggested replacement", () => {
+    const source = "Compare *x* with __y__\nbefore publishing the draft.\n";
+
+    expect(saveWithFeedback(source, "draft", "report")).toBe(
+      source.replace("draft", "{~~draft~>report~~}"),
+    );
+  });
+
   it("keeps the rest of the file when a table cell is edited", () => {
     const saved = save(authored, replaceText("Blue", "Green"));
     const [before, after] = authored.split(/\| Room[\s\S]*4 \|\n/);
