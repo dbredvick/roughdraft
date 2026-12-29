@@ -1533,7 +1533,10 @@ export function App() {
     // second save has to see the version the first one produced.
     documentPageRef.current = nextDocument;
     setDocumentPage(nextDocument);
-    documentDraftContentRef.current = nextDocument.content;
+    // An earlier PUT may finish after the exit handler captured a newer draft.
+    if (!documentDirtyRef.current) {
+      documentDraftContentRef.current = nextDocument.content;
+    }
   }, []);
 
   const loadDocument = useCallback(
@@ -1732,17 +1735,18 @@ export function App() {
         version: expectedVersion,
       };
 
+      // The editor may already have a newer draft when this save returns.
+      // It reports whether the acknowledged version is still current.
       applyDocumentPage(nextDocument);
-      documentDirtyRef.current = false;
       setDocumentDiskChangeState("clean");
     },
     [activeDocumentPath, applyDocumentPage],
   );
 
-  // One at a time, because each save sends the version the last one produced.
+  // The editor queues its saves. The file watcher waits for the latest one.
   const handleSaveDocument = useCallback(
     (id: string, content: string) => {
-      const save = latestSaveRef.current.then(() => saveDocument(id, content));
+      const save = saveDocument(id, content);
       latestSaveRef.current = save.catch(() => {});
       return save;
     },
