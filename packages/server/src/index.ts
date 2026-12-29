@@ -37,6 +37,7 @@ import {
   resolveBindHosts,
 } from "./network.js";
 import { serveLiveEvents } from "./live-events.js";
+import { updateMarkdownFile, withMarkdownFileLock } from "./markdown-review.js";
 import { ReviewEventQueue } from "./review-events.js";
 import { resolveUpdateStatus } from "./update-status.js";
 
@@ -799,16 +800,15 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       return;
     }
 
-    const markdown = fs.readFileSync(target.absolutePath, "utf-8");
     const persistedMarkdown = overallComment
-      ? appendRoughdraftDocumentComment(markdown, {
-          message: overallComment,
-          author: "user",
+      ? updateMarkdownFile(target.absolutePath, (current) => {
+          const markdown = appendRoughdraftDocumentComment(current, {
+            message: overallComment,
+            author: "user",
+          });
+          return { markdown, result: markdown };
         })
-      : markdown;
-    if (persistedMarkdown !== markdown) {
-      fs.writeFileSync(target.absolutePath, persistedMarkdown);
-    }
+      : fs.readFileSync(target.absolutePath, "utf-8");
 
     const index = extractRoughdraftReviewIndex(persistedMarkdown);
     const result = reviewEvents.emit({
@@ -934,7 +934,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       return;
     }
     const { content } = req.body as { content: string };
-    fs.writeFileSync(filePath, content);
+    withMarkdownFileLock(filePath, () => fs.writeFileSync(filePath, content));
     res.json({ id, title: titleFromContent(content, id), content });
   });
 
@@ -960,18 +960,21 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       content: string;
       expectedVersion?: string;
     };
-    const currentVersion = fileVersionFromFile(absolutePath);
+    // An agent's reply must not land between the check and the write.
+    withMarkdownFileLock(absolutePath, () => {
+      const currentVersion = fileVersionFromFile(absolutePath);
 
-    if (expectedVersion && expectedVersion !== currentVersion) {
-      res.status(409).json({
-        error: "Markdown file changed on disk",
-        current: markdownPageFromFile(relativePath, absolutePath),
-      });
-      return;
-    }
+      if (expectedVersion && expectedVersion !== currentVersion) {
+        res.status(409).json({
+          error: "Markdown file changed on disk",
+          current: markdownPageFromFile(relativePath, absolutePath),
+        });
+        return;
+      }
 
-    fs.writeFileSync(absolutePath, content);
-    res.json(markdownPageFromFile(relativePath, absolutePath));
+      fs.writeFileSync(absolutePath, content);
+      res.json(markdownPageFromFile(relativePath, absolutePath));
+    });
   });
 
   app.post("/api/pages", (req, res) => {

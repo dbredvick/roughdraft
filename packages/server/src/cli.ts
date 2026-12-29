@@ -27,6 +27,7 @@ import {
 import {
   replyInMarkdownFile,
   resolveInMarkdownFile,
+  withMarkdownFileLock,
 } from "./markdown-review.js";
 import {
   ROUGHDRAFT_BIND_HOST,
@@ -1452,13 +1453,12 @@ function parseSseEvents(buffer: string): ParsedSseChunk {
   return { events, remainder: normalized.slice(cursor) };
 }
 
-async function atomicWriteFile(
-  targetPath: string,
-  content: string,
-): Promise<void> {
+function atomicWriteFile(targetPath: string, content: string): void {
   const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  await fs.promises.writeFile(tmpPath, content);
-  await fs.promises.rename(tmpPath, targetPath);
+  withMarkdownFileLock(targetPath, () => {
+    fs.writeFileSync(tmpPath, content);
+    fs.renameSync(tmpPath, targetPath);
+  });
 }
 
 function appendTokenToViewerUrl(viewerUrl: string, token: string): string {
@@ -1638,7 +1638,7 @@ async function runRemoteOpen(
           }
           if (typeof payload.content === "string") {
             try {
-              await atomicWriteFile(options.openPath, payload.content);
+              atomicWriteFile(options.openPath, payload.content);
               if (!options.json) {
                 deps.log(`Saved ${options.openPath} from remote.`);
               }
