@@ -3,7 +3,9 @@ import type { JSONContent } from "@tiptap/core";
 import {
   type CriticComment,
   criticMarkdownToEditorState,
+  editorStateToCriticBody,
   editorStateToCriticMarkdown,
+  serializeReviewEndmatter,
 } from "./critic-markup";
 
 type EditorState = ReturnType<typeof criticMarkdownToEditorState>;
@@ -127,19 +129,20 @@ export function createSourcePreservingSerializer(
   const serializeAll = createLineSerializer(source, original);
   const { blocks, frontmatter, endmatter } = original;
   const before = original.doc.content;
-  // Review YAML and mixed line endings need the whole-file merge.
   const crlf = source.includes("\r\n");
   if (
     !blocks ||
     blocks.length < 2 ||
     !before ||
-    endmatter ||
     (crlf && /(^|[^\r])\n/.test(source))
   ) {
     return serializeAll;
   }
 
-  const body = source.slice(frontmatter?.length ?? 0).replaceAll("\r\n", "\n");
+  // Keep the author's spacing before the footer with the body.
+  const body = source
+    .slice(frontmatter?.length ?? 0, source.length - (endmatter?.length ?? 0))
+    .replaceAll("\r\n", "\n");
   const originalKeys = blocks.map(({ fromNode, toNode }) =>
     JSON.stringify(before.slice(fromNode, toNode)),
   );
@@ -159,6 +162,11 @@ export function createSourcePreservingSerializer(
     if (!trailing && after.length !== before.length) {
       return serializeAll(doc, comments);
     }
+
+    // References in a single block need the entire review's metadata. Build
+    // it once from all marks, including suggestions in untouched blocks.
+    const nextEndmatter = serializeReviewEndmatter(endmatter, comments, doc);
+    if (endmatter && !nextEndmatter) return serializeAll(doc, comments);
 
     if (comments !== previousComments) {
       edits.clear();
@@ -184,21 +192,21 @@ export function createSourcePreservingSerializer(
         // Check both sides in isolation. If a block depends on surrounding
         // Markdown, leave the decision to the whole-file round trip.
         const part = body.slice(start, end);
-        const state = criticMarkdownToEditorState(part);
+        const state = readBlock(part, endmatter);
         if (JSON.stringify(state.doc.content) !== originalKeys[index]) {
           return serializeAll(doc, comments);
         }
-        const serializeBlock = createLineSerializer(part, {
-          ...state,
-          comments: original.comments,
-        });
+        const serializeBlock = createLineSerializer(
+          part,
+          { ...state, comments: original.comments },
+          nextEndmatter,
+        );
         const markdown = serializeBlock(
           { type: "doc", content: nodes },
           comments,
         ).replace(/\n$/, "");
         if (
-          JSON.stringify(criticMarkdownToEditorState(markdown).doc.content) !==
-          key
+          JSON.stringify(readBlock(markdown, nextEndmatter).doc.content) !== key
         ) {
           return serializeAll(doc, comments);
         }
@@ -210,12 +218,28 @@ export function createSourcePreservingSerializer(
     }
 
     result += body.slice(cursor);
-    if (result === body) return source;
-    const edited = result.replace(/\n?$/, "\n");
+    // A legacy inline comment with a YAML reply would acquire a new YAML
+    // entry on serialization. Undo must restore the actual source bytes.
+    if (
+      result === body &&
+      (nextEndmatter === endmatter ||
+        nextEndmatter ===
+          serializeReviewEndmatter(endmatter, original.comments, original.doc))
+    )
+      return source;
+    const edited = (
+      result + (nextEndmatter ?? "").replaceAll("\r\n", "\n")
+    ).replace(/\n?$/, "\n");
     return (
       (frontmatter ?? "") + (crlf ? edited.replaceAll("\n", "\r\n") : edited)
     );
   };
+}
+
+function readBlock(body: string, endmatter: string | null) {
+  return criticMarkdownToEditorState(
+    endmatter ? { body, endmatter, frontmatter: null } : body,
+  );
 }
 
 function hasComment(node: JSONContent): boolean {
@@ -225,7 +249,11 @@ function hasComment(node: JSONContent): boolean {
   );
 }
 
-function createLineSerializer(source: string, original: EditorState) {
+function createLineSerializer(
+  source: string,
+  original: EditorState,
+  blockEndmatter: string | null = null,
+) {
   const usesCrlf = /\r\n/.test(source) && !/(^|[^\r])\n/.test(source);
   const toLf = (markdown: string) =>
     usesCrlf ? markdown.replaceAll("\r\n", "\n") : markdown;
@@ -234,12 +262,17 @@ function createLineSerializer(source: string, original: EditorState) {
     comments: Map<string, CriticComment>,
     { frontmatter, endmatter }: EditorState,
   ) =>
-    toLf(
-      editorStateToCriticMarkdown(doc, comments, { frontmatter, endmatter }),
-    );
+    blockEndmatter
+      ? editorStateToCriticBody(doc, comments, true)
+      : toLf(
+          editorStateToCriticMarkdown(doc, comments, {
+            frontmatter,
+            endmatter,
+          }),
+        );
   // What the editor would read back from a file, in its own formatting.
   const reread = (markdown: string) => {
-    const state = criticMarkdownToEditorState(markdown);
+    const state = readBlock(markdown, blockEndmatter);
     return withoutTimestamps(serialize(state.doc, state.comments, state));
   };
 

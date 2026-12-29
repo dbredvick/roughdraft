@@ -15,15 +15,22 @@ test.skip(!process.env.ROUGHDRAFT_BENCHMARK, "Opt-in typing benchmark");
 
 // Resume at the pauses that stalled the next key during a 500 ms autosave.
 for (const pauseMs of [520, 550, 600]) {
-  test(`typing in a 4,400-line plan stays responsive after a ${pauseMs} ms pause`, async ({
+  benchmarkTyping(pauseMs, false);
+  benchmarkTyping(pauseMs, true);
+}
+
+function benchmarkTyping(pauseMs: number, withReview: boolean) {
+  const label = withReview ? " with YAML endmatter" : "";
+  test(`typing in a 4,400-line plan${label} stays responsive after a ${pauseMs} ms pause`, async ({
     page,
   }) => {
     const project = createMarkdownProject("typing");
     try {
-      const plan = Array.from({ length: 400 }, (_, i) =>
+      const body = Array.from({ length: 400 }, (_, i) =>
         [
           `## Phase ${i + 1}`,
-          "",
+          // Leave room for the review footer without dropping tables or bullets.
+          ...(withReview && i >= 1 && i <= 7 ? [] : [""]),
           "Review the milestones before proceeding.",
           "",
           "* Prepare the release",
@@ -35,7 +42,17 @@ for (const pauseMs of [520, 550, 600]) {
           "",
         ].join("\n"),
       ).join("\n");
-      const file = writeProjectFile(project, "plan.md", plan);
+      const footer = withReview
+        ? `
+---
+comments:
+  c1:
+    body: Please prioritize the CLI contract.
+    by: user
+    at: "2026-12-28T10:00:00.000Z"
+`
+        : "";
+      const file = writeProjectFile(project, "plan.md", body + footer);
       await openMarkdownFile(page, file, "rich-text");
       await richTextEditor(page)
         .getByRole("heading", { name: "Phase 1", exact: true })
@@ -60,13 +77,25 @@ for (const pauseMs of [520, 550, 600]) {
       await expect
         .poll(() => readProjectFile(project, "plan.md"))
         .toContain("drafts");
-      // The suggestion only touched the first heading.
+      // The suggestion only touched the first heading and its review metadata.
       const saved = readProjectFile(project, "plan.md");
-      expect(saved.slice(saved.indexOf("\n"))).toBe(
-        plan.slice(plan.indexOf("\n")),
+      const [savedBody, metadata] = withReview
+        ? saved.split("\n---\n")
+        : [saved];
+      expect(savedBody.slice(savedBody.indexOf("\n"))).toBe(
+        body.slice(body.indexOf("\n")),
       );
+      if (withReview) {
+        expect(savedBody).toContain("{++drafts++}{#s1}");
+        expect(metadata).toContain("Please prioritize the CLI contract.");
+        expect(metadata).toContain("suggestions:\n  s1:");
+      }
       const durations = await events.jsonValue();
-      logE2eEvent("markdown-typing.keydown", { pauseMs, durations });
+      logE2eEvent("markdown-typing.keydown", {
+        pauseMs,
+        withReview,
+        durations,
+      });
       expect(
         durations.filter((ms) => ms >= 50),
         "slow keydowns (ms)",

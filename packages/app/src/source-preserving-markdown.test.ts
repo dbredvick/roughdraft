@@ -194,6 +194,67 @@ describe("saving rich text over the author's Markdown", () => {
     ).toBe("# T\r\n\r\nHi.\r\n\r\nLater.\r\n");
   });
 
+  it("leaves an inline root and its YAML reply untouched on undo", () => {
+    const source = `# Review
+
+Check {==this==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}.
+
+---
+comments:
+  c2:
+    body: I'll check.
+    by: AI
+    at: "2026-12-28T10:05:00.000Z"
+    re: c1
+`;
+    const original = criticMarkdownToEditorState(source);
+    const serialize = createSourcePreservingSerializer(source, original);
+    const edited = structuredClone(original.doc);
+    replaceText("Review", "Plan")(edited);
+    expect(serialize(edited, original.comments)).toContain("# Plan");
+    expect(serialize(original.doc, original.comments)).toBe(source);
+  });
+
+  it("keeps other blocks' review metadata when a suggestion is edited then accepted", () => {
+    const source = `---
+title:   Plan
+---
+
+# {++Draft++}{#s1}
+
+* {++Publish++}{#s2}
+* Check the preview
+
+---
+suggestions:
+  s1:
+    by: user
+    at: "2026-12-28T10:00:00.000Z"
+  s2:
+    by: AI
+    at: "2026-12-28T10:05:00.000Z"
+    status: resolved
+    resolved: Shipped.
+`.replaceAll("\n", "\r\n");
+    const original = criticMarkdownToEditorState(source);
+    const serialize = createSourcePreservingSerializer(source, original);
+    const doc = structuredClone(original.doc);
+    replaceText("Draft", "Ready")(doc);
+    expect(serialize(doc, original.comments)).toBe(
+      source.replace("Draft", "Ready"),
+    );
+
+    const heading = doc.content?.[0];
+    if (!heading) throw new Error("Missing heading");
+    heading.content = [{ type: "text", text: "Ready" }];
+    const saved = serialize(doc, original.comments);
+    expect(saved).toContain("# Ready\r\n\r\n* {++Publish++}{#s2}");
+    expect(saved).not.toContain("s1:");
+    expect(saved).not.toMatch(/(^|[^\r])\n/);
+    expect(criticMarkdownToEditorState(saved).doc.content).toEqual(doc.content);
+    expect(serialize(original.doc, original.comments)).toBe(source);
+  });
+
   it("adds a whole-document comment without reformatting the document", () => {
     const source =
       '# T\n\nHi.\n\n---\ncomments:\n  c1:\n    body: First\n    by: user\n    at: "2026-12-28T10:00:00.000Z"\n';
