@@ -1,7 +1,9 @@
 import { diffArrays } from "diff";
 import type { JSONContent } from "@tiptap/core";
 import {
+  attributeMetadataBlock,
   type CriticComment,
+  criticCommentText,
   criticMarkdownToEditorState,
   editorStateToCriticBody,
   editorStateToCriticMarkdown,
@@ -146,12 +148,18 @@ function mergeLines(
 
 const overlaps = (a: Hunk, b: Hunk) => a.start < b.end && a.end > b.start;
 
-/** Line breaks, other whitespace, words, and single punctuation marks. */
+// Match comment text and attributes as separate units so a reply's internal
+// spaces can't match document spaces, and editing its text leaves metadata alone.
+const wordPattern = new RegExp(
+  String.raw`${criticCommentText.source}|${attributeMetadataBlock.source}|\n|[^\S\n]+|[\p{L}\p{N}]+|.`,
+  "gu",
+);
+
 const toWords = (lines: string[]) =>
   lines
     .map((line) => `${line}\n`)
     .join("")
-    .match(/\n|[^\S\n]+|[\p{L}\p{N}]+|./gu) ?? [];
+    .match(wordPattern) ?? [];
 
 /**
  * Where the reader edited a line the author had formatted, applies the edit to

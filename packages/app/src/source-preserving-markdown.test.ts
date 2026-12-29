@@ -638,9 +638,9 @@ suggestions:
     );
   });
 
-  it("saves a changed comment even when its anchor is untouched", () => {
+  it("saves a changed comment without rewriting its anchor or attribute spacing", () => {
     const source =
-      '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';
+      '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1"  by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';
     const original = criticMarkdownToEditorState(source);
     const comments = new Map(original.comments);
     const comment = comments.get("c1");
@@ -657,6 +657,38 @@ suggestions:
     revised.set("c1", { ...comment, content: "Which day?" });
     expect(serialize(doc, revised)).toBe(edited.replace("Why?", "Which day?"));
     expect(serialize(doc, original.comments)).toBe(edited);
+  });
+
+  it.each([
+    ["trailing", "Why?", "Ship it {++early ++}", "on Friday."],
+    ["leading", "Why?", "Ship it{++ early++}", " on Friday."],
+    ["trailing", "Why so early?", "Ship it {++early ++}", "on Friday."],
+  ])("preserves a suggestion's %s space when replying %s", (_, content, start, end) => {
+    const suggestion = `${start}{id="s1" by="AI" at="2026-12-28T10:00:00.000Z"}`;
+    const source = `${suggestion}${end}\n`;
+    const original = criticMarkdownToEditorState(source);
+    const reply = createCriticComment({
+      id: "c1",
+      content,
+      parentCommentId: "s1",
+      createdAt: "2026-12-28T10:05:00.000Z",
+    });
+    const schema = getSchema(createEditorExtensions(""));
+    const edit = new Transform(schema.nodeFromJSON(original.doc));
+    edit.doc.descendants((node, pos) => {
+      if (node.marks.some((mark) => mark.attrs.changeId === "s1")) {
+        edit.addMark(
+          pos,
+          pos + node.nodeSize,
+          schema.mark("commentRef", { commentIds: [reply.id] }),
+        );
+      }
+    });
+
+    const serialize = createSourcePreservingSerializer(source, original);
+    expect(serialize(edit.doc.toJSON(), new Map([[reply.id, reply]]))).toBe(
+      `${suggestion}{>>${content}<<}{id="c1" by="user" at="${reply.createdAt}" re="s1"}${end}\n`,
+    );
   });
 
   it("keeps Windows line endings", () => {
