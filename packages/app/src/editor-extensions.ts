@@ -21,6 +21,7 @@ import {
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
+import { MarkdownEscape } from "./markdown-escapes";
 import { decodeRawMarkdownBlock, rawMarkdownBlockAttribute } from "./markdown";
 
 declare module "@tiptap/core" {
@@ -871,6 +872,7 @@ export function createEditorExtensions(placeholder: string) {
       linkOnPaste: true,
     }),
     MarkdownCode,
+    MarkdownEscape,
     Table.configure({
       resizable: true,
     }),
