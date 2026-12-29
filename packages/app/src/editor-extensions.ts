@@ -77,9 +77,15 @@ export interface CriticChangeAttrs {
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
 
-/** What a comment or suggestion can cover: text, images and HTML in a line. */
+/**
+ * What a comment or suggestion can cover: text, and the images, HTML and line
+ * breaks in it.
+ */
 export function isReviewable(node: ProseMirrorNode): boolean {
-  return node.isText || ["image", "rawInlineHtml"].includes(node.type.name);
+  return (
+    node.isText ||
+    ["image", "rawInlineHtml", "hardBreak"].includes(node.type.name)
+  );
 }
 
 function readCommentIds(element: Element): string[] {
@@ -1139,7 +1145,7 @@ const Details = Node.create({
 
 /**
  * Comments and suggestions attach to text, not to a selected image or block, or
- * to a selection holding only the break between two paragraphs.
+ * to a selection holding only the break between two lines or paragraphs.
  */
 export function selectsText(selection: Selection): boolean {
   if (selection.empty) return false;
@@ -1151,7 +1157,7 @@ export function selectsText(selection: Selection): boolean {
   return selection.ranges.some(({ $from, $to }) => {
     let found = false;
     $from.doc.nodesBetween($from.pos, $to.pos, (node) => {
-      found ||= isReviewable(node);
+      found ||= isReviewable(node) && node.type.name !== "hardBreak";
       return !found;
     });
     return found;

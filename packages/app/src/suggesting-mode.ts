@@ -18,6 +18,10 @@ const isSuggestedInsertion = (mark: ProseMirrorMark) =>
 const isSuggestedDeletion = (mark: ProseMirrorMark) =>
   mark.type.name === "criticChange" && mark.attrs.kind === "deletion";
 
+const isStruckOut = (mark: ProseMirrorMark) =>
+  isSuggestedDeletion(mark) ||
+  (mark.type.name === "criticChange" && mark.attrs.kind === "substitution-old");
+
 const findCommentMark = (node: ProseMirrorNode | null) =>
   node?.marks.find((mark) => mark.type.name === "commentRef");
 
@@ -93,6 +97,30 @@ function getTagsForSuggestion(
 }
 
 /**
+ * Where to put new content so that it doesn't cut a suggestion in two: past the
+ * rest of the one `position` is inside, or `position` itself. `isPart` narrows
+ * which of its text to stay out of.
+ */
+export function positionAfterSuggestion(
+  doc: ProseMirrorNode,
+  position: number,
+  isPart = (mark: ProseMirrorMark) => mark.type.name === "criticChange",
+): number {
+  const change = doc.resolve(position).nodeBefore?.marks.find(isPart);
+  if (!change) return position;
+
+  let end = position;
+  for (;;) {
+    const { nodeAfter } = doc.resolve(end);
+    const continues = nodeAfter?.marks.some(
+      (mark) => isPart(mark) && mark.attrs.changeId === change.attrs.changeId,
+    );
+    if (!nodeAfter || !continues) return end;
+    end += nodeAfter.nodeSize;
+  }
+}
+
+/**
  * Inserts `content` as a suggestion, with the caret after it. `context` is the
  * place to read the surrounding comments and HTML elements from, if not where
  * the content goes.
@@ -159,6 +187,30 @@ function splitBetweenComments(
   }));
 }
 
+/** The parts of a range that aren't struck out by a suggestion already. */
+function splitAroundStruckOut(
+  doc: ProseMirrorNode,
+  { from, to }: Range,
+): Range[] {
+  const parts: Range[] = [];
+  let continues = false;
+
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isInline) return;
+    if (node.marks.some(isStruckOut)) {
+      continues = false;
+      return;
+    }
+
+    const end = Math.min(pos + node.nodeSize, to);
+    if (continues) parts[parts.length - 1].to = end;
+    else parts.push({ from: Math.max(pos, from), to: end });
+    continues = true;
+  });
+
+  return parts;
+}
+
 /** Narrows a range to the text in it, so nothing new lands outside a line. */
 function trimToText(doc: ProseMirrorNode, { from, to }: Range): Range {
   let start: number | undefined;
@@ -208,7 +260,8 @@ export function mapRanges(
 
 /**
  * The parts of a suggestion to remove these ranges: one for each, or more if
- * comments split it. With a replacement, the last is where the new text goes.
+ * comments or text that is struck out already split it. With a replacement, the
+ * last is where the new text goes.
  */
 function createRemovals(
   doc: ProseMirrorNode,
@@ -216,9 +269,9 @@ function createRemovals(
   lastKind: "deletion" | "substitution-old",
 ): Array<Range & { change: CriticChangeAttrs }> {
   const existingChanges = getDocumentCriticChanges(doc);
-  const parts = ranges.flatMap((range) =>
-    splitBetweenComments(doc, trimToText(doc, range)),
-  );
+  const parts = ranges
+    .flatMap((range) => splitAroundStruckOut(doc, range))
+    .flatMap((range) => splitBetweenComments(doc, range));
   let first: CriticChangeAttrs | undefined;
 
   return parts.map((part, index) => {
@@ -274,7 +327,7 @@ function addChangeMark(
 
 /**
  * Really removes what was itself only suggested. Returns the ranges that have
- * original text left in them.
+ * original text left in them to strike out.
  */
 function deleteSuggestedInsertions(tr: Transaction, ranges: Range[]): Range[] {
   const insertions: Range[] = [];
@@ -289,7 +342,7 @@ function deleteSuggestedInsertions(tr: Transaction, ranges: Range[]): Range[] {
           from: Math.max(pos, from),
           to: Math.min(pos + node.nodeSize, to),
         });
-      } else {
+      } else if (!node.marks.some(isStruckOut)) {
         hasOriginal = true;
       }
     });
@@ -315,10 +368,20 @@ export function suggestDeletion(tr: Transaction, ranges: Range[]) {
     "deletion",
   );
   const { criticChange } = tr.doc.type.schema.marks;
-  // Only one stretch of text can continue a deletion beside it. Parts that each
-  // joined a different one would no longer be accepted together.
+  // The text can continue a deletion beside it, or be on both sides of one.
+  // Parts that each joined a different one would no longer be accepted together.
+  const [beside, ...others] = removals.map((removal) =>
+    findDeletionToJoin(tr.doc, removal),
+  );
   const joined =
-    removals.length === 1 ? findDeletionToJoin(tr.doc, removals[0]) : undefined;
+    beside &&
+    others.every((mark) => mark?.eq(beside)) &&
+    splitBetweenComments(tr.doc, {
+      from: removals[0].from,
+      to: removals[removals.length - 1].to,
+    }).length === 1
+      ? beside
+      : undefined;
 
   for (const { change, ...range } of removals) {
     addChangeMark(tr, range, joined ?? criticChange.create(change));
@@ -336,6 +399,7 @@ export function suggestContent(
 ): string {
   const { doc } = tr;
   const criticMarkType = doc.type.schema.marks.criticChange;
+  const before = tr.mapping.maps.length;
   const originals = deleteSuggestedInsertions(tr, ranges);
 
   if (originals.length > 0) {
@@ -354,10 +418,20 @@ export function suggestContent(
     return getSuggestionId(removals[0].change);
   }
 
-  // Read from the document as it was: the text just removed can be all there
-  // was of the suggestion being retyped.
+  // Struck-out text stays whole, with the new text after it. Otherwise, read
+  // from the document as it was: the text just removed can be all there was of
+  // the suggestion being retyped.
   const { from, to } = trimToText(doc, ranges[0]);
-  const { nodeBefore, nodeAfter } = doc.resolve(from);
+  const position = positionAfterSuggestion(
+    tr.doc,
+    tr.mapping.slice(before).map(to, -1),
+    isStruckOut,
+  );
+  const context =
+    position === from
+      ? { doc, from, to }
+      : { doc: tr.doc, from: position, to: position };
+  const { nodeBefore, nodeAfter } = context.doc.resolve(context.from);
   const changeMark =
     nodeBefore?.marks.find(isSuggestedInsertion) ??
     nodeAfter?.marks.find(isSuggestedInsertion) ??
@@ -366,6 +440,6 @@ export function suggestContent(
         existingChanges: getDocumentCriticChanges(doc),
       }),
     );
-  insertSuggestion(tr, from, content, changeMark, { doc, from, to });
+  insertSuggestion(tr, position, content, changeMark, context);
   return getSuggestionId(changeMark.attrs as CriticChangeAttrs);
 }
