@@ -589,8 +589,9 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
   const scanEndOffset = endmatter.offset ?? markdown.length;
   let fence: FenceState | null = null;
   let codeStart = 0;
-  // The code block just passed, and the end of the comments on it so far.
+  // The code block just passed, and where the comments on it are.
   let codeAbove: CodeBlock | null = null;
+  let onCodeAbove = new Set<number>();
 
   while (offset < scanEndOffset) {
     if (isLineStart(markdown, offset)) {
@@ -605,6 +606,11 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
             end: offset,
             afterOffset: nextLine,
           };
+          onCodeAbove = new Set(
+            commentsBelowCode(markdown, codeAbove, endmatter).map(
+              (comment) => comment.offset,
+            ),
+          );
           fence = null;
         } else {
           fence = fenceMatch.fence;
@@ -663,17 +669,14 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
 
     const run = parseCommentRun(markdown, offset);
     if (run.length > 0) {
-      const isBelowCode =
-        codeAbove !== null &&
-        /^[\s>]*$/.test(markdown.slice(codeAbove.afterOffset, offset));
       let anchor: CommentAnchor | undefined;
       for (const parsed of run) {
         const attrs = metadataOf(parsed);
-        anchor = anchorInCode(attrs, isBelowCode ? codeAbove : null) ?? anchor;
+        const code = onCodeAbove.has(parsed.offset) ? codeAbove : null;
+        anchor = anchorInCode(attrs, code) ?? anchor;
         addComment(parsed, attrs, anchor);
         offset = parsed.endOffset;
       }
-      if (codeAbove && isBelowCode && anchor) codeAbove.afterOffset = offset;
       continue;
     }
 
@@ -1053,6 +1056,27 @@ function asShownInEditor(
   };
 }
 
+/** The comments right below a block that quote its code, with their replies. */
+function commentsBelowCode(
+  markdown: string,
+  { afterOffset }: CodeBlock,
+  endmatter: RoughdraftEndmatter,
+): ParsedComment[] {
+  const comments: ParsedComment[] = [];
+  let offset = afterOffset;
+  for (;;) {
+    while (/[\s>]/.test(markdown[offset] ?? "")) offset += 1;
+    const run = parseCommentRun(markdown, offset);
+    const quotesCode = run.some((comment) =>
+      hydrateMetadataAttrs(comment.metadata, endmatter, "comment").get("quote"),
+    );
+    if (!quotesCode) return comments;
+
+    comments.push(...run);
+    offset = run.at(-1)?.endOffset ?? offset;
+  }
+}
+
 function commentId(comment: ParsedComment): string {
   return comment.metadata?.attrs.get("id") ?? "";
 }
@@ -1081,6 +1105,9 @@ export function moveCommentOutOfCode(markdown: string, id: string): string {
   const shown = asShownInEditor(code, comment, block);
   const quote = createCodeQuote(shown.code, shown.start, shown.end);
   const isReference = root.metadata?.kind === "reference";
+  const below = requoteCommentsBelow(markdown, block, endmatter, (quote) =>
+    quoteWithoutMarkup(markdown, block, comment, shown.code, quote),
+  );
   const details = isReference
     ? `{#${id}}`
     : serializeMetadataAttributes({
@@ -1091,7 +1118,7 @@ export function moveCommentOutOfCode(markdown: string, id: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const indent = closingLine.match(/^[ \t>]*/)?.[0] ?? "";
   const blankLine = `${indent.trimEnd()}${lineBreak}`;
-  const rest = markdown.slice(block.afterOffset);
+  const rest = below.markdown;
   const moved = [
     markdown.slice(0, block.start),
     code,
@@ -1106,15 +1133,89 @@ export function moveCommentOutOfCode(markdown: string, id: string): string {
     rest,
   ].join("");
 
-  return isReference
+  const { entries } = below;
+  if (isReference) {
+    entries.set(id, { ...endmatter.comments.get(id), ...quote });
+  }
+  return entries.size > 0
     ? writeRoughdraftEndmatter(moved, {
-        comments: new Map(endmatter.comments).set(id, {
-          ...endmatter.comments.get(id),
-          ...quote,
-        }),
+        comments: new Map([...endmatter.comments, ...entries]),
         suggestions: endmatter.suggestions,
       })
     : moved;
+}
+
+/**
+ * Updates the quotes of the comments already below a block. Returns the
+ * Markdown after the block, and the YAML entries of those that keep it there.
+ */
+function requoteCommentsBelow(
+  markdown: string,
+  block: CodeBlock,
+  endmatter: RoughdraftEndmatter,
+  requote: (quote: CodeQuote) => CodeQuote | null,
+): { markdown: string; entries: Map<string, YamlMetadataEntry> } {
+  const entries = new Map<string, YamlMetadataEntry>();
+  let updated = "";
+  let offset = block.afterOffset;
+
+  for (const { metadata } of commentsBelowCode(markdown, block, endmatter)) {
+    const { quote, occurrence, ...details } = Object.fromEntries(
+      hydrateMetadataAttrs(metadata, endmatter, "comment"),
+    );
+    if (!metadata || !quote) continue;
+
+    const next = requote({ quote, occurrence });
+    if (!next) continue;
+    if (next.quote === quote && next.occurrence === occurrence) continue;
+
+    if (metadata.kind === "reference") {
+      const { occurrence: _, ...entry } =
+        endmatter.comments.get(details.id ?? "") ?? {};
+      entries.set(details.id ?? "", { ...entry, ...next });
+    } else {
+      updated += markdown.slice(offset, metadata.offset);
+      updated += serializeMetadataAttributes({ ...details, ...next });
+      offset = metadata.endOffset;
+    }
+  }
+
+  return { markdown: updated + markdown.slice(offset), entries };
+}
+
+/**
+ * Points a quote at the same code once one comment's markup is out of the
+ * block. The markup can hold the quoted words too, so the count of matches
+ * changes with it. Null if the quote isn't in the code.
+ */
+function quoteWithoutMarkup(
+  markdown: string,
+  block: CodeBlock,
+  comment: { start: number; end: number; run: CommentRun },
+  shownCode: string,
+  quote: CodeQuote,
+): CodeQuote | null {
+  const source = markdown.slice(block.start, block.end);
+  const shown = (text: string) => withoutQuoteMarkers(text, block.quoteDepth);
+  const found = findCodeQuote(shown(source), quote);
+  if (!found) return null;
+
+  const opening = "{==".length;
+  const markup = [
+    [comment.start, comment.start + opening],
+    [comment.end + opening, comment.run.at(-1)?.endOffset ?? 0],
+  ].map((range) => range.map((at) => shown(source.slice(0, at)).length));
+  const withoutMarkup = (position: number) =>
+    markup.reduce(
+      (moved, [start = 0, end = 0]) =>
+        moved - Math.max(0, Math.min(position, end) - start),
+      position,
+    );
+  return createCodeQuote(
+    shownCode,
+    withoutMarkup(found.start),
+    withoutMarkup(found.end),
+  );
 }
 
 function separateCommentsFromCode(

@@ -715,6 +715,46 @@ describe("extractRoughdraftReviewIndex", () => {
       ).toEqual(["c2"]);
     });
 
+    describe.each([
+      [
+        "inline",
+        (id: string) => `{id="${id}" by="user" at="2026-04-28T12:00:00.000Z"}`,
+        "",
+      ],
+      [
+        "in endmatter",
+        (id: string) => `{#${id}}`,
+        '\n---\ncomments:\n  c1:\n    by: user\n    at: "2026-04-28T12:00:00.000Z"\n  c2:\n    by: user\n    at: "2026-04-28T12:00:00.000Z"\n',
+      ],
+    ])("on the same word on two lines, with details %s", (_, details, endmatter) => {
+      const markdown = `# Guide\n\n${fence(
+        `{==const==}{>>Why const?<<}${details("c1")} a = 1;\n{==const==}{>>Why again?<<}${details("c2")} b = 2;`,
+      )}\nDone.\n${endmatter}`;
+      const linesById = (moved: string) =>
+        Object.fromEntries(
+          extractRoughdraftReviewIndex(moved).items.map((item) => [
+            item.id,
+            item.anchorLine,
+          ]),
+        );
+
+      it.each([
+        ["c1", "c2"],
+        ["c2", "c1"],
+      ])("keeps each on its line when %s is moved before %s", (first, second) => {
+        const moved = [first, second].reduce(moveCommentOutOfCode, markdown);
+
+        expect(moved).toContain(fence("const a = 1;\nconst b = 2;"));
+        expect(linesById(moved)).toEqual({ c1: 4, c2: 5 });
+      });
+
+      it("finds the second one's line while the first is still in the code", () => {
+        expect(linesById(moveCommentOutOfCode(markdown, "c2"))).toEqual({
+          c2: 5,
+        });
+      });
+    });
+
     it("keeps its id free for when it's moved", () => {
       expect(nextRoughdraftCommentId(fence(mark("c1")))).toBe("c2");
     });
