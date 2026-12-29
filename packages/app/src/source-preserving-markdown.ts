@@ -7,7 +7,7 @@ import {
   criticMarkdownToEditorState,
   editorStateToCriticBody,
   editorStateToCriticMarkdown,
-  hasCommentAcrossCode,
+  hasCommentAcrossBlocks,
   serializeReviewEndmatter,
 } from "./critic-markup";
 import { textElementTag } from "./markdown";
@@ -107,12 +107,19 @@ function mergeLines(
   const separators = new Map<number, string[]>();
   const hunks = [...edits];
   for (const hunk of kept) {
-    // Within a line, indentation goes before anything the edit puts there.
+    // Within a line, indentation goes before anything the edit puts there. So
+    // does a blank line above, if the edit only adds to the start of the line.
     const previous = base[hunk.start - 1] ?? "\n";
+    const addsToLine = edits.some(
+      (edit) =>
+        edit.start === hunk.start &&
+        edit.end === hunk.start &&
+        !edit.lines.includes("\n"),
+    );
     if (
       previous === "\n" &&
       hunk.start === hunk.end &&
-      /^[^\S\n]+$/.test(hunk.lines.join(""))
+      (addsToLine ? /^\s+$/ : /^[^\S\n]+$/).test(hunk.lines.join(""))
     ) {
       // It goes with its line when that is deleted.
       const isDeleted = edits.some(
@@ -362,7 +369,8 @@ export function createSourcePreservingSerializer(
     !blocks ||
     blocks.length < 2 ||
     !before ||
-    (crlf && /(^|[^\r])\n/.test(source))
+    (crlf && /(^|[^\r])\n/.test(source)) ||
+    hasCommentAcrossBlocks(original.doc)
   ) {
     return serializeAll;
   }
@@ -390,7 +398,7 @@ export function createSourcePreservingSerializer(
     if (!trailing && after.length !== before.length) {
       return serializeAll(doc, comments);
     }
-    if (hasCommentAcrossCode(doc)) return serializeAll(doc, comments);
+    if (hasCommentAcrossBlocks(doc)) return serializeAll(doc, comments);
 
     // References in a single block need the entire review's metadata. Build
     // it once from all marks, including suggestions in untouched blocks.

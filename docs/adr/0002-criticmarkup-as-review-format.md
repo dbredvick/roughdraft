@@ -14,6 +14,8 @@ Agents can leave review feedback without depending on Roughdraft-specific sideca
 
 Because markup in a fence is literal, a comment on code can't be a highlight. It is a CriticMarkup comment below the code block, with a `quote` attribute that places it. It stays beside the code, so it survives the block being moved, and an agent reading the file by eye still finds it. A line number was considered and rejected, because it goes wrong as soon as a line is added above.
 
+Highlights are never nested. Where one comment is inside another's text, or runs past the edge of it, the text is split into highlights at each comment's edges. The comment is written once, and its later highlights refer back to it with `{#c1}`. A comment on several paragraphs, list items or table cells is written the same way. This was already how a comment crossed an HTML tag. Nested highlights were considered and rejected: a CriticMarkup highlight ends at the first `==}`, so other tools would misread the file, and nesting can't express a partial overlap. Quoting the inner comment's words in its details was rejected too. It would be a second way to anchor a comment in ordinary text, and it goes wrong as soon as those words are edited.
+
 Suggestions are not offered in code. Keeping them below the block like comments was considered and rejected: CriticMarkup there sits in a Markdown paragraph, so line breaks, indentation, `#` lines and text that looks like markup would all need encoding, and an insertion would need a position as well as a quote. That is a second suggestion format for every reader to support, to say what a comment on the code already can. The editor's code block does not accept suggestion marks, so none can be saved in a fence.
 
 ## What This Explicitly Does Not Mean
