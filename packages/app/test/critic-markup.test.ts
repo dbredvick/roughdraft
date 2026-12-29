@@ -268,15 +268,13 @@ describe("CriticMarkup comments", () => {
       expect(agentStatus(typeAndSave(saved), id)).toBe("resolved");
     });
 
-    it("keeps a comment inside a code block resolved", () => {
+    it("keeps a comment on a code block resolved", () => {
       const saved = typeAndSave(
-        `Run this.\n\n\`\`\`ts\n{==open()==}{>>Why?<<}{id="c1" ${at} status="resolved"}\n\`\`\`\n`,
+        `Run this.\n\n\`\`\`ts\nopen()\n\`\`\`\n\n{>>Why?<<}{id="c1" ${at} quote="open()" status="resolved"}\n`,
       );
 
-      // The review index skips code blocks, so read the saved file itself.
-      expect(saved).toContain(
-        `{==open()==}{>>Why?<<}{id="c1" ${at} status="resolved"}`,
-      );
+      expect(saved).toContain("```ts\nopen()\n```");
+      expect(agentStatus(saved, "c1")).toBe("resolved");
     });
 
     it("leaves an open comment open and its details untouched", () => {
@@ -917,18 +915,22 @@ const command = "roughdraft open";
           ]),
         ),
       ).toBe(`\`\`\`ts
-const command = "{==roughdraft open==}{>>test<<}{id="c1" by="user" at="2026-04-25T22:14:08.827Z"}";
+const command = "roughdraft open";
 \`\`\`
+
+{>>test<<}{id="c1" by="user" at="2026-04-25T22:14:08.827Z" quote="roughdraft open"}
 `);
     } finally {
       editor.destroy();
     }
   });
 
-  it("round-trips comment anchors inside fenced code blocks", () => {
+  it("round-trips comments on fenced code blocks", () => {
     const input = `\`\`\`ts
-const command = "{==roughdraft open==}{>>test<<}{id="c1" by="user" at="2026-04-25T22:14:08.827Z"}";
+const command = "roughdraft open";
 \`\`\`
+
+{>>test<<}{id="c1" by="user" at="2026-04-25T22:14:08.827Z" quote="roughdraft open"}
 `;
 
     const { doc, comments } = criticMarkdownToEditorState(input);

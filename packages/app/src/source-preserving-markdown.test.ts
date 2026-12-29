@@ -308,12 +308,19 @@ suggestions:
     );
   });
 
-  it("changes nothing in a code block but the comment put on it", () => {
+  it("leaves a code block exactly as written when commenting on it", () => {
     const source =
       "```tsx\n\n\tif (a <b) {\n\n\t\treturn  <Button>;\n\t}\n```\n";
 
-    expect(saveWithFeedback(source, "return")).toBe(
-      source.replace("return", "{==return==}{>>Why?<<}"),
+    expect(saveWithFeedback(source, "return")).toBe(`${source}\n{>>Why?<<}\n`);
+  });
+
+  it("changes nothing in a code block but the suggestion made in it", () => {
+    const source =
+      "```tsx\n\n\tif (a <b) {\n\n\t\treturn  <Button>;\n\t}\n```\n";
+
+    expect(saveWithFeedback(source, "return", "yield")).toBe(
+      source.replace("return", "{~~return~>yield~~}"),
     );
   });
 

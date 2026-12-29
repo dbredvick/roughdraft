@@ -1,6 +1,7 @@
 import { expect, type Locator, test } from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import { runCli } from "../../server/src/cli";
+import { callTool } from "../../server/src/mcp";
 import {
   createMarkdownProject,
   logE2eEvent,
@@ -476,6 +477,138 @@ test.describe("CriticMarkup review flows", () => {
     await expect(page.getByTestId("document-review-rail")).toContainText(
       "Why these?",
     );
+  });
+
+  test("tells the agent about a comment on a word in a code block and leaves the code alone @smoke", async ({
+    page,
+  }) => {
+    const codeFence = [
+      "```ts",
+      "const retries = 3;",
+      "const delay = 500;",
+      "run(retries, delay);",
+      "```",
+    ].join("\n");
+    const literalExample = [
+      "```text",
+      "{==example==}{>>comment<<}{#c1}",
+      "```",
+    ].join("\n");
+    const filePath = writeProjectFile(
+      projectDir,
+      "code-comment.md",
+      [
+        "# Retry Policy",
+        "",
+        codeFence,
+        "",
+        literalExample,
+        "",
+        "That is the whole policy.",
+        "",
+      ].join("\n"),
+    );
+
+    await openMarkdownFile(page, filePath);
+    await selectRichText(page, "const");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why const?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "code-comment.md"))
+      .toContain("Why const?");
+
+    const saved = readProjectFile(projectDir, "code-comment.md");
+    expect.soft(saved).toContain(codeFence);
+    expect.soft(saved).toContain(literalExample);
+    expect
+      .soft(
+        await callTool(
+          "roughdraft_get_pending_feedback",
+          { documentPath: filePath },
+          process.env,
+          fetch,
+        ),
+      )
+      .toMatchObject({
+        items: [
+          {
+            id: "c1",
+            kind: "comment",
+            text: "Why const?",
+            anchorText: "const",
+            anchorLine: 4,
+          },
+        ],
+      });
+
+    // The agent's answer shows up on the code without a reload.
+    await runCli(["reply", filePath, "c1", "It never changes."]);
+    const thread = page.getByTestId("comment-thread-c1");
+    await expect(thread).toContainText("It never changes.");
+    expect(readProjectFile(projectDir, "code-comment.md")).toContain(codeFence);
+
+    await page.reload();
+
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Why const?",
+    );
+    const anchors = richTextEditor(page).locator(
+      ".comment-anchor[data-comment-ids]",
+    );
+    await expect(anchors).toHaveCount(1);
+    await expect(anchors).toHaveText("const");
+  });
+
+  test("moves an old comment out of a code block only when the reader says it is one @smoke", async ({
+    page,
+  }) => {
+    const oldComment = `{==const==}{>>Why const?<<}{id="c1" by="user" at="${at}"}`;
+    const example = `\`\`\`text\n{==word==}{>>Your comment<<}{id="c2" by="user" at="${at}"}\n\`\`\``;
+    const source = `# Guide\n\n\`\`\`ts\n${oldComment} limit = 5;\n\`\`\`\n\nWrite comments like this:\n\n${example}\n`;
+    const filePath = writeProjectFile(projectDir, "guide.md", source);
+    const read = () => readProjectFile(projectDir, "guide.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const notice = page.getByTestId("comments-in-code");
+    await expect(notice).toContainText("Why const?");
+    await expect(notice).toContainText("Your comment");
+    await expect(page.getByTestId("document-review-rail")).toBeHidden();
+
+    // Moving reloads the document, so it waits for a comment being written.
+    const move = page.getByTestId("comment-in-code-c1-move");
+    await selectRichText(page, "Write comments");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await expect(move).toBeDisabled();
+    await expect(page.getByTestId("comments-in-code-draft-hint")).toBeVisible();
+    await page.getByTestId("comment-rail-c3-editor").fill("Shorten this.");
+    await page.getByTestId("comment-rail-c3-action-save").click();
+    await expect.poll(read).toContain("Shorten this.");
+    expect(read()).toContain(oldComment);
+    expect(read()).toContain(example);
+
+    // Typing just before the move isn't saved yet, and has to survive it.
+    await richTextEditor(page).getByRole("heading", { name: "Guide" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" to comments");
+    await move.click();
+
+    await expect(page.getByTestId("comment-thread-c1")).toContainText(
+      "Why const?",
+    );
+    await expect.poll(read).toContain("```ts\nconst limit = 5;\n```");
+    expect(read()).toContain(example);
+    expect(read()).toContain("# Guide {++to comments++}");
+    expect(extractRoughdraftReviewIndex(read()).items).toMatchObject([
+      { id: "s1", kind: "suggestion" },
+      { id: "c1", text: "Why const?", anchorText: "const" },
+      { id: "c3", text: "Shorten this." },
+    ]);
+
+    await page.getByTestId("comments-in-code-dismiss").click();
+    await expect(notice).toBeHidden();
+    expect(read()).toContain(example);
   });
 
   test("animates the document layout when the review rail appears and disappears @smoke", async ({
