@@ -122,6 +122,15 @@ roughdraft open ./path/to/my-essay/draft.md --json
 
 `roughdraft open` starts or reuses the local server, opens the document, registers a fresh watcher, blocks until the next `review.completed` event, then prints event JSON with the document path, file version, feedback counts, and any optional `overallComment` you submit at handoff. By default there is no watch timeout; pass `--timeout <seconds>` when you want one. Use `--no-watch` when you only want to open the document and return immediately. If no watcher is active when you click **Done Reviewing**, Roughdraft shows a fallback prompt you can copy into the agent. Overall comments are written to Markdown as document-level YAML endmatter comments before the handoff event is emitted, so Markdown remains the durable source of truth.
 
+After a review, an agent can answer the comments in a Markdown or HTML file from the shell:
+
+```bash
+roughdraft reply ./draft.md c1 "Moved the launch to Friday." --by Claude
+roughdraft resolve ./draft.md c1 --summary "Launch is now Friday"
+```
+
+`c1` is the comment's id in the file. Both commands work on comments tied to text, suggested changes and overall comments, and leave the document's own text alone. If the file is open in Roughdraft, the reply or resolution shows up without a reload.
+
 Experimental MCP clients can start the stdio server with:
 
 ```bash
@@ -246,6 +255,8 @@ start              Start or reuse the background server
 status             Show server status
 stop               Stop the managed background server
 watch <path>       Wait for a Done Reviewing event
+reply <path> <id> <message>  Reply to a comment
+resolve <path> <id>          Resolve a comment
 mcp                Start the experimental stdio MCP server
 doctor [path]      Diagnose setup or validate Markdown
 help agent         Print the agent setup prompt
@@ -275,6 +286,8 @@ roughdraft start --port <port>
 roughdraft status --json
 roughdraft stop --all
 roughdraft watch ./draft.md --json
+roughdraft reply ./draft.md c1 "Done" --by Claude
+roughdraft resolve ./draft.md c1 --summary "What changed"
 roughdraft doctor --json
 roughdraft doctor ./draft.md
 roughdraft doctor ./draft.md --json

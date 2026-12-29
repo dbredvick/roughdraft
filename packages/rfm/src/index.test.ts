@@ -677,6 +677,129 @@ describe("RFM mutation helpers", () => {
     ).toThrow(/CriticMarkup close delimiter/);
   });
 
+  describe("when a reply would break the text around an inline comment", () => {
+    const at = "2026-04-28T12:00:00.000Z";
+    it.each([
+      "First paragraph.\n\nSecond paragraph.",
+      "Use a | b.",
+    ])("leaves the paragraph or table row around an inline comment whole for %j", (message) => {
+      const body = `| Plan | {==Friday==}{>>Why?<<}{id="c1" by="user" at="${at}"} |\n`;
+
+      const updated = appendRoughdraftReply(body, { parentId: "c1", message });
+
+      expect(updated.startsWith(`${body}\n---\n`)).toBe(true);
+      expect(extractRoughdraftReviewIndex(updated).items.at(-1)).toMatchObject({
+        parentId: "c1",
+        text: message,
+      });
+    });
+  });
+
+  it("keeps replies to an inline comment in the order they were written", () => {
+    const markdown =
+      'Ship {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}.\n';
+
+    const updated = ["One.\n\nMore.", "Two."].reduce(
+      (current, message) =>
+        appendRoughdraftReply(current, { parentId: "c1", message }),
+      markdown,
+    );
+
+    expect(
+      extractRoughdraftReviewIndex(updated).items.map((item) => item.text),
+    ).toEqual(["Why?", "One.\n\nMore.", "Two."]);
+  });
+
+  it("keeps everything after a divider when the document has no review YAML yet", () => {
+    const markdown =
+      "# Plan {#plan}\n\nIntro.\n\n---\n\n## Risks: ours {#risks}\n\nOne: cost: high.\n";
+
+    const updated = appendRoughdraftDocumentComment(markdown, {
+      message: "Looks good.",
+    });
+
+    expect(updated.startsWith(`${markdown}\n---\n`)).toBe(true);
+  });
+
+  it("refuses a reply when the comment's YAML details are missing or broken", () => {
+    const markdown =
+      'Ship {==it==}{>>Why?<<}{#c1}.\n\n---\ncomments:\n  c1: { by: "user\n';
+
+    expect(() =>
+      appendRoughdraftReply(markdown, { parentId: "c1", message: "Done." }),
+    ).toThrow(/c1 has no readable details/);
+  });
+
+  it("rejects an empty reply", () => {
+    expect(() =>
+      appendRoughdraftReply("{>>Why?<<}{#c1}", {
+        parentId: "c1",
+        message: " \n",
+      }),
+    ).toThrow(/Reply text is empty/);
+  });
+
+  it.each([
+    ["comment", "{==Friday==}{>>Why?<<}", "c1"],
+    ["suggestion", "{~~Friday~>Monday~~}", "s1"],
+  ])("keeps a table row whole when a %s in it is resolved with a pipe in the summary", (_, markup, id) => {
+    const at = "2026-04-28T12:00:00.000Z";
+    const row = (details: string) =>
+      `| Phase | Date |\n| --- | --- |\n| Launch | ${markup}${details} |\n`;
+
+    const updated = markRoughdraftResolved(
+      row(`{id="${id}" by="user" at="${at}"}`),
+      { targetId: id, summary: "Use Friday | Monday" },
+    );
+
+    expect(updated.startsWith(`${row(`{#${id}}`)}\n---\n`)).toBe(true);
+    expect(updated).toContain("resolved: Use Friday | Monday");
+    expect(extractRoughdraftReviewIndex(updated)).toMatchObject({
+      diagnostics: [],
+      items: [{ id, author: "user", createdAt: at, status: "resolved" }],
+    });
+  });
+
+  it("leaves YAML that isn't review data alone when details move out of a table", () => {
+    const markdown =
+      '| {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"} | b |\n| --- | --- |\n\n---\ncomments:\n  policy: { owner: Sam }\n';
+
+    const updated = markRoughdraftResolved(markdown, {
+      targetId: "c1",
+      summary: "a | b",
+    });
+
+    expect(updated).toContain("  policy: { owner: Sam }\n");
+  });
+
+  it("keeps a table row whole when a reply's author has a pipe in their name", () => {
+    const body =
+      '| {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"} | b |\n| --- | --- |\n';
+
+    const updated = appendRoughdraftReply(body, {
+      parentId: "c1",
+      message: "Done",
+      author: "Claude | QA",
+    });
+
+    expect(updated.startsWith(`${body}\n---\n`)).toBe(true);
+  });
+
+  it("keeps a resolution summary on one line so the comment stays readable", () => {
+    const markdown =
+      'Ship {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}.\n';
+
+    const updated = markRoughdraftResolved(markdown, {
+      targetId: "c1",
+      summary: "Moved it.\nSee step 2.",
+    });
+
+    expect(updated).toContain('resolved="Moved it. See step 2."');
+    expect(extractRoughdraftReviewIndex(updated).items).toMatchObject([
+      { id: "c1", status: "resolved" },
+    ]);
+  });
+
   describe("when the thread is resolved", () => {
     const at = "2026-04-28T12:00:00.000Z";
     const threads = {

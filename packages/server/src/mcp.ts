@@ -1,11 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  appendRoughdraftReply,
-  extractRoughdraftReviewIndex,
-  markRoughdraftResolved,
-} from "@roughdraft/rfm";
+import { extractRoughdraftReviewIndex } from "@roughdraft/rfm";
 import {
   addHtmlReviewReply,
   HTML_REVIEW_FORMAT,
@@ -18,6 +14,10 @@ import {
   setHtmlReviewThreadStatus,
   updateHtmlReview,
 } from "./html-review.js";
+import {
+  replyInMarkdownFile,
+  resolveInMarkdownFile,
+} from "./markdown-review.js";
 
 interface JsonRpcRequest {
   jsonrpc?: "2.0";
@@ -97,7 +97,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_reply_to_comment",
     description:
-      "Append a reply to one existing comment or suggestion id: as CriticMarkup in a Markdown file, or in the review sidecar of an HTML artifact. A resolved Markdown thread takes no replies until it is reopened, so reply before you resolve. In an HTML review round, reply to every open thread (say what you changed, or answer the question) before opening the artifact again: the reviewer sees which threads were answered and which were left alone.",
+      "Append a reply to one existing comment or suggestion id: inside a Markdown file, or in the review sidecar of an HTML artifact. A resolved Markdown thread takes no replies until it is reopened, so reply before you resolve. In an HTML review round, reply to every open thread (say what you changed, or answer the question) before opening the artifact again: the reviewer sees which threads were answered and which were left alone.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -113,7 +113,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_mark_resolved",
     description:
-      "Mark one comment or suggestion as resolved: canonical RFM metadata in a Markdown file, or the thread status in an HTML artifact's review sidecar. Resolve the threads you fully handled, with a one-line summary; leave a thread open (with a reply) when you disagree or need the reviewer's decision.",
+      "Mark the thread of one comment or suggestion as resolved: in the comment's details in a Markdown file, or the thread status in an HTML artifact's review sidecar. Resolve the threads you fully handled, with a one-line summary; leave a thread open (with a reply) when you disagree or need the reviewer's decision.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -347,14 +347,12 @@ export async function callTool(
       );
       return { ok: true, documentPath, id: reply.id };
     }
-    const markdown = fs.readFileSync(documentPath, "utf8");
-    const updated = appendRoughdraftReply(markdown, {
+    const reply = replyInMarkdownFile(documentPath, {
       parentId,
       message,
       author,
     });
-    fs.writeFileSync(documentPath, updated);
-    return { ok: true, documentPath };
+    return { ok: true, documentPath, id: reply.id };
   }
 
   if (name === "roughdraft_mark_resolved") {
@@ -371,13 +369,11 @@ export async function callTool(
       );
       return { ok: true, documentPath };
     }
-    const markdown = fs.readFileSync(documentPath, "utf8");
-    const updated = markRoughdraftResolved(markdown, {
+    const thread = resolveInMarkdownFile(documentPath, {
       targetId,
       summary: typeof args.summary === "string" ? args.summary : undefined,
     });
-    fs.writeFileSync(documentPath, updated);
-    return { ok: true, documentPath };
+    return { ok: true, documentPath, id: thread.id };
   }
 
   throw new Error(`Unknown tool: ${name}`);

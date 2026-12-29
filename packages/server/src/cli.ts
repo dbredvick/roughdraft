@@ -25,6 +25,11 @@ import {
   updateHtmlReview,
 } from "./html-review.js";
 import {
+  replyInMarkdownFile,
+  resolveInMarkdownFile,
+  withMarkdownFileLock,
+} from "./markdown-review.js";
+import {
   ROUGHDRAFT_BIND_HOST,
   ROUGHDRAFT_DEFAULT_PORT,
   ROUGHDRAFT_LOOPBACK_HOSTS,
@@ -871,8 +876,8 @@ function printHelp(log: (message: string) => void) {
   log("  status             Show server status");
   log("  stop               Stop the managed background server");
   log("  watch <path>       Wait for a Done Reviewing event");
-  log("  reply <html> <id> <message>  Reply to a comment on an HTML artifact");
-  log("  resolve <html> <id>          Resolve a comment on an HTML artifact");
+  log("  reply <path> <id> <message>  Reply to a comment");
+  log("  resolve <path> <id>          Resolve a comment");
   log("  mcp                Start the experimental stdio MCP server");
   log("  doctor [path]      Diagnose setup or validate Markdown");
   log("  help agent         Print the agent setup prompt");
@@ -1025,17 +1030,32 @@ function printCommandHelp(
 
   if (command === "reply" || command === "resolve") {
     log("Usage:");
-    log("  roughdraft reply <file.html> <comment-id> <message> [--by <name>]");
+    log("  roughdraft reply <file> <comment-id> <message> [--by <name>]");
     log(
-      "  roughdraft resolve <file.html> <comment-id> [--summary <text>] [--by <name>]",
+      "  roughdraft resolve <file> <comment-id> [--summary <text>] [--by <name>]",
     );
     log("");
-    log("Reply to or resolve a comment thread on an HTML artifact. Both write");
     log(
-      "to the review file next to it (file.html.roughdraft.json); the reviewer",
+      "Reply to or resolve a comment thread in a Markdown or HTML file. If the",
     );
-    log("sees the reply or resolution the next time they open the page.");
-    log("For Markdown, reply inline with CriticMarkup instead.");
+    log("file is open in Roughdraft, the reviewer sees it straight away.");
+    log("");
+    log("Examples:");
+    log(
+      '  roughdraft reply plan.md c1 "Moved the launch to Friday." --by Claude',
+    );
+    log('  roughdraft resolve plan.md c1 --summary "Launch is now Friday"');
+    log("");
+    log("Markdown:");
+    log("  Both write to the .md file and leave the document's text alone.");
+    log("  They work on suggested changes (s1) and on overall comments, which");
+    log("  exist only in the YAML at the end of the file. Reply before you");
+    log("  resolve: a resolved thread takes no replies until it's reopened.");
+    log("");
+    log("HTML:");
+    log(
+      "  Both write to the review file beside it (file.html.roughdraft.json).",
+    );
     log("");
     log("Flags:");
     log(
@@ -1043,6 +1063,9 @@ function printCommandHelp(
     );
     log(
       "  --summary <text>     One line on what changed, shown with the resolution",
+    );
+    log(
+      "                       (Markdown keeps this, but not who resolved it)",
     );
     log("  --json               Print machine-readable output");
     return;
@@ -1332,7 +1355,10 @@ function printCriticMarkupHelp(log: (message: string) => void) {
   log('      at: "2026-04-28T12:11:00.000Z"');
   log("");
   log("Reply to an existing comment:");
-  log("  Store replies in `comments.<id>.body` with `re: <parent-id>`.");
+  log('  roughdraft reply plan.md c1 "Added a source." --by Claude');
+  log('  roughdraft resolve plan.md c1 --summary "Source added"');
+  log("  Works for overall comments too. By hand, store a reply in");
+  log("  `comments.<id>.body` with `re: <parent-id>`.");
   log("");
   log("Reply guidance:");
   log(
@@ -1427,13 +1453,12 @@ function parseSseEvents(buffer: string): ParsedSseChunk {
   return { events, remainder: normalized.slice(cursor) };
 }
 
-async function atomicWriteFile(
-  targetPath: string,
-  content: string,
-): Promise<void> {
+function atomicWriteFile(targetPath: string, content: string): void {
   const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  await fs.promises.writeFile(tmpPath, content);
-  await fs.promises.rename(tmpPath, targetPath);
+  withMarkdownFileLock(targetPath, () => {
+    fs.writeFileSync(tmpPath, content);
+    fs.renameSync(tmpPath, targetPath);
+  });
 }
 
 function appendTokenToViewerUrl(viewerUrl: string, token: string): string {
@@ -1613,7 +1638,7 @@ async function runRemoteOpen(
           }
           if (typeof payload.content === "string") {
             try {
-              await atomicWriteFile(options.openPath, payload.content);
+              atomicWriteFile(options.openPath, payload.content);
               if (!options.json) {
                 deps.log(`Saved ${options.openPath} from remote.`);
               }
@@ -2530,10 +2555,10 @@ async function runWatch(
 }
 
 /**
- * `roughdraft reply` and `roughdraft resolve`: an agent's half of an HTML
- * review round, from any shell, without hand-editing the review JSON.
+ * `roughdraft reply` and `roughdraft resolve`: an agent's half of a review
+ * round, from any shell, without hand-editing CriticMarkup or the review JSON.
  */
-function runHtmlThreadCommand(
+function runThreadCommand(
   deps: CliDependencies,
   command: "reply" | "resolve",
   args: string[],
@@ -2574,62 +2599,81 @@ function runHtmlThreadCommand(
   if (positionals.length !== expected) {
     deps.error(
       command === "reply"
-        ? "Usage: roughdraft reply <file.html> <comment-id> <message>"
-        : "Usage: roughdraft resolve <file.html> <comment-id> [--summary <text>]",
+        ? "Usage: roughdraft reply <file> <comment-id> <message>"
+        : "Usage: roughdraft resolve <file> <comment-id> [--summary <text>]",
     );
     return USAGE_ERROR;
   }
   const [file = "", threadId = "", message = ""] = positionals;
-  const artifactPath = path.resolve(deps.cwd, file);
-  if (!isHtmlArtifactPath(artifactPath)) {
+  const documentPath = path.resolve(deps.cwd, file);
+  const isMarkdown = isMarkdownPath(documentPath);
+  if (!isMarkdown && !isHtmlArtifactPath(documentPath)) {
     deps.error(
-      `roughdraft ${command} works on HTML artifacts. For Markdown, reply inline with CriticMarkup.`,
+      `roughdraft ${command} works on Markdown (.md) and HTML (.html, .htm) files: ${documentPath}`,
     );
     return USAGE_ERROR;
   }
-  if (!fs.existsSync(artifactPath)) {
-    deps.error(`HTML artifact not found: ${artifactPath}`);
+  if (!fs.existsSync(documentPath)) {
+    deps.error(
+      `${isMarkdown ? "Markdown file" : "HTML artifact"} not found: ${documentPath}`,
+    );
     return 1;
   }
 
-  const by = flags.by ?? "AI";
+  const by = flags.by?.trim() || "AI";
+  const writeThread = (): string => {
+    if (command === "reply") {
+      return isMarkdown
+        ? replyInMarkdownFile(documentPath, {
+            parentId: threadId,
+            message,
+            author: by,
+          }).id
+        : updateHtmlReview(documentPath, (review) =>
+            addHtmlReviewReply(review, {
+              parentId: threadId,
+              body: message,
+              by,
+            }),
+          ).id;
+    }
+    return isMarkdown
+      ? resolveInMarkdownFile(documentPath, {
+          targetId: threadId,
+          summary: flags.summary,
+        }).id
+      : updateHtmlReview(documentPath, (review) =>
+          setHtmlReviewThreadStatus(review, {
+            targetId: threadId,
+            resolved: true,
+            by,
+            summary: flags.summary,
+          }),
+        ).id;
+  };
+
   try {
-    const result =
-      command === "reply"
-        ? {
-            id: updateHtmlReview(artifactPath, (review) =>
-              addHtmlReviewReply(review, {
-                parentId: threadId,
-                body: message,
-                by,
-              }),
-            ).id,
-            thread: threadId,
-          }
-        : {
-            id: updateHtmlReview(artifactPath, (review) =>
-              setHtmlReviewThreadStatus(review, {
-                targetId: threadId,
-                resolved: true,
-                by,
-                summary: flags.summary,
-              }),
-            ).id,
-            status: "resolved",
-          };
+    const id = writeThread();
     if (flags.json) {
-      emitJson(deps.log, { ok: true, documentPath: artifactPath, ...result });
+      emitJson(deps.log, {
+        ok: true,
+        documentPath,
+        id,
+        ...(command === "reply"
+          ? { thread: threadId }
+          : { status: "resolved" }),
+      });
     } else {
       deps.log(
         command === "reply"
-          ? `Replied to ${threadId} (${result.id}).`
-          : `Resolved ${threadId}.`,
+          ? `Replied to ${threadId} (${id}).`
+          : `Resolved ${id}.`,
       );
     }
     return 0;
   } catch (error) {
-    if (error instanceof HtmlReviewFileError) {
-      deps.error(error.message);
+    if (isMarkdown || error instanceof HtmlReviewFileError) {
+      deps.error(error instanceof Error ? error.message : String(error));
       return 1;
     }
     throw error;
@@ -3096,7 +3140,7 @@ export async function runCli(
     }
 
     if (command === "reply" || command === "resolve") {
-      return runHtmlThreadCommand(deps, command, rest, parsed.global.json);
+      return runThreadCommand(deps, command, rest, parsed.global.json);
     }
 
     if (command === "mcp") {
