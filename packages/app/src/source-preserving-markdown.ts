@@ -7,6 +7,7 @@ import {
   criticMarkdownToEditorState,
   editorStateToCriticBody,
   editorStateToCriticMarkdown,
+  hasCommentAcrossCode,
   serializeReviewEndmatter,
 } from "./critic-markup";
 import { textElementTag } from "./markdown";
@@ -389,6 +390,7 @@ export function createSourcePreservingSerializer(
     if (!trailing && after.length !== before.length) {
       return serializeAll(doc, comments);
     }
+    if (hasCommentAcrossCode(doc)) return serializeAll(doc, comments);
 
     // References in a single block need the entire review's metadata. Build
     // it once from all marks, including suggestions in untouched blocks.

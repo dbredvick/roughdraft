@@ -2,8 +2,11 @@ import fs from "node:fs";
 import {
   appendRoughdraftReply,
   findRoughdraftThreadId,
+  findThreadRoot,
   markRoughdraftResolved,
   nextRoughdraftCommentId,
+  type RfmReviewIndex,
+  type RfmReviewItem,
 } from "@roughdraft/rfm";
 import { withFileLock } from "./file-lock.js";
 
@@ -64,4 +67,64 @@ export function resolveInMarkdownFile(
       result: { id },
     };
   });
+}
+
+/** The feedback an agent still has to act on, in document order. */
+export function openMarkdownFeedback(index: RfmReviewIndex): RfmReviewItem[] {
+  return index.items.filter((item) => item.status !== "resolved");
+}
+
+/** Plain-text rendering of open feedback for terminal output. */
+export function formatMarkdownFeedbackForTerminal(
+  items: RfmReviewItem[],
+): string[] {
+  // Further lines of a comment line up under its first.
+  const says = (item: RfmReviewItem, text = item.text) =>
+    `    ${item.author ?? "unknown"}: ${text}`.replace(/\n(?=.)/g, "\n    ");
+  return items.flatMap((root) => {
+    if (findThreadRoot(root, items) !== root) return [];
+
+    const replies = items.filter(
+      (item) => item !== root && findThreadRoot(item, items) === root,
+    );
+    return [
+      `${root.id}  ${describePlace(root)}`,
+      says(root, describeSuggestion(root) ?? root.text),
+      ...replies.map((reply) => says(reply)),
+    ];
+  });
+}
+
+const MAX_QUOTE_LENGTH = 80;
+
+function describePlace(item: RfmReviewItem): string {
+  // An overall comment is only in the YAML and takes up no room in the text.
+  if (item.offset === item.endOffset) return "whole document";
+
+  if (!item.anchorText) return `line ${item.line}`;
+
+  const text = item.anchorText.trim().replace(/\s+/g, " ");
+  const quote =
+    text.length > MAX_QUOTE_LENGTH
+      ? `${text.slice(0, MAX_QUOTE_LENGTH - 1)}…`
+      : text;
+  // Point at the comment only when the code it was on can't be found.
+  const place =
+    item.anchorLine === null
+      ? `no longer in the code; comment on line ${item.line}`
+      : `line ${item.anchorLine}`;
+  return `"${quote}" (${place})`;
+}
+
+function describeSuggestion(item: RfmReviewItem): string | null {
+  switch (item.suggestionKind) {
+    case "addition":
+      return `add "${item.text}"`;
+    case "deletion":
+      return `delete "${item.text}"`;
+    case "substitution":
+      return `replace "${item.originalText}" with "${item.replacementText}"`;
+    default:
+      return null;
+  }
 }

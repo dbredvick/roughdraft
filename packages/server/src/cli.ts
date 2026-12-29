@@ -18,17 +18,18 @@ import {
 import {
   addHtmlReviewReply,
   formatHtmlFeedbackForTerminal,
-  type HtmlFeedbackItem,
   HtmlReviewFileError,
   isHtmlArtifactPath,
   setHtmlReviewThreadStatus,
   updateHtmlReview,
 } from "./html-review.js";
 import {
+  formatMarkdownFeedbackForTerminal,
   replyInMarkdownFile,
   resolveInMarkdownFile,
   withMarkdownFileLock,
 } from "./markdown-review.js";
+import type { ReviewCompletedEvent } from "./review-events.js";
 import {
   ROUGHDRAFT_BIND_HOST,
   ROUGHDRAFT_DEFAULT_PORT,
@@ -920,7 +921,7 @@ function printCommandHelp(
     );
     log("");
     log(
-      "Opens one Markdown or HTML file and waits for the review to finish. Starts Roughdraft if needed.",
+      "Opens one Markdown or HTML file, waits for the review to finish, then prints the open feedback. Starts Roughdraft if needed.",
     );
     log(
       "In HTML, you can pin comments to parts of the page. See `roughdraft help html`.",
@@ -1010,7 +1011,9 @@ function printCommandHelp(
     log("Usage:");
     log("  roughdraft watch <path> [--json] [--timeout <seconds>]");
     log("");
-    log("Waits for the reviewer to finish a Markdown or HTML review.");
+    log(
+      "Waits for the reviewer to finish a Markdown or HTML review, then prints the open feedback.",
+    );
     log("");
     log("Flags:");
     log("  --json                    Print machine-readable output");
@@ -1374,6 +1377,15 @@ function printCriticMarkupHelp(log: (message: string) => void) {
   log("Code blocks:");
   log(
     "  Treat CriticMarkup inside fenced code blocks as literal example text.",
+  );
+  log(
+    "  A comment on code sits below the block and quotes the code it's about:",
+  );
+  log(
+    '    {>>Why five?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z" quote="limit = 5"}',
+  );
+  log(
+    '  `occurrence="2"` points to the second match of the quote in the block.',
   );
   log("");
   log("Full spec:");
@@ -2483,11 +2495,7 @@ async function runWatch(
   }
 
   let payload: {
-    events?: Array<{
-      format?: string;
-      reviewPath?: string;
-      feedback?: HtmlFeedbackItem[];
-    }>;
+    events?: ReviewCompletedEvent[];
     timedOut?: boolean;
     nextSequence?: number;
   };
@@ -2531,13 +2539,10 @@ async function runWatch(
   deps.log(`Review completed for ${target.openPath}.`);
   deps.log(`Received ${(payload.events ?? []).length} event(s).`);
 
-  // Markdown feedback lives in the file the agent reads next. HTML feedback
-  // lives in a sidecar, so print it here where the agent is already looking.
-  const htmlEvent = (payload.events ?? [])
-    .filter((event) => event.format === "html-artifact")
-    .at(-1);
-  if (htmlEvent) {
-    const feedback = htmlEvent.feedback ?? [];
+  // Print the feedback here, where the agent is already looking.
+  const review = payload.events?.at(-1);
+  if (review?.format === "html-artifact") {
+    const { feedback } = review;
     deps.log("");
     deps.log(
       feedback.length > 0
@@ -2547,11 +2552,16 @@ async function runWatch(
     for (const line of formatHtmlFeedbackForTerminal(feedback)) {
       deps.log(line);
     }
-    if (htmlEvent.reviewPath) {
-      deps.log("");
-      deps.log(
-        `Full review, including element details: ${htmlEvent.reviewPath}`,
-      );
+    deps.log("");
+    deps.log(`Full review, including element details: ${review.reviewPath}`);
+  } else if (review?.feedback) {
+    // A server started before an update leaves `feedback` out.
+    deps.log("");
+    deps.log(
+      review.feedback.length > 0 ? "Open feedback:" : "No open feedback.",
+    );
+    for (const line of formatMarkdownFeedbackForTerminal(review.feedback)) {
+      deps.log(line);
     }
   }
   return 0;
