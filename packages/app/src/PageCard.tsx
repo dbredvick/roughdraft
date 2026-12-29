@@ -395,6 +395,37 @@ function getReusableSuggestionInputMark(
   return $position.nodeAfter?.marks.find(isReusableSuggestionMark) ?? null;
 }
 
+/** Keep suggested input inside the HTML element being edited. */
+function suggestionTags(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+  change: ProseMirrorMark,
+) {
+  const start = doc.resolve(from);
+  const end = doc.resolve(to);
+  if (!start.sameParent(end)) return [];
+  const before = start.nodeBefore?.marks ?? [];
+  const after = end.nodeAfter?.marks ?? [];
+  if (from === to) {
+    // Continuing a replacement at the end of a link still belongs to it.
+    for (const marks of [before, after]) {
+      if (change.isInSet(marks)) return marks.filter((m) => m.attrs.sourceTag);
+    }
+    return before.filter((m) => m.attrs.sourceTag && m.isInSet(after));
+  }
+
+  let tags = (start.nodeAfter?.marks ?? []).filter(
+    (m) => m.attrs.sourceTag && (m.isInSet(before) || m.isInSet(after)),
+  );
+  if (tags.length) {
+    doc.nodesBetween(from, to, (node) => {
+      if (node.isInline) tags = tags.filter((m) => m.isInSet(node.marks));
+    });
+  }
+  return tags;
+}
+
 function getReusableSuggestionDeletionMark(
   doc: ProseMirrorNode,
   from: number,
@@ -494,6 +525,7 @@ function suggestInput(
     position,
     nodes,
     mark ?? getReusableSuggestionInputMark(doc, position),
+    { doc, from, to },
   );
 }
 
@@ -502,6 +534,7 @@ function insertSuggestedContent(
   position: number,
   nodes: ProseMirrorNode[],
   mark?: ProseMirrorMark | null,
+  range = { doc: tr.doc, from: position, to: position },
 ) {
   const { doc } = tr;
   const inputMark =
@@ -511,8 +544,17 @@ function insertSuggestedContent(
         existingChanges: getDocumentCriticChanges(doc),
       }),
     );
+  // Replacements inherit tags from the original selection. Drops use the
+  // mapped insertion point after any deletion in the same transaction.
+  const tags = suggestionTags(range.doc, range.from, range.to, inputMark);
   const content = Fragment.from(
-    nodes.map((node) => node.mark(inputMark.addToSet(node.marks))),
+    nodes.map((node) => {
+      let marks = inputMark.addToSet(node.marks);
+      for (const tag of tags) {
+        if (!tag.type.isInSet(marks)) marks = tag.addToSet(marks);
+      }
+      return node.mark(marks);
+    }),
   );
   tr.insert(position, content);
   tr.setSelection(TextSelection.create(tr.doc, position + content.size));

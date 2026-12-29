@@ -569,7 +569,22 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
         nextOffset = parsed.endOffset;
       }
 
-      offset = anchoredComments > 0 ? nextOffset : end + 3;
+      // A highlight can continue a thread across an HTML tag. The comment
+      // itself stays at its original offset for replies and resolution.
+      if (!anchoredComments) {
+        let ref = parseIdReference(markdown, nextOffset);
+        while (ref) {
+          const id = ref.attrs.get("id");
+          const thread = items.find(
+            (item) => item.id === id && item.kind === "comment",
+          );
+          if (thread?.anchorText === undefined) break;
+          thread.anchorText += anchorText;
+          nextOffset = ref.endOffset;
+          ref = parseIdReference(markdown, nextOffset);
+        }
+      }
+      offset = nextOffset;
       continue;
     }
 
