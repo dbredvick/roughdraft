@@ -140,6 +140,7 @@ const REMOTE_SESSION_TTL_MS = 5 * 60 * 1000;
 const REMOTE_SESSION_SWEEP_INTERVAL_MS = 60 * 1000;
 const REMOTE_SESSION_KEEPALIVE_MS = 15 * 1000;
 const WATCH_KEEPALIVE_MS = 30 * 1000;
+const MARKDOWN_FILE_POLL_MS = 500;
 const MAX_OVERALL_COMMENT_LENGTH = 4_000;
 
 let nextOpenRequestClientId = 1;
@@ -201,12 +202,17 @@ function fileVersionFromFile(filePath: string): string {
   return fileVersionFromContent(stats, content);
 }
 
-/** The file's version, or null if it is gone, even if it went mid-read. */
+/**
+ * The file's version, or null if it is gone, even if it went mid-read.
+ * Throws if the file is there but cannot be read.
+ */
 function fileVersionIfPresent(filePath: string): string | null {
   try {
     return fileVersionFromFile(filePath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const { code } = error as NodeJS.ErrnoException;
+    // ENOTDIR: something else has taken the place of the file's folder.
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw error;
   }
 }
@@ -670,9 +676,28 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     res.write("retry: 1000\n\n");
 
     let reportedMissing = false;
-    const sendChange = (stats: fs.Stats) => {
-      const version =
-        stats.nlink > 0 ? fileVersionIfPresent(absolutePath) : null;
+    let retryRead: NodeJS.Timeout | undefined;
+    const sendChange = () => {
+      const alreadyFailing = retryRead !== undefined;
+      clearTimeout(retryRead);
+      retryRead = undefined;
+
+      let version: string | null;
+      try {
+        version = fileVersionIfPresent(absolutePath);
+      } catch (error) {
+        // Unreadable is not deleted, so say nothing until a read works. The
+        // watcher may not notice that moment, as the file itself is unchanged.
+        if (!alreadyFailing) {
+          console.error(
+            `Could not read ${absolutePath} after it changed. Trying again until it can be read:`,
+            error,
+          );
+        }
+        retryRead = setTimeout(sendChange, MARKDOWN_FILE_POLL_MS);
+        return;
+      }
+
       const exists = version !== null;
       // A file that went mid-read is seen as gone again by the next poll.
       if (!exists && reportedMissing) return;
@@ -697,12 +722,13 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         return;
       }
 
-      sendChange(current);
+      sendChange();
     };
 
-    fs.watchFile(absolutePath, { interval: 500 }, listener);
+    fs.watchFile(absolutePath, { interval: MARKDOWN_FILE_POLL_MS }, listener);
 
     req.on("close", () => {
+      clearTimeout(retryRead);
       fs.unwatchFile(absolutePath, listener);
     });
   });
