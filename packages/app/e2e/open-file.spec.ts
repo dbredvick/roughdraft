@@ -4,6 +4,7 @@ import {
   createMarkdownProject,
   logE2eEvent,
   openMarkdownFile,
+  readProjectFile,
   removeMarkdownProject,
   writeProjectFile,
 } from "./helpers";
@@ -79,6 +80,37 @@ test.describe("opening local markdown files", () => {
       projectDir,
       file: "review.md",
     });
+  });
+
+  test("opens the file an <a> tag points to without rewriting the tag @smoke", async ({
+    page,
+  }) => {
+    const content =
+      'Read it <a href="my notes &amp; plans.md" class="ref">here</a>.\n';
+    const filePath = writeProjectFile(projectDir, "tag-link.md", content);
+    writeProjectFile(projectDir, "my notes & plans.md", "The right file.\n");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await page
+      .getByTestId("rich-text-editor")
+      .locator('a[data-markdown-src="my notes & plans.md"]', {
+        hasText: "here",
+      })
+      .click();
+    await expect(page.getByTestId("link-url-input")).toHaveValue(
+      "my notes & plans.md",
+    );
+    const opened = page.context().waitForEvent("page");
+    await page.getByTestId("link-action-open").click();
+    await expect((await opened).getByTestId("rich-text-editor")).toContainText(
+      "The right file.",
+    );
+
+    // Long enough for autosave to have written a change.
+    await page.waitForTimeout(1_500);
+    expect(readProjectFile(projectDir, "tag-link.md")).toBe(content);
+
+    logE2eEvent("open-file.tag-link-opened", { file: "tag-link.md" });
   });
 
   test("focuses an existing window for a repeated open request", async ({
