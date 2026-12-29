@@ -96,13 +96,18 @@ interface CriticChangeToken {
 
 const extensions = createEditorExtensions("");
 const criticCommentAnchorPattern = /^\{==([\s\S]+?)==\}/;
-const criticCommentBlockPattern =
-  /^\{>>([\s\S]*?)<<\}(?:(\{@([\s\S]+?)@\})|(\{(?:\s*[A-Za-z][A-Za-z0-9_-]*="(?:\\[\s\S]|[^"\\])*")+\s*\})|(\{#[A-Za-z][A-Za-z0-9_-]*\}))?/;
+export const criticCommentText = /\{>>([\s\S]*?)<<\}/;
+export const attributeMetadataBlock =
+  /\{(?:\s*[A-Za-z][A-Za-z0-9_-]*="(?:\\[\s\S]|[^"\\])*")+\s*\}/;
+const criticCommentBlockPattern = new RegExp(
+  String.raw`^${criticCommentText.source}(?:(\{@([\s\S]+?)@\})|(${attributeMetadataBlock.source})|(\{#[A-Za-z][A-Za-z0-9_-]*\}))?`,
+);
 const criticAdditionPattern = /^\{\+\+([\s\S]+?)\+\+\}/;
 const criticDeletionPattern = /^\{--([\s\S]+?)--\}/;
 const criticSubstitutionPattern = /^\{~~([\s\S]+?)~>([\s\S]+?)~~\}/;
-const attributeMetadataBlockPattern =
-  /^\{(?:\s*[A-Za-z][A-Za-z0-9_-]*="(?:\\[\s\S]|[^"\\])*")+\s*\}/;
+const attributeMetadataBlockPattern = new RegExp(
+  `^${attributeMetadataBlock.source}`,
+);
 const metadataAttributePattern =
   /([A-Za-z][A-Za-z0-9_-]*)="((?:\\[\s\S]|[^"\\])*)"/g;
 const metadataReferencePattern = /^\{#([A-Za-z][A-Za-z0-9_-]*)\}$/;
