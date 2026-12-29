@@ -1362,6 +1362,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             range.to,
             [state.schema.text(nextText)],
             criticChange.create({ ...change, kind: "substitution-new" }),
+            { doc: tr.doc, ...range },
           );
         }
         return true;

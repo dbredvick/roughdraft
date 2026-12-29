@@ -80,32 +80,35 @@ export function richTextPoint(
     (editor, { startText, endText, select }) => {
       const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
       const range = document.createRange();
-      let node = walker.nextNode();
-      let started = false;
-      while (node) {
-        const content = node.textContent ?? "";
-        const start = started ? 0 : content.indexOf(startText);
-        if (start >= 0) {
-          if (!started) range.setStart(node, start);
-          started = true;
-          const end = content.indexOf(endText, start);
-          if (end >= 0) {
-            range.setEnd(node, end + endText.length);
-            if (select) {
-              const selection = window.getSelection();
-              selection?.removeAllRanges();
-              selection?.addRange(range);
-              document.dispatchEvent(
-                new Event("selectionchange", { bubbles: true }),
-              );
-            }
-            const rect = range.getBoundingClientRect();
-            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-          }
-        }
-        node = walker.nextNode();
+      // A word can run through several text nodes, such as `<b>o</b>ne`.
+      const start = editor.textContent.indexOf(startText);
+      const end = editor.textContent.indexOf(endText, start) + endText.length;
+      if (start < 0 || end < endText.length) {
+        throw new Error(
+          `Could not find text "${start < 0 ? startText : endText}"`,
+        );
       }
-      throw new Error(`Could not find text "${started ? endText : startText}"`);
+      let offset = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const next = offset + (node.textContent?.length ?? 0);
+        if (offset <= start && start < next)
+          range.setStart(node, start - offset);
+        if (end <= next) {
+          range.setEnd(node, end - offset);
+          if (select) {
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            document.dispatchEvent(
+              new Event("selectionchange", { bubbles: true }),
+            );
+          }
+          const rect = range.getBoundingClientRect();
+          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        }
+        offset = next;
+      }
+      throw new Error("The editor has no text");
     },
     { startText: text, endText, select },
   );

@@ -1,4 +1,10 @@
-import { generateHTML, generateJSON, type JSONContent } from "@tiptap/core";
+import { generateJSON, getSchema, type JSONContent } from "@tiptap/core";
+import {
+  DOMSerializer,
+  Fragment,
+  Mark,
+  type Node as EditorNode,
+} from "@tiptap/pm/model";
 import {
   Marked,
   type RendererThis,
@@ -23,7 +29,7 @@ import {
   normalizeBlockSpacing,
   appendYamlEndmatter,
   prependYamlFrontmatter,
-  protectLineBreakTags,
+  protectSourceTags,
   richTextBlockExtension,
   splitYamlDocumentMetadata,
   type MarkdownOptions,
@@ -685,7 +691,7 @@ export function getCommentDescendantIds(
 function tokenizeCriticCommentAnchor(
   lexer: TokenizerThis["lexer"],
   src: string,
-  existingComments: Iterable<Pick<CriticComment, "id">>,
+  existingComments: ReadonlyMap<string, CriticComment>,
   endmatter?: ParsedEndmatter,
 ):
   | {
@@ -698,50 +704,33 @@ function tokenizeCriticCommentAnchor(
   if (!anchorMatch) return undefined;
 
   const [, anchor] = anchorMatch;
-  let raw = anchorMatch[0];
-  let offset = raw.length;
-  const parsedComments: CriticComment[] = [];
-
-  while (offset < src.length) {
-    const nextMatch = src.slice(offset).match(criticCommentBlockPattern);
-    if (!nextMatch) break;
-
-    const [
-      ,
-      commentText,
-      ,
-      legacyMetadataText,
-      attributeMetadataText,
-      referenceMetadataText,
-    ] = nextMatch;
-    const comment = createCommentWithContext(
-      {
-        ...parseMetadata(
-          legacyMetadataText,
-          attributeMetadataText,
-          referenceMetadataText,
-          endmatter,
-          "comment",
-        ),
-        content: commentText,
-      },
-      [...existingComments, ...parsedComments],
-    );
-    parsedComments.push(comment);
-    raw += nextMatch[0];
-    offset += nextMatch[0].length;
+  const blocks = tokenizeCriticCommentBlocks(
+    src,
+    anchorMatch[0].length,
+    existingComments.values(),
+    endmatter,
+  );
+  let raw = anchorMatch[0] + blocks.raw;
+  const commentIds = blocks.comments.map((comment) => comment.id);
+  if (!commentIds.length) {
+    // A highlight continuing across a tag refers back to an existing thread.
+    while (raw.length < src.length) {
+      const ref = src.slice(raw.length).match(/^\{#([A-Za-z][A-Za-z0-9_-]*)\}/);
+      if (!ref || !existingComments.has(ref[1])) break;
+      commentIds.push(ref[1]);
+      raw += ref[0];
+    }
+    if (!commentIds.length) return undefined;
   }
-
-  if (parsedComments.length === 0) return undefined;
 
   return {
     token: {
       type: "criticCommentAnchor",
       raw,
-      commentIds: parsedComments.map((comment) => comment.id),
+      commentIds,
       tokens: lexer.inlineTokens(anchor),
     },
-    comments: parsedComments,
+    comments: blocks.comments,
   };
 }
 
@@ -1102,6 +1091,15 @@ function addCriticCommentRule(
         return content;
       }
 
+      if (node.dataset.split === "continuation") {
+        const refs = commentIds
+          .filter(
+            (id) => comments.has(id) && !comments.get(id)?.parentCommentId,
+          )
+          .map((id) => `{#${id}}`)
+          .join("");
+        return content + refs;
+      }
       const commentBlocks = serializeCommentBlocks(
         commentIds,
         comments,
@@ -1109,6 +1107,7 @@ function addCriticCommentRule(
       );
       if (content === unanchoredCommentSentinel) return commentBlocks;
       if (!commentBlocks) return content;
+      if (node.dataset.split === "start") return content + commentBlocks;
       // A comment on a suggestion follows it directly, with no highlight.
       if (holdsOneSuggestion(node as HTMLElement)) {
         return `${content}${commentBlocks}`;
@@ -1317,7 +1316,7 @@ function createCriticMarked(
           const result = tokenizeCriticCommentAnchor(
             this.lexer,
             src,
-            comments.values(),
+            comments,
             endmatter,
           );
           if (!result) return undefined;
@@ -1732,15 +1731,147 @@ function nestSuggestionComments(
   };
 }
 
+function isFeedback(mark: Mark) {
+  return mark.type.name === "commentRef" || mark.type.name === "criticChange";
+}
+
+function startsSameFeedback(first: Mark, next: Mark | undefined) {
+  return first.type.name === "criticChange"
+    ? next?.type === first.type && next.attrs.changeId === first.attrs.changeId
+    : next !== undefined && first.eq(next);
+}
+
+/**
+ * A tag continuing into a selection must stay outside its highlight. Follow
+ * each such tag from the edge until it ends. Keep suggestions (including
+ * both halves of a replacement) together even when they span formats.
+ *
+ * Takes the marks on each of a line's nodes, and returns them in the order to
+ * nest them. What is inside a comment is a line of its own: a suggestion there
+ * can cover part of a tag that the comment covers whole.
+ */
+function orderFeedbackMarks(line: Array<readonly Mark[]>): Mark[][] {
+  const ordered: Mark[][] = [];
+  for (let start = 0; start < line.length; start = ordered.length) {
+    const first = line[start][0];
+    if (!first || !isFeedback(first)) {
+      ordered.push([...line[start]]);
+      continue;
+    }
+
+    let end = start + 1;
+    while (end < line.length && startsSameFeedback(first, line[end][0])) end++;
+
+    const range = line.slice(start, end);
+    const changeAt = (i: number) =>
+      range[i]?.find((mark) => mark.type.name === "criticChange");
+    const depths = range.map(() => 0);
+    function followTags(
+      neighbor: readonly Mark[] | undefined,
+      from: number,
+      step: number,
+    ) {
+      for (const tag of neighbor ?? []) {
+        if (!tag.attrs.sourceTag) continue;
+        let edge = from;
+        while (range[edge] && tag.isInSet(range[edge])) edge += step;
+        // A comment may include a suggestion. Only a cut through the
+        // suggestion itself would break its delimiters.
+        const id = changeAt(edge)?.attrs.changeId;
+        if (id && id === changeAt(edge - step)?.attrs.changeId) continue;
+        for (let i = from; i !== edge; i += step) {
+          const index = range[i].findIndex((mark) => mark.eq(tag));
+          depths[i] = Math.max(depths[i], index + 1);
+        }
+      }
+    }
+    followTags(line[start - 1], 0, 1);
+    followTags(line[end], range.length - 1, -1);
+
+    // The marks that go outermost on each node, and those left inside them.
+    const split = range.map((marks, i) => {
+      const outer = marks.slice(0, depths[i]);
+      return depths[i]
+        ? {
+            outer: outer.filter((mark) => !isFeedback(mark)),
+            inner: [...outer.filter(isFeedback), ...marks.slice(depths[i])],
+          }
+        : { outer: [marks[0]], inner: marks.slice(1) };
+    });
+    for (let from = 0; from < split.length; ) {
+      const { outer } = split[from];
+      let to = from + 1;
+      while (
+        to < split.length &&
+        (depths[from] && depths[to]
+          ? Mark.sameSet(outer, split[to].outer)
+          : !depths[from] && !depths[to])
+      ) {
+        to++;
+      }
+      const inner = orderFeedbackMarks(
+        split.slice(from, to).map((marks) => marks.inner),
+      );
+      ordered.push(
+        ...inner.map((marks, i) => [...split[from + i].outer, ...marks]),
+      );
+      from = to;
+    }
+  }
+  return ordered;
+}
+
+function nestFeedbackInTags(parent: EditorNode): EditorNode {
+  if (parent.isLeaf) return parent;
+  const children = parent.content.content.map(nestFeedbackInTags);
+  const marks = orderFeedbackMarks(children.map((child) => child.marks));
+  return parent.copy(
+    Fragment.fromArray(children.map((child, i) => child.mark(marks[i]))),
+  );
+}
+
+/** Put the delimiters inside split spans so Turndown won't move a selected
+ * space outside the highlight. Only the first piece carries the comment. */
+function linkSplitHighlights(root: ParentNode) {
+  let previous: HTMLElement | undefined;
+  for (const span of root.querySelectorAll<HTMLElement>(
+    "span[data-comment-ids]",
+  )) {
+    // A suggestion's own comment sits inside a wider one without ending it.
+    if (span.parentElement?.closest("span[data-comment-ids]")) continue;
+    const first = previous;
+    previous = span;
+    if (
+      !first ||
+      first.dataset.commentIds !== span.dataset.commentIds ||
+      !span.closest("p,h1,h2,h3,h4,h5,h6")?.contains(first)
+    )
+      continue;
+    if (!first.dataset.split) {
+      first.dataset.split = "start";
+      first.prepend("{==");
+      first.append("==}");
+    }
+    span.dataset.split = "continuation";
+    span.prepend("{==");
+    span.append("==}");
+  }
+}
+
 export function editorStateToCriticBody(
   doc: JSONContent,
   comments: Map<string, CriticComment>,
   useEndmatter: boolean,
 ): string {
-  const source = convertMarkdownEscapes(doc, "source");
-  const html = protectLineBreakTags(
-    generateHTML(nestSuggestionComments(source, comments), extensions),
+  const schema = getSchema(extensions);
+  const root = schema.nodeFromJSON(
+    nestSuggestionComments(convertMarkdownEscapes(doc, "source"), comments),
   );
+  const html = DOMSerializer.fromSchema(schema).serializeFragment(
+    nestFeedbackInTags(root).content,
+  );
+  protectSourceTags(html);
+  linkSplitHighlights(html);
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, useEndmatter);

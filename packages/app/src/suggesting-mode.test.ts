@@ -633,6 +633,30 @@ describe("suggesting mode in commented text", () => {
       "{=={~~Use~>X~~}{s1} <kbd>one</kbd> two.==}{>>Why?<<}{c1}\n",
     ],
     [
+      "a replacement of part of an HTML element",
+      '{==Use <b id="tag">one two</b> three.==}{>>Why?<<}{c1}\n',
+      "Use one [two] three.",
+      '{==Use <b id="tag">one {~~two~>X~~}{s1}</b> three.==}{>>Why?<<}{c1}\n',
+    ],
+    [
+      "text next to a suggestion with a reply in an HTML element",
+      '{==Use <b id="tag">one {++two++}{s1}{>>Sure<<}{c2 re="s1"}</b> three.==}{>>Why?<<}{c1}\n',
+      "Use[] one two three.",
+      '{==Use{++X++}{s2} <b id="tag">one {++two++}{s1}{>>Sure<<}{c2 re="s1"}</b> three.==}{>>Why?<<}{c1}\n',
+    ],
+    [
+      "a replacement in the second part of a highlight split by a tag",
+      '<b id="tag">one {==two==}{>>Why?<<}{c1}</b>{== now==}{#c1}.\n',
+      "one two [now].",
+      '<b id="tag">one {==two==}{>>Why?<<}{c1}</b>{== {~~now~>X~~}{s1}==}{#c1}.\n',
+    ],
+    [
+      "a suggestion with a reply before a tag that splits the highlight",
+      '<b id="tag">one {==two {++or++}{s1}{>>Sure<<}{c2 re="s1"}==}{>>Why?<<}{c1}</b>{== now==}{#c1}.\n',
+      "one two or n[]ow.",
+      '<b id="tag">one {==two {++or++}{s1}{>>Sure<<}{c2 re="s1"}==}{>>Why?<<}{c1}</b>{== n{++X++}{s2}ow==}{#c1}.\n',
+    ],
+    [
       "more text in a suggestion that has a reply",
       '{==Use {++one++}{s1}{>>Sure<<}{c2 re="s1"} two.==}{>>Why?<<}{c1}\n',
       "Use one[] two.",

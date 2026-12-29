@@ -36,25 +36,40 @@ const isSuggestedDeletion = (mark: ProseMirrorMark) =>
 const findCommentMark = (node: ProseMirrorNode | null) =>
   node?.marks.find((mark) => mark.type.name === "commentRef");
 
+interface Range {
+  from: number;
+  to: number;
+}
+
+/** The place in a document that suggested content is for, or replaces. */
+interface Context extends Range {
+  doc: ProseMirrorNode;
+}
+
 /**
- * The comments that new suggested content at `position` belongs to. Content
- * that joins a suggestion already there takes on that suggestion's comments, so
- * that no comment covers half of it. Other content takes on the comments that
- * cover both sides of it.
+ * The comments that new suggested content belongs to. Content that joins a
+ * suggestion already there takes on that suggestion's comments, so that no
+ * comment covers half of it. Other content takes on the comments that cover
+ * both sides of it.
  */
 function getCommentMarkForSuggestion(
-  doc: ProseMirrorNode,
-  position: number,
+  { doc, from, to }: Context,
   changeId: string,
 ): ProseMirrorMark | undefined {
-  const { nodeBefore, nodeAfter } = doc.resolve(position);
-  const sameSuggestion = [nodeBefore, nodeAfter].find((node) =>
+  const start = doc.resolve(from);
+  const end = doc.resolve(to);
+  const sameSuggestion = [
+    end.nodeBefore,
+    end.nodeAfter,
+    start.nodeBefore,
+    start.nodeAfter,
+  ].find((node) =>
     node?.marks.some((mark) => mark.attrs.changeId === changeId),
   );
   if (sameSuggestion) return findCommentMark(sameSuggestion);
 
-  const before = findCommentMark(nodeBefore);
-  const after = findCommentMark(nodeAfter);
+  const before = findCommentMark(start.nodeBefore);
+  const after = findCommentMark(end.nodeAfter);
   if (!before || !after) return undefined;
 
   const commentIds = (before.attrs.commentIds as string[]).filter((id) =>
@@ -63,40 +78,66 @@ function getCommentMarkForSuggestion(
   return commentIds.length > 0 ? before.type.create({ commentIds }) : undefined;
 }
 
+/** The HTML elements to keep suggested content inside. */
+function getTagsForSuggestion(
+  { doc, from, to }: Context,
+  change: ProseMirrorMark,
+): readonly ProseMirrorMark[] {
+  const start = doc.resolve(from);
+  const end = doc.resolve(to);
+  if (!start.sameParent(end)) return [];
+  const before = start.nodeBefore?.marks ?? [];
+  const after = end.nodeAfter?.marks ?? [];
+  if (from === to) {
+    // Continuing a replacement at the end of a link still belongs to it.
+    for (const marks of [before, after]) {
+      if (change.isInSet(marks)) return marks.filter((m) => m.attrs.sourceTag);
+    }
+    return before.filter((m) => m.attrs.sourceTag && m.isInSet(after));
+  }
+
+  let tags = (start.nodeAfter?.marks ?? []).filter(
+    (m) => m.attrs.sourceTag && (m.isInSet(before) || m.isInSet(after)),
+  );
+  if (tags.length) {
+    doc.nodesBetween(from, to, (node) => {
+      if (node.isInline) tags = tags.filter((m) => m.isInSet(node.marks));
+    });
+  }
+  return tags;
+}
+
 /**
  * Inserts `content` as a suggestion, with the caret after it. `context` is the
- * place to read the surrounding comments from, if not where the content goes.
+ * place to read the surrounding comments and HTML elements from, if not where
+ * the content goes.
  */
 export function insertSuggestion(
   tr: Transaction,
   position: number,
   content: ProseMirrorNode[],
   changeMark: ProseMirrorMark,
-  context: { doc: ProseMirrorNode; position: number } = {
-    doc: tr.doc,
-    position,
-  },
+  context: Context = { doc: tr.doc, from: position, to: position },
 ): Transaction {
   const commentMark = getCommentMarkForSuggestion(
-    context.doc,
-    context.position,
+    context,
     changeMark.attrs.changeId,
   );
-  const marks = commentMark ? [commentMark, changeMark] : [changeMark];
+  const tags = getTagsForSuggestion(context, changeMark);
   const fragment = Fragment.from(
-    content.map((node) =>
-      node.mark(marks.reduce((set, mark) => mark.addToSet(set), node.marks)),
-    ),
+    content.map((node) => {
+      let marks = changeMark.addToSet(node.marks);
+      if (commentMark) marks = commentMark.addToSet(marks);
+      for (const tag of tags) {
+        if (!tag.type.isInSet(marks)) marks = tag.addToSet(marks);
+      }
+      return node.mark(marks);
+    }),
   );
   tr.insert(position, fragment);
   return tr.setSelection(
     TextSelection.create(tr.doc, position + fragment.size),
   );
-}
-
-interface Range {
-  from: number;
-  to: number;
 }
 
 /**
@@ -263,6 +304,7 @@ export function suggestContent(
         removal.to,
         content,
         criticMarkType.create({ ...change, kind: "substitution-new" }),
+        { doc: tr.doc, from: removal.from, to: removal.to },
       );
     }
     return changeId;
@@ -279,6 +321,6 @@ export function suggestContent(
         existingChanges: getDocumentCriticChanges(doc),
       }),
     );
-  insertSuggestion(tr, from, content, changeMark, { doc, position: from });
+  insertSuggestion(tr, from, content, changeMark, { doc, from, to });
   return changeMark.attrs.changeId;
 }

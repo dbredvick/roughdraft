@@ -73,6 +73,18 @@ comments:
 
 The highlighted text is the visible anchor. Implementations SHOULD attach all immediately following comment blocks to the same anchor until another token interrupts the sequence.
 
+When a selection crosses an HTML tag boundary, keep the tag intact. Write the comment once and follow each subsequent highlight with a reference to the same thread. The spaces inside the highlights belong to the selection. Here the anchor for `c1` is `two now`.
+
+```markdown
+Ship <b id="tag">one {==two==}{>>Why?<<}{#c1}</b>{== now==}{#c1}.
+
+---
+comments:
+  c1:
+    by: user
+    at: "2026-04-28T12:00:00.000Z"
+```
+
 Highlighted text MAY contain suggestions, each with its own metadata:
 
 ```markdown
@@ -85,7 +97,7 @@ Implementations MUST keep all of the highlighted text and read the suggestions i
 {==Use one {++two++}{#s1}{>>Is two needed?<<}{#c2} three.==}{>>Is this the right order?<<}{#c1}
 ```
 
-Writers SHOULD write a comment once, with one highlight around all of its text, even when suggestions or replies are added inside it.
+Writers SHOULD write a comment once, even when suggestions or replies are added inside it. One highlight goes around all of its text, unless an HTML tag boundary splits it as shown above.
 
 A standalone highlight is valid CriticMarkup. Roughdraft 0.1 reserves it as review syntax, but standalone highlights are not required to produce a review-thread item unless an implementation explicitly supports highlight-only annotations.
 
