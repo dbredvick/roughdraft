@@ -1,5 +1,11 @@
 import { tables, taskListItems } from "@joplin/turndown-plugin-gfm";
-import { marked } from "marked";
+import {
+  marked,
+  type MarkedExtension,
+  type TokenizerAndRendererExtension,
+  type TokenizerThis,
+  type Tokens,
+} from "marked";
 import TurndownService from "turndown";
 import { parse as parseYaml } from "yaml";
 
@@ -55,68 +61,119 @@ function createRawMarkdownBlock(markdown: string): string {
   )}"></div>\n`;
 }
 
-function protectRawHtmlBlocks(markdown: string): string {
-  return markdown
-    .replace(
-      /^[ \t]*<details\b[\s\S]*?<\/details>[ \t]*(?:\r?\n|$)/gim,
-      (raw) => createRawMarkdownBlock(raw),
-    )
-    .replace(/^[ \t]*<!--[\s\S]*?-->[ \t]*(?:\r?\n|$)/gm, (raw) =>
-      createRawMarkdownBlock(raw),
-    );
-}
+const rawBlockPattern =
+  /^ {0,3}(?:<details\b[\s\S]*?<\/details>|<!--[\s\S]*?-->)[ \t]*(?:\n|$)/i;
+const rawBlockStartPattern = /\n(?= {0,3}<(?:details\b|!--))/i;
 
-function protectIndentedCodeAfterLists(markdown: string): string {
-  return markdown.replace(
-    /^(?:[-*+]|\d+[.)]) [^\r\n]*(?:\r?\n)[ \t]*(?:\r?\n)(?:(?: {4}|\t)[^\r\n]*(?:\r?\n|$))+/gm,
-    (raw) => createRawMarkdownBlock(raw),
-  );
-}
+/** HTML the editor can't edit. It is shown as written and saved as written. */
+const rawMarkdownBlockExtension: TokenizerAndRendererExtension = {
+  name: "rawMarkdownBlock",
+  level: "block",
+  start(src) {
+    const match = rawBlockStartPattern.exec(src);
+    return match ? match.index + 1 : undefined;
+  },
+  tokenizer(src) {
+    const raw = rawBlockPattern.exec(src)?.[0];
+    return raw ? { type: "rawMarkdownBlock", raw } : undefined;
+  },
+  renderer: (token) => createRawMarkdownBlock(token.raw),
+};
 
-function codeSpanContainsPipe(value: string): boolean {
-  return /`[^`\n]*\|[^`\n]*`/.test(value);
-}
+// As on GitHub, a backslash right before a pipe always escapes it, even when
+// another backslash comes first: `a\\|b` in a cell is the text `a\|b`.
+const cellPipePattern = /\\\||\|/g;
+/** The same, but skipping pipes in code spans, CriticMarkup and its details. */
+const cellPipeOutsideSpansPattern =
+  /\\\\(?!\|)|\\[|`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\{>>.*?<<\}|\{==.*?==\}|\{\+\+.*?\+\+\}|\{--.*?--\}|\{~~.*?~~\}|\{(?:\s*[A-Za-z][\w-]*="(?:\\.|[^"\\])*")+\s*\}|\|/g;
 
-function protectPipeSensitiveTables(markdown: string): string {
-  const lines = markdown.match(/[^\r\n]*(?:\r?\n|$)/g) ?? [];
-  const output: string[] = [];
+function splitAtPipes(row: string, pattern: RegExp): string[] {
+  const cells: string[] = [];
+  let cellStart = 0;
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    const nextLine = lines[index + 1] ?? "";
-
-    if (
-      !line.includes("|") ||
-      !/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(nextLine)
-    ) {
-      output.push(line);
-      continue;
-    }
-
-    const tableLines = [line, nextLine];
-    index += 2;
-
-    while (index < lines.length) {
-      const row = lines[index] ?? "";
-      if (!row.trim() || !row.includes("|")) break;
-      tableLines.push(row);
-      index += 1;
-    }
-
-    const raw = tableLines.join("");
-    const needsProtection = raw.includes("\\|") || codeSpanContainsPipe(raw);
-    output.push(needsProtection ? createRawMarkdownBlock(raw) : raw);
-    index -= 1;
+  for (const match of row.matchAll(pattern)) {
+    if (match[0] !== "|") continue;
+    cells.push(row.slice(cellStart, match.index));
+    cellStart = match.index + 1;
   }
+  cells.push(row.slice(cellStart));
 
-  return output.join("");
+  if (!cells[0]?.trim()) cells.shift();
+  if (cells.length > 0 && !cells.at(-1)?.trim()) cells.pop();
+  return cells;
 }
 
-export function protectRichTextRoundTripMarkdown(markdown: string): string {
-  return protectPipeSensitiveTables(
-    protectIndentedCodeAfterLists(protectRawHtmlBlocks(markdown)),
+/**
+ * GFM ends a cell at every pipe without a backslash, even one in a code span.
+ * Authors forget the backslash, so take a pipe inside a span as part of the text.
+ */
+function splitTableRow(row: string): string[] {
+  return splitAtPipes(row, cellPipeOutsideSpansPattern);
+}
+
+/** Fits a row to its table. Text past the last column stays in the last cell. */
+function fitToColumns(cells: string[], columnCount: number): string[] {
+  const fitted = Array.from(
+    { length: columnCount },
+    (_, index) => cells[index] ?? "",
   );
+  if (cells.slice(columnCount).some((cell) => cell.trim())) {
+    fitted[columnCount - 1] = cells.slice(columnCount - 1).join("|");
+  }
+  return fitted;
 }
+
+function tableColumnAlignment(divider: string): Tokens.TableCell["align"] {
+  const cell = divider.trim();
+  if (cell.endsWith(":")) return cell.startsWith(":") ? "center" : "right";
+  return cell.startsWith(":") ? "left" : null;
+}
+
+function tokenizeTable(
+  this: TokenizerThis["lexer"]["tokenizer"],
+  src: string,
+): Tokens.Table | false {
+  const match = this.rules.block.table.exec(src);
+  if (!match || !/[:|]/.test(match[2])) return false;
+
+  const align = splitAtPipes(match[2], cellPipePattern).map(
+    tableColumnAlignment,
+  );
+  // A header has to fit the divider, or GFM doesn't see a table at all.
+  const headerCells =
+    [splitTableRow(match[1]), splitAtPipes(match[1], cellPipePattern)].find(
+      (cells) => cells.length === align.length,
+    ) ?? [];
+  if (headerCells.length !== align.length) return false;
+
+  const toCells = (cells: string[], header: boolean): Tokens.TableCell[] =>
+    cells.map((cell, index) => {
+      const text = cell.trim().replaceAll("\\|", "|");
+      return {
+        text,
+        tokens: this.lexer.inline(text),
+        header,
+        align: align[index] ?? null,
+      };
+    });
+  const rows = match[3]?.trim() ? match[3].trimEnd().split("\n") : [];
+
+  return {
+    type: "table",
+    raw: match[0],
+    align,
+    header: toCells(headerCells, true),
+    rows: rows.map((row: string) =>
+      toCells(fitToColumns(splitTableRow(row), align.length), false),
+    ),
+  };
+}
+
+/** Block parsing that keeps everything in the file visible in rich text. */
+export const richTextBlockExtension: MarkedExtension = {
+  extensions: [rawMarkdownBlockExtension],
+  tokenizer: { table: tokenizeTable },
+};
 
 function normalizeMarkdownPath(path: string): string {
   if (path.startsWith("./") || path.startsWith("../")) return path;
@@ -453,6 +510,32 @@ export function createTurndownService(): TurndownService {
       isInListItem(node) &&
       /^[OU]L$/.test(node.nextElementSibling?.nodeName ?? ""),
     replacement: (content) => `\n\n${content}\n`,
+  });
+
+  // The plugin's own rule writes "a || b" as "a \\| b".
+  service.addRule("losslessTableCell", {
+    filter: ["th", "td"],
+    replacement(content, node) {
+      const cell = node as HTMLTableCellElement;
+      const table = cell.closest("table");
+      const isWholeTable =
+        table?.rows.length === 1 && table.rows[0]?.cells.length === 1;
+      if (
+        !table ||
+        table.querySelector("table") ||
+        (isWholeTable && cell.tagName === "TD")
+      ) {
+        return content;
+      }
+
+      const text = content
+        .trim()
+        .replaceAll("\n", "<br>")
+        .replaceAll("|", "\\|")
+        .padEnd(3);
+      const spanned = " |    ".repeat(Math.max(cell.colSpan - 1, 0));
+      return `${cell.previousElementSibling ? " " : "| "}${text}${spanned} |`;
+    },
   });
 
   service.addRule("tiptapHeaderTable", {

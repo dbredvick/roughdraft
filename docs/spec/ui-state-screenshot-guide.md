@@ -170,6 +170,8 @@ comments:
 | Document | Editing mode | Open mode menu and choose Editing | `document-mode-trigger` | Normal edit behavior. |
 | Document | Suggesting mode | Open mode menu and choose Suggesting | `document-mode-trigger` | Selection actions should create suggestions instead of direct edits. |
 | Document | Viewing mode | Open mode menu and choose Viewing | `document-mode-trigger` | Editing controls should look non-editable. |
+| Document | HTML shown as written | Open a file with a `<details>` block and a `<!-- comment -->` on its own line, then click one | `rich-text-editor` | Both appear as dashed monospace blocks with their line breaks kept. The clicked one gets a solid blue border and no selection menu. |
+| Document | Table with pipes | Open a file with `a \| b` in one table cell, a code span containing a pipe in another, and a comment in a third | `rich-text-editor`, `document-review-rail` | Each pipe shows inside its own cell, no backslashes are visible, and the comment is in the rail. |
 | Document | Save status: saved | Any clean document after autosave | `document-save-status` | Checkmark should sit fixed in the top-left corner and fade out over 2 seconds; accessible label remains `Saved`. |
 | Document | Save status: unsaved | Type in a local document before save completes | `document-save-status` | Spinner-only pending state; accessible label is `Unsaved changes`. Transient; often easier with save throttling or network mocking. |
 | Document | Save status: saving | Type and capture during autosave | `document-save-status` | Spinner-only pending state; accessible label is `Saving`. Transient; easiest with mocked delayed save. |

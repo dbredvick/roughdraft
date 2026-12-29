@@ -25,6 +25,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "./components/ui/tooltip";
+import { selectsText } from "./editor-extensions";
 import { toHtml } from "./markdown";
 import type { StorageBackend } from "./storage";
 
@@ -296,7 +297,8 @@ export function EditorContextMenu({
   const updateSelectionActionPosition = useCallback(() => {
     if (
       !editor?.isFocused ||
-      (editor.state.selection.empty && !onSuggestInsertion)
+      (!selectsText(editor.state.selection) &&
+        !(editor.state.selection.empty && onSuggestInsertion))
     ) {
       setSelectionActionPosition(null);
       return;
@@ -552,7 +554,7 @@ export function EditorContextMenu({
       if (
         !onAddComment ||
         !editor.isFocused ||
-        editor.state.selection.empty ||
+        !selectsText(editor.state.selection) ||
         !matchesAddCommentShortcut(event, getNavigatorPlatform())
       ) {
         return;
@@ -791,7 +793,9 @@ export function EditorContextMenu({
               type="button"
               data-testid="selection-menu-action-comment"
               className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#E8E3DB] px-3 py-2 text-left text-sm font-bold text-black shadow-[inset_0_1px_0_rgba(255,251,245,0.72)] transition hover:bg-[#ded8ce] focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-300 dark:bg-slate-700 dark:text-slate-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] dark:hover:bg-slate-600 dark:focus-visible:ring-slate-600 disabled:cursor-not-allowed disabled:opacity-40"
-              disabled={!onAddComment || editor?.state.selection.empty}
+              disabled={
+                !onAddComment || !editor || !selectsText(editor.state.selection)
+              }
               onMouseDown={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -910,7 +914,7 @@ export function EditorContextMenu({
             type="button"
             data-testid="editor-context-menu-action-add-comment"
             className="flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || editor.state.selection.empty}
+            disabled={!editor || !selectsText(editor.state.selection)}
             onClick={() => {
               onAddComment?.();
               close();
@@ -937,7 +941,7 @@ export function EditorContextMenu({
             type="button"
             data-testid="editor-context-menu-action-suggest-deletion"
             className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || editor.state.selection.empty}
+            disabled={!editor || !selectsText(editor.state.selection)}
             onClick={() => {
               onSuggestDeletion?.();
               close();
@@ -949,7 +953,7 @@ export function EditorContextMenu({
             type="button"
             data-testid="editor-context-menu-action-suggest-replacement"
             className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || editor.state.selection.empty}
+            disabled={!editor || !selectsText(editor.state.selection)}
             onClick={() => {
               onSuggestReplacement?.();
               close();
