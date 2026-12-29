@@ -1,26 +1,14 @@
 import type { Editor } from "@tiptap/react";
-import { Check, X } from "lucide-react";
 import {
   type CSSProperties,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import {
-  CommentEditorList,
-  type CommentActionDefinition,
-  type CommentActionsRenderContext,
-  type CommentContentRenderContext,
-} from "./CommentEditorList";
-import {
-  type CriticChangeAttrs,
-  type CriticChangeKind,
-  type CriticComment,
-  flattenCommentThreads,
-} from "./critic-markup";
+import { CommentEditorList } from "./CommentEditorList";
+import { type CriticComment, flattenCommentThreads } from "./critic-markup";
 import {
   buildCommentThreadRailItems,
   type CommentGroupAnchor,
@@ -32,22 +20,13 @@ import {
   normalizeCommentMeasurement,
   resolveAnchoredRailLayouts,
 } from "./document-comments";
-import { SUGGESTED_PARAGRAPH_SENTINEL } from "./editor-extensions";
 import { cn } from "./lib/utils";
-import type { DraftSuggestionState } from "./PageCard";
-
-const SUGGESTION_QUOTE_PREVIEW_LIMIT = 140;
-
-export interface CriticChangeRailItem {
-  changeId: string;
-  change: CriticChangeAttrs;
-  kind: CriticChangeKind;
-  oldText: string;
-  newText: string;
-  commentIds: string[];
-  anchorTop: number;
-  anchorBottom: number;
-}
+import {
+  type CriticChangeRailItem,
+  DraftSuggestionEditor,
+  type DraftSuggestionState,
+  SuggestionThread,
+} from "./SuggestionThread";
 
 interface DocumentReviewRailProps {
   commentGroups: CommentGroupAnchor[];
@@ -101,95 +80,6 @@ function railLayoutItemStyle(
   return layout === "anchored" ? { top: railTop } : undefined;
 }
 
-function getSuggestionPreview(suggestion: CriticChangeRailItem) {
-  const oldText = suggestion.oldText.trim();
-  const newText = suggestion.newText.trim();
-
-  if (suggestion.kind === "addition") return newText || "Inserted text";
-  if (suggestion.kind === "deletion") return oldText || "Deleted text";
-  if (oldText && newText) return `${oldText} -> ${newText}`;
-  return oldText || newText || "Changed text";
-}
-
-function getSuggestionRootComment(
-  suggestion: CriticChangeRailItem,
-): CriticComment {
-  return {
-    id: suggestion.changeId,
-    content: getSuggestionPreview(suggestion),
-    createdAt: suggestion.change.createdAt,
-    authorType: suggestion.change.authorType,
-    authorId: suggestion.change.authorId,
-    extraMetadata: suggestion.change.extraMetadata,
-  };
-}
-
-function truncateSuggestionQuote(text: string) {
-  if (text.length <= SUGGESTION_QUOTE_PREVIEW_LIMIT) return text;
-  return `${text.slice(0, SUGGESTION_QUOTE_PREVIEW_LIMIT)}...`;
-}
-
-function renderQuotedSuggestionText(text: string, fallback: string) {
-  const withoutParagraphSentinels = text.replaceAll(
-    SUGGESTED_PARAGRAPH_SENTINEL,
-    "",
-  );
-  const fullDisplayText =
-    withoutParagraphSentinels.trim() ||
-    (text.includes(SUGGESTED_PARAGRAPH_SENTINEL)
-      ? "Inserted paragraph"
-      : fallback);
-  const displayText = truncateSuggestionQuote(fullDisplayText);
-
-  return (
-    <span className="italic text-slate-600 dark:text-slate-400">
-      "{displayText}"
-    </span>
-  );
-}
-
-function SuggestionCommentContent({
-  suggestion,
-}: {
-  suggestion: CriticChangeRailItem;
-}) {
-  const oldText = suggestion.oldText.trim();
-  const newText = suggestion.newText.trim();
-
-  if (suggestion.kind === "addition") {
-    return (
-      <>
-        <span className="font-semibold text-slate-800 dark:text-slate-200">
-          Insert:
-        </span>{" "}
-        {renderQuotedSuggestionText(newText, "Inserted text")}
-      </>
-    );
-  }
-
-  if (suggestion.kind === "deletion") {
-    return (
-      <>
-        <span className="font-semibold text-slate-800 dark:text-slate-200">
-          Delete:
-        </span>{" "}
-        {renderQuotedSuggestionText(oldText, "Deleted text")}
-      </>
-    );
-  }
-
-  return (
-    <>
-      <span className="font-semibold text-slate-800 dark:text-slate-200">
-        Replace:
-      </span>{" "}
-      {renderQuotedSuggestionText(oldText, "Original text")}{" "}
-      <span className="text-slate-500 dark:text-slate-400">with</span>{" "}
-      {renderQuotedSuggestionText(newText, "Changed text")}
-    </>
-  );
-}
-
 export function DocumentReviewRail({
   commentGroups,
   comments,
@@ -226,7 +116,6 @@ export function DocumentReviewRail({
   onCancelDraftSuggestion,
   editor = null,
 }: DocumentReviewRailProps) {
-  const draftTextareaRef = useRef<HTMLTextAreaElement>(null);
   const itemRefs = useRef(new Map<string, HTMLDivElement>());
   const [itemHeights, setItemHeights] = useState<Record<string, number>>({});
 
@@ -446,12 +335,6 @@ export function DocumentReviewRail({
     };
   }, [layouts]);
 
-  useEffect(() => {
-    if (draftSuggestion && draftTextareaRef.current) {
-      draftTextareaRef.current.focus();
-    }
-  }, [draftSuggestion]);
-
   const railHeight =
     railLayout === "flow"
       ? undefined
@@ -545,71 +428,15 @@ export function DocumentReviewRail({
                 )}
                 style={railLayoutItemStyle(railLayout, layout.railTop)}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold tracking-[0.08em] text-stone-500 dark:text-stone-400 uppercase">
-                      {draftSuggestion?.type === "replacement"
-                        ? "Replacement"
-                        : "Insertion"}
-                    </div>
-                    <div className="mt-1 text-sm leading-5 text-slate-700 dark:text-slate-300">
-                      {draftSuggestion?.sourceText || "Current cursor position"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="draft-suggestion-action-dismiss"
-                    className="flex size-7 shrink-0 items-center justify-center rounded-full text-stone-500 dark:text-stone-400 transition hover:bg-stone-100 dark:hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-300 dark:focus-visible:ring-slate-600"
-                    aria-label="Cancel suggestion"
-                    onClick={() => onCancelDraftSuggestion?.()}
-                  >
-                    <X className="size-4" />
-                  </button>
-                </div>
-                <textarea
-                  ref={draftTextareaRef}
-                  data-testid="draft-suggestion-editor"
-                  value={draftSuggestion?.text ?? ""}
-                  rows={2}
-                  className="mt-3 min-h-16 w-full resize-y rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm leading-6 text-slate-800 dark:text-slate-200 outline-none transition focus:border-emerald-300 dark:focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 dark:focus:ring-emerald-900"
-                  placeholder={
-                    draftSuggestion?.type === "replacement"
-                      ? "Replacement text"
-                      : "Inserted text"
-                  }
-                  onChange={(event) => {
-                    onDraftSuggestionTextChange?.(event.target.value);
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      (event.metaKey || event.ctrlKey) &&
-                      event.key.toLowerCase() === "enter"
-                    ) {
-                      event.preventDefault();
-                      onApplyDraftSuggestion?.();
-                    }
-                  }}
-                />
-                <div className="mt-3 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    data-testid="draft-suggestion-action-cancel"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg px-3 text-sm font-medium text-stone-600 dark:text-stone-400 transition hover:bg-stone-100 dark:hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-300 dark:focus-visible:ring-slate-600"
-                    onClick={() => onCancelDraftSuggestion?.()}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="draft-suggestion-action-apply"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 dark:bg-emerald-700 px-3 text-sm font-medium text-white transition hover:bg-emerald-700 dark:hover:bg-emerald-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300 dark:focus-visible:ring-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
-                    disabled={!draftSuggestion?.text}
-                    onClick={() => onApplyDraftSuggestion?.()}
-                  >
-                    <Check className="size-4" />
-                    Suggest
-                  </button>
-                </div>
+                {draftSuggestion ? (
+                  <DraftSuggestionEditor
+                    key={draftSuggestion.startedAt}
+                    draft={draftSuggestion}
+                    onTextChange={onDraftSuggestionTextChange}
+                    onApply={onApplyDraftSuggestion}
+                    onCancel={onCancelDraftSuggestion}
+                  />
+                ) : null}
               </div>
             );
           }
@@ -617,71 +444,6 @@ export function DocumentReviewRail({
           const suggestion = layout.suggestion;
           const isSelected = selectedChangeId === suggestion.changeId;
           const isHovered = hoveredChangeId === suggestion.changeId;
-          const suggestionComments = suggestion.commentIds
-            .map((commentId) => comments.get(commentId))
-            .filter((comment): comment is CriticComment => Boolean(comment));
-          const suggestionCommentIds = new Set(
-            suggestionComments.map((comment) => comment.id),
-          );
-          const normalizedSuggestionComments = suggestionComments.map(
-            (comment) =>
-              comment.parentCommentId === suggestion.changeId ||
-              (comment.parentCommentId &&
-                suggestionCommentIds.has(comment.parentCommentId))
-                ? comment
-                : {
-                    ...comment,
-                    parentCommentId: suggestion.changeId,
-                  },
-          );
-          const suggestionRootComment = getSuggestionRootComment(suggestion);
-          const suggestionThreadComments = [
-            suggestionRootComment,
-            ...normalizedSuggestionComments,
-          ];
-          const renderCommentContent = ({
-            comment,
-            defaultContent,
-          }: CommentContentRenderContext) =>
-            comment.id === suggestion.changeId ? (
-              <SuggestionCommentContent suggestion={suggestion} />
-            ) : (
-              defaultContent
-            );
-          const getCommentActions = ({
-            comment,
-            defaultActions,
-          }: CommentActionsRenderContext): CommentActionDefinition[] =>
-            comment.id === suggestion.changeId
-              ? [
-                  {
-                    key: "accept",
-                    label: "Accept suggestion",
-                    icon: <Check className="size-3.5" />,
-                    compact: true,
-                    onClick: (event) => {
-                      event.stopPropagation();
-                      onAcceptSuggestion(suggestion.changeId);
-                    },
-                  },
-                  {
-                    key: "reject",
-                    label: "Reject suggestion",
-                    tone: "danger",
-                    icon: <X className="size-3.5" />,
-                    compact: true,
-                    onClick: (event) => {
-                      event.stopPropagation();
-                      onRejectSuggestion(suggestion.changeId);
-                    },
-                  },
-                  // Reply while it's open, Reopen once it's resolved. The change
-                  // is still pending in the text either way.
-                  ...defaultActions.filter(
-                    ({ key }) => key === "reply" || key === "reopen",
-                  ),
-                ]
-              : defaultActions;
 
           return (
             <div
@@ -706,8 +468,9 @@ export function DocumentReviewRail({
                 onFocusSuggestion(suggestion.changeId);
               }}
             >
-              <CommentEditorList
-                comments={suggestionThreadComments}
+              <SuggestionThread
+                suggestion={suggestion}
+                comments={comments}
                 variant="rail"
                 collapseResolved={
                   !isSelected &&
@@ -719,60 +482,23 @@ export function DocumentReviewRail({
                 hoveredCommentId={
                   hoveredCommentId ?? (isHovered ? suggestion.changeId : null)
                 }
-                onDeleteComment={(commentId) => {
-                  if (commentId === suggestion.changeId) {
-                    onRejectSuggestion(suggestion.changeId);
-                    return;
-                  }
-
-                  onDeleteComment(commentId);
-                }}
+                onDeleteComment={onDeleteComment}
                 onUpdateComment={onUpdateComment}
-                onReplyComment={(commentId) => {
-                  if (commentId === suggestion.changeId) {
-                    onReplySuggestion(suggestion.changeId);
-                    return;
-                  }
-
-                  onReplyComment(commentId);
-                }}
-                onSetCommentResolved={(commentId, resolved) => {
-                  if (commentId === suggestion.changeId) {
-                    onSetSuggestionResolved(suggestion.changeId, resolved);
-                    return;
-                  }
-
-                  onSetCommentResolved(commentId, resolved);
-                }}
-                onSelectComment={(commentId) => {
-                  if (commentId === suggestion.changeId) {
-                    onSelectSuggestion(suggestion.changeId);
-                    return;
-                  }
-
-                  onSelectComment(commentId);
-                }}
-                onFocusComment={(commentId) => {
-                  if (commentId === suggestion.changeId) {
-                    onFocusSuggestion(suggestion.changeId);
-                    return;
-                  }
-
-                  onFocusComment(commentId);
-                }}
-                onHoverComment={(commentId) => {
-                  if (commentId === suggestion.changeId) {
-                    onHoverSuggestion(suggestion.changeId);
-                    return;
-                  }
-
-                  onHoverComment(commentId);
-                }}
+                onReplyComment={onReplyComment}
+                onSetCommentResolved={onSetCommentResolved}
+                onSelectComment={onSelectComment}
+                onFocusComment={onFocusComment}
+                onHoverComment={onHoverComment}
+                onAcceptSuggestion={onAcceptSuggestion}
+                onRejectSuggestion={onRejectSuggestion}
+                onReplySuggestion={onReplySuggestion}
+                onSetSuggestionResolved={onSetSuggestionResolved}
+                onSelectSuggestion={onSelectSuggestion}
+                onFocusSuggestion={onFocusSuggestion}
+                onHoverSuggestion={onHoverSuggestion}
                 pendingFocusCommentId={pendingFocusCommentId}
                 newCommentDraftIds={newCommentDraftIds}
                 onAutoFocusComment={onAutoFocusComment}
-                renderCommentContent={renderCommentContent}
-                getCommentActions={getCommentActions}
               />
             </div>
           );

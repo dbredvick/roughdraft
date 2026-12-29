@@ -99,6 +99,7 @@ describe("comments on code", () => {
       "a nested bullet",
       "- One\n  - Two\n\n    ```ts\n    open(a);\n    ```\n\nDone.\n",
     ],
+    ["a task", "- [ ] ```ts\n  open(a);\n  ```\n- [x] Done.\n"],
     ["a quote", "> Run:\n>\n> ```ts\n> open(a);\n> ```\n\nDone.\n"],
     [
       "a details block",

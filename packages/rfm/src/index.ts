@@ -1323,7 +1323,7 @@ function nextLineOffset(markdown: string, offset: number): number {
 
 // A fence can sit in a list item or a quote, even on the line of its bullet.
 const fenceOpenPattern =
-  /^((?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*)(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
+  /^((?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?(?=[ \t]))*)(?:(`{3,})([^`]*)|(~{3,})(.*))$/;
 const fenceClosePattern = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
 
 /**

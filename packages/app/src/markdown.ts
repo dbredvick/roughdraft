@@ -292,6 +292,24 @@ const detailsExtension: TokenizerAndRendererExtension = {
   childTokens: ["heading", "tokens"],
 };
 
+/**
+ * The checkbox a task starts with. Marked looks for it after reading the rest
+ * of the item, which misses a code block or heading right behind the checkbox.
+ */
+const taskCheckboxExtension: TokenizerAndRendererExtension = {
+  name: "checkbox",
+  level: "block",
+  tokenizer(src, tokens) {
+    // `top` is only off for the text of a list item.
+    if (this.lexer.state.top || tokens.length > 0) return undefined;
+    const raw = /^\[[ x]\](?:[ \t]+|$)/i.exec(src)?.[0];
+    if (!raw) return undefined;
+    return { type: "checkbox", raw, checked: !raw.startsWith("[ ]") };
+  },
+  // `createMarkedRenderer` draws it along with its list item.
+  renderer: () => "",
+};
+
 const tagNamePattern = /^<[a-z][\w:-]*/i;
 
 /** Elements that hold text, or group elements that do. */
@@ -841,6 +859,7 @@ export const richTextBlockExtension: MarkedExtension = {
   extensions: [
     rawMarkdownBlockExtension,
     detailsExtension,
+    taskCheckboxExtension,
     htmlTextBlockExtension,
     htmlTextExtension,
   ],
@@ -1061,15 +1080,21 @@ export function appendYamlEndmatter(
     : markdown;
 }
 
+/** A code block's text. Marked can leave the last line ending on it. */
+export function codeBlockText(token: Tokens.Code): string {
+  return token.text.replace(/\n$/, "");
+}
+
 export function createMarkedRenderer(options?: MarkdownOptions) {
   const renderer = new marked.Renderer();
   const baseRenderer = new marked.Renderer();
   const resolveFileUrl = options?.resolveFileUrl;
   const resolveLinkUrl = options?.resolveLinkUrl;
 
-  renderer.code = ({ text, lang, escaped }) => {
-    const language = (lang || "").match(/\S+/)?.[0];
-    const content = escaped ? text : escapeHtml(text);
+  renderer.code = (token) => {
+    const language = (token.lang || "").match(/\S+/)?.[0];
+    const text = codeBlockText(token);
+    const content = token.escaped ? text : escapeHtml(text);
     const classAttr = language
       ? ` class="language-${escapeHtml(language)}"`
       : "";
@@ -1117,17 +1142,19 @@ export function createMarkedRenderer(options?: MarkdownOptions) {
   };
 
   renderer.list = function (token) {
-    const hasTaskItems = token.items.some((item) => item.task);
+    const checkboxOf = ({ tokens: [first] }: Tokens.ListItem) =>
+      first?.type === "checkbox" ? first : null;
+    const hasTaskItems = token.items.some(checkboxOf);
     if (!hasTaskItems) {
       return baseRenderer.list.call(this, token);
     }
 
     const items = token.items
       .map((item) => {
-        const checked = item.checked ? "true" : "false";
-        const inner = this.parser.parse(item.tokens, false);
+        const checked = Boolean(checkboxOf(item)?.checked);
+        const inner = this.parser.parse(item.tokens);
         return `<li data-type="taskItem" data-checked="${checked}"><label><input type="checkbox"${
-          item.checked ? ' checked="checked"' : ""
+          checked ? ' checked="checked"' : ""
         }><span></span></label><div>${inner}</div></li>`;
       })
       .join("");

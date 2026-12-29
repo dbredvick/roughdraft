@@ -898,6 +898,39 @@ After.
     });
   });
 
+  test("shows bold after a bare < and comments on a later word without touching the line @smoke", async ({
+    page,
+  }) => {
+    const content = "# Limits\n\nKeep a < b __x__ and \\*\\*y\\*\\* word\n";
+    const filePath = writeProjectFile(projectDir, "bare-less-than.md", content);
+    const editor = richTextEditor(page);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await expect(editor.getByRole("strong")).toHaveText("x");
+    await expect(editor).toContainText("Keep a < b x and **y** word");
+
+    await selectRichText(page, "word");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Which one?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect
+      .poll(() =>
+        readProjectFile(projectDir, "bare-less-than.md").replace(
+          /\{==word==\}\{>>Which one\?<<\}\{[^}]*\}/,
+          "[commented]",
+        ),
+      )
+      .toBe(content.replace("word", "[commented]"));
+
+    await page.reload();
+    await expect(editor.getByRole("strong")).toHaveText("x");
+    await expect(editor).toContainText("Keep a < b x and **y** word");
+
+    logE2eEvent("markdown-roundtrip.bare-less-than", {
+      file: "bare-less-than.md",
+    });
+  });
+
   test("clicking around in a file that ends with a list never writes it", async ({
     page,
   }) => {

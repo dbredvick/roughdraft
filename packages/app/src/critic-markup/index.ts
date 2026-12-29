@@ -27,6 +27,7 @@ import {
   readExtraMetadata,
 } from "../editor-extensions";
 import {
+  codeBlockText,
   createMarkedRenderer,
   escapeHtml,
   createTurndownService,
@@ -1104,9 +1105,10 @@ function renderCodeWithComments(code: string, anchors: CodeCommentAnchor[]) {
 function renderCriticCodeBlock(token: CommentedCodeToken) {
   const language = (token.lang || "").match(/\S+/)?.[0];
   const classAttr = language ? ` class="language-${escapeHtml(language)}"` : "";
+  const text = codeBlockText(token);
   const content = token.escaped
-    ? token.text
-    : renderCodeWithComments(token.text, token.commentAnchors ?? []);
+    ? text
+    : renderCodeWithComments(text, token.commentAnchors ?? []);
 
   return `<pre><code${classAttr}>${content}</code></pre>\n`;
 }
