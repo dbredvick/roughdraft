@@ -1,5 +1,5 @@
 ---
-name: plan-in-roughdraft
+name: plans-and-options-in-roughdraft
 description: How this user reviews plans. Use whenever they ask you to plan something, propose an approach or a design, or lay out or compare options, even if they don't name a format or mention Roughdraft. You write the plan as an HTML page, open it with the `roughdraft` command, and revise it from the comments they pin to it. Also use it to get an .html or .md file reviewed, and when they say they're done reviewing one.
 metadata:
   source: https://github.com/dbredvick/roughdraft

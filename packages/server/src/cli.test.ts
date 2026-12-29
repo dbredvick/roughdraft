@@ -1618,7 +1618,7 @@ describe("cli", () => {
       "To set up your coding agent, paste this into it:",
     );
     expect(test.logs).toContain(
-      "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plan-in-roughdraft skill it adds and use it when I ask for a plan.",
+      "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plans-and-options-in-roughdraft skill it adds and use it when I ask for a plan.",
     );
   });
 
@@ -1706,16 +1706,16 @@ describe("cli", () => {
     const deps = { ...test.deps, env: { ...test.deps.env, HOME: home } };
     const claudeSkill = path.join(
       home,
-      ".claude/skills/plan-in-roughdraft/SKILL.md",
+      ".claude/skills/plans-and-options-in-roughdraft/SKILL.md",
     );
     const codexSkill = path.join(
       home,
-      ".agents/skills/plan-in-roughdraft/SKILL.md",
+      ".agents/skills/plans-and-options-in-roughdraft/SKILL.md",
     );
 
     expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
     const installed = fs.readFileSync(claudeSkill, "utf8");
-    expect(installed).toMatch(/^---\nname: plan-in-roughdraft\n/);
+    expect(installed).toMatch(/^---\nname: plans-and-options-in-roughdraft\n/);
     expect(fs.readFileSync(codexSkill, "utf8")).toBe(installed);
 
     fs.writeFileSync(claudeSkill, `${installed}\nAn older version.\n`);
@@ -1729,19 +1729,19 @@ describe("cli", () => {
     const deps = { ...test.deps, env: { ...test.deps.env, HOME: home } };
     const claudeSkill = path.join(
       home,
-      ".claude/skills/plan-in-roughdraft/SKILL.md",
+      ".claude/skills/plans-and-options-in-roughdraft/SKILL.md",
     );
     fs.mkdirSync(path.dirname(claudeSkill), { recursive: true });
     fs.writeFileSync(
       claudeSkill,
-      "---\nname: plan-in-roughdraft\n---\nMine.\n",
+      "---\nname: plans-and-options-in-roughdraft\n---\nMine.\n",
     );
 
     expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
 
     expect(fs.readFileSync(claudeSkill, "utf8")).toContain("Mine.");
     expect(test.logs.join("\n")).toContain(
-      "left ~/.claude/skills/plan-in-roughdraft/SKILL.md alone",
+      "left ~/.claude/skills/plans-and-options-in-roughdraft/SKILL.md alone",
     );
   });
 

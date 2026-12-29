@@ -39,10 +39,10 @@ commit="$(git -C "$root" rev-parse --short=7 HEAD)"
 check "names the fork and the commit" \
   "HTML review fork, github.com/dbredvick/roughdraft, commit $commit" \
   "$(roughdraft --version)"
-check "installs the Claude Code skill" "name: plan-in-roughdraft" \
-  "$(cat "$HOME/.claude/skills/plan-in-roughdraft/SKILL.md")"
-check "installs the Codex skill" "name: plan-in-roughdraft" \
-  "$(cat "$HOME/.agents/skills/plan-in-roughdraft/SKILL.md")"
+check "installs the Claude Code skill" "name: plans-and-options-in-roughdraft" \
+  "$(cat "$HOME/.claude/skills/plans-and-options-in-roughdraft/SKILL.md")"
+check "installs the Codex skill" "name: plans-and-options-in-roughdraft" \
+  "$(cat "$HOME/.agents/skills/plans-and-options-in-roughdraft/SKILL.md")"
 check "ships the example plan" '<section id="risks">' \
   "$(roughdraft help plan)"
 

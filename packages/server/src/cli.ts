@@ -35,7 +35,7 @@ import { resolveUpdateStatus, type UpdateStatus } from "./update-status.js";
 
 const ROUGHDRAFT_FLAVORED_MARKDOWN_SPEC_URL =
   "https://roughdraft.md/spec/roughdraft-flavored-markdown.md";
-const AGENT_SETUP_PROMPT = `Install Roughdraft for me by running \`${INSTALL_COMMAND}\`, then read the plan-in-roughdraft skill it adds and use it when I ask for a plan.`;
+const AGENT_SETUP_PROMPT = `Install Roughdraft for me by running \`${INSTALL_COMMAND}\`, then read the plans-and-options-in-roughdraft skill it adds and use it when I ask for a plan.`;
 const STATUS_PATH = "/api/status";
 const STATUS_TIMEOUT_MS = 750;
 const SERVER_WAIT_ATTEMPTS = 40;

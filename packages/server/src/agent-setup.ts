@@ -3,7 +3,7 @@ import path from "node:path";
 
 // Codex drops every skill's description once a user has a lot of skills, so
 // the name alone has to say when to use this one.
-const SKILL_NAME = "plan-in-roughdraft";
+const SKILL_NAME = "plans-and-options-in-roughdraft";
 // In the skill's frontmatter. A file without it was written by someone else.
 const SKILL_SOURCE = "source: https://github.com/dbredvick/roughdraft";
 

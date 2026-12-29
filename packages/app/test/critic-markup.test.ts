@@ -175,6 +175,25 @@ describe("CriticMarkup comments", () => {
     });
   });
 
+  it("opens a document whose comments answer each other in a loop", () => {
+    const { comments } = criticMarkdownToEditorState(
+      [
+        'Cap at {==five==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z" re="c2"}.',
+        "",
+        "---",
+        "comments:",
+        "  c2:",
+        "    body: Because.",
+        "    by: AI",
+        '    at: "2026-12-28T10:05:00.000Z"',
+        "    re: c1",
+        "",
+      ].join("\n"),
+    );
+
+    expect([...comments.keys()]).toEqual(["c1", "c2"]);
+  });
+
   it("does not treat horizontal rules and fenced YAML examples as review endmatter", () => {
     const input = [
       "# Markdown examples",

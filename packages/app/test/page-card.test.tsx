@@ -672,6 +672,40 @@ describe("PageCard editor integration", () => {
     expect(saved).not.toContain('id="c1"');
   });
 
+  it.each([
+    ["{#c1}", ["  c1:", "    by: user", '    at: "2026-12-28T10:00:00.000Z"']],
+    ['{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}', []],
+  ])("shows an agent's YAML reply beside the comment it answers, with root metadata %s", async (rootMetadata, rootEntry) => {
+    const rendered = await renderPageCard({
+      page: {
+        id: "doc-yaml-reply-1",
+        title: "Doc YAML Reply 1",
+        content: [
+          `Cap at {==five cards==}{>>Why five?<<}${rootMetadata} per room.`,
+          "",
+          "---",
+          "comments:",
+          ...rootEntry,
+          "  c2:",
+          "    body: Agreed, now three.",
+          "    by: AI",
+          '    at: "2026-12-28T10:05:00.000Z"',
+          "    re: c1",
+          "",
+        ].join("\n"),
+      },
+      selected: true,
+    });
+
+    await flushAnimationFrame();
+
+    const railText =
+      queryByTestId(rendered.container, "document-review-rail")?.textContent ??
+      "";
+    expect(railText).toContain("Why five?");
+    expect(railText).toContain("Agreed, now three.");
+  });
+
   it("rich-text edits preserve normal markdown table headers on autosave", async () => {
     const content = [
       "# Body",

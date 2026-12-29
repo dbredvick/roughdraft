@@ -319,9 +319,12 @@ export function ReviewHandoffControl({
     ? "bg-[#E8E3DB] text-stone-800 hover:bg-[#DED8CE]"
     : "bg-[#2B2420] text-white hover:bg-[#3a322b]";
 
+  // The page says where a submitted review stands, including one saved for
+  // later, so "Not sent" next to it would be wrong.
   if (
     !showReviewHandoffButton ||
-    (submissionPending && reviewHandoffState === "idle")
+    (submissionPending &&
+      (reviewHandoffState === "idle" || reviewHandoffState === "undelivered"))
   )
     return null;
 

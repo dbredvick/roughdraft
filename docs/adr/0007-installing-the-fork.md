@@ -21,7 +21,7 @@ Installing straight from git was the alternative. npm can't build a pnpm workspa
 
 `roughdraft agent-setup --install` writes `packages/skill/SKILL.md` to `~/.claude/skills` and `~/.agents/skills` (which Codex reads). It never edits `CLAUDE.md` or `AGENTS.md`, and it leaves a skill of the same name alone if Roughdraft didn't write it.
 
-The skill is called `plan-in-roughdraft` because Codex leaves out every skill's description once a user has a lot of them. The name is then all it has to go on.
+The skill is called `plans-and-options-in-roughdraft` because Codex leaves out every skill's description once a user has a lot of them. The name is then all it has to go on: under a name that only said "plan", Codex answered a request for options in chat.
 
 ### 3. A review outlives the command waiting for it
 

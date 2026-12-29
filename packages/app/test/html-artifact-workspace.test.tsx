@@ -35,8 +35,13 @@ const backend = {
 } as unknown as StorageBackend;
 
 class FakeEventSource {
-  addEventListener() {}
-  close() {}
+  static listeners = new Map<string, () => void>();
+  addEventListener(type: string, listener: () => void) {
+    FakeEventSource.listeners.set(type, listener);
+  }
+  close() {
+    FakeEventSource.listeners.clear();
+  }
 }
 
 function byTestId(container: HTMLElement, id: string) {
@@ -202,6 +207,49 @@ describe("HtmlArtifactWorkspace", () => {
     expect(byTestId(container, "review-handoff-button")?.textContent).toBe(
       "Send review",
     );
+  });
+
+  it("says only that the review is saved when it is sent with no agent listening", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Make this the primary action",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: false, watcherCount: 0 }),
+      completeReview: async () => {
+        currentReview = Object.assign(review(currentReview.threads), {
+          submissionStatus: "saved",
+          lastReview: { round: 1, at: "2026-12-05T12:01:00.000Z" },
+        });
+        // The server announces the saved review; the page reads it again.
+        FakeEventSource.listeners.get("connected")?.();
+        return { delivered: false };
+      },
+    } as unknown as StorageBackend);
+
+    await act(async () => {
+      (
+        byTestId(container, "review-handoff-button") as HTMLButtonElement
+      ).click();
+    });
+
+    await vi.waitFor(() =>
+      act(async () => {
+        const banner = byTestId(container, "html-artifact-waiting");
+        expect(banner?.textContent ?? "").toContain("Review saved");
+      }),
+    );
+    expect(
+      byTestId(container, "review-handoff-button")?.textContent ?? "hidden",
+    ).toBe("hidden");
   });
 
   it("gives the reviewer a message to paste when no agent received the review", async () => {

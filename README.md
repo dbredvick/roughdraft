@@ -24,7 +24,7 @@ The plan opens in your browser. Press **C** and click anything to comment on it,
 
 Markdown review works as it does upstream, and it's still the better choice when you're editing the words themselves.
 
-To remove it, run `npm rm -g @dbredvick/roughdraft` and delete `plan-in-roughdraft` from `~/.claude/skills` and `~/.agents/skills`.
+To remove it, run `npm rm -g @dbredvick/roughdraft` and delete `plans-and-options-in-roughdraft` from `~/.claude/skills` and `~/.agents/skills`.
 
 ## Upstream Roughdraft
 

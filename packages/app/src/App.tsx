@@ -94,7 +94,7 @@ export function shouldWarnBeforeUnload({
 }
 
 const AGENT_SETUP_PROMPT =
-  "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plan-in-roughdraft skill it adds and use it when I ask for a plan.";
+  "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plans-and-options-in-roughdraft skill it adds and use it when I ask for a plan.";
 const PREVIEW_DOCUMENT_PATH = "preview.md";
 const PREVIEW_INITIAL_MARKDOWN = [
   "# Live Preview",
