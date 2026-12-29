@@ -812,19 +812,17 @@
  * Below the breakpoint the shell falls back to a simple stacked column.
  */
 .review-layout-grid {
-  --review-layout-shift-x: 0px;
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-  transform: translateX(var(--review-layout-shift-x));
+  transform: translateX(0px);
 }
 
 @media (min-width: 1100px) {
   .review-layout-grid {
     display: grid;
     /* comments present: document on the left, fixed-width rail on the right */
-    --review-rail-width: 18rem;
-    grid-template-columns: minmax(0, 46.5rem) var(--review-rail-width);
+    grid-template-columns: minmax(0, 46.5rem) 18rem;
     justify-content: center;
     align-items: start;
     column-gap: 2rem;
@@ -832,7 +830,7 @@
 
   /* no comments: rail collapses to nothing and the document re-centers */
   .review-layout-grid.review-layout-grid--centered {
-    --review-rail-width: 0rem;
+    grid-template-columns: minmax(0, 46.5rem) 0rem;
     column-gap: 0rem;
   }
 

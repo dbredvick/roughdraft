@@ -11,6 +11,7 @@ import {
   openMarkdownFile,
   readProjectFile,
   removeMarkdownProject,
+  richTextEditor,
   writeProjectFile,
 } from "./helpers";
 
@@ -92,11 +93,19 @@ test.describe("stale writes", () => {
       "aria-label",
       "Save conflict",
     );
+    // A rich-text edit made while autosave is paused has no timer to flush it.
+    await page.getByTestId("document-editor-view-toggle").click();
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("revised");
     await page.getByTestId("file-conflict-action-overwrite").click();
 
     await expect
       .poll(() => readProjectFile(projectDir, "overwrite-conflict.md"))
-      .toContain("Local overwrite body.");
+      .toContain("{++revised++}");
+    expect(readProjectFile(projectDir, "overwrite-conflict.md")).toContain(
+      "Local overwrite body.",
+    );
     await expect(documentSaveStatus(page)).toHaveAttribute(
       "aria-label",
       "Saved",
