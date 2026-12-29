@@ -429,6 +429,8 @@ test.describe("CriticMarkup review flows", () => {
     const commentEditor = page.getByTestId("comment-banner-c1-editor");
     const expectHeadingAboveBox = () => expectAboveBox(heading, box);
 
+    // Focusing the editor can scroll back to the start of a long file.
+    await richTextEditor(page).focus();
     // At the bottom edge, where the comment box could cover it.
     await heading.evaluate((element) =>
       element.scrollIntoView({ block: "end" }),
@@ -839,6 +841,7 @@ test.describe("CriticMarkup review flows", () => {
           ).toBeLessThanOrEqual(visibleHeight);
         }).toPass({ timeout: 5_000 });
 
+      await richTextEditor(page).focus();
       await target.evaluate((element) =>
         element.scrollIntoView({ block: "center" }),
       );
@@ -1149,11 +1152,21 @@ test.describe("CriticMarkup review flows", () => {
     await target.hover();
     return () => [page.mouse.down(), page.mouse.up()];
   };
+  // Playwright can scroll a moving button under the pointer while trying to
+  // hover it. Measure and point at the menu once it has zoomed to full size.
+  async function settledSelectionMenu(page: Page) {
+    const menu = page.getByTestId("selection-menu");
+    await expect(menu).toBeVisible();
+    await menu.evaluate(async (element) => {
+      await Promise.allSettled(element.getAnimations().map((a) => a.finished));
+    });
+    return menu;
+  }
+
   const selectHeading = async (page: Page) => {
     await selectRichText(page, "Release plan");
-    const button = page.getByTestId("selection-menu-action-comment");
-    await expect(button).toBeVisible();
-    return button;
+    const menu = await settledSelectionMenu(page);
+    return menu.getByTestId("selection-menu-action-comment");
   };
   const waysToComment: {
     name: string;
@@ -1393,6 +1406,37 @@ test.describe("CriticMarkup review flows", () => {
       centeredLeft,
       openLeft,
       closedLeft,
+    });
+  });
+
+  test.describe("phone selection menu", () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+    test("stays on screen and saves a replacement for a short heading @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        "plan.md",
+        "# Plan\n\n## Section 20\n",
+      );
+      await openMarkdownFile(page, filePath);
+      await selectRichText(page, "Section 20");
+
+      const menu = await settledSelectionMenu(page);
+      logE2eEvent("selection-menu.phone", {
+        bounds: await menu.boundingBox(),
+        viewport: page.viewportSize(),
+      });
+      await expect(menu).toBeInViewport({ ratio: 1 });
+      await menu.getByTestId("selection-menu-action-suggest-replacement").tap();
+      const dock = page.getByTestId("document-comment-fallback");
+      await expect(dock.getByTestId("draft-suggestion-editor")).toBeFocused();
+      await page.keyboard.type("Next steps");
+      await dock.getByTestId("draft-suggestion-action-apply").tap();
+      await expect
+        .poll(() => readProjectFile(projectDir, "plan.md"))
+        .toContain("## {~~Section 20~>Next steps~~}");
     });
   });
 

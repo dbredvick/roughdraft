@@ -193,7 +193,8 @@ comments:
 | Document | Review handoff error | Force handoff API error | `review-handoff-status` | Popover title: `Could not notify agent`. |
 | Remote | Connected banner | Open with `?session=<id>&token=<token>` and remote capability enabled | `role=status`, `aria-label="Remote session connected"` | Requires remote backend support in `/api/status`. |
 | Remote | Disconnected banner | Drop remote session connection | `role=alert`, `aria-label="Remote session disconnected"` | Best captured with backend mocking. |
-| Editor | Selection menu | Select text in rich editor | `selection-menu` | Capture formatting buttons and comment/suggestion actions. |
+| Editor | Selection menu | Select text in rich editor | `selection-menu` | Capture formatting buttons and Comment on a wide desktop. |
+| Editor | Phone selection menu | At 390 px, select a short heading such as “Section 20” at the left edge | `selection-menu`, `selection-menu-action-suggest-replacement` | Capture all seven formatting buttons, Comment and Suggest. On iPhone, include the native selection menu and keyboard. Tap Suggest and capture the replacement draft. |
 | Editor | Selection menu on suggestion | Select existing suggestion text | `selection-menu-action-accept-suggestion`, `selection-menu-action-reject-suggestion` | Requires review fixture. |
 | Editor | Link popover | Click a link or choose Link from selection menu | `link-popover`, `link-url-input`, `link-action-open`, `link-action-delete` | Use the plain fixture link, then the linked code and the linked badge. Linked code takes the link color, and the badge stays inside its line. |
 | Editor | Context menu | Right-click a selected word in a link | `editor-context-menu` | The word stays selected and the link popover stays closed. Paste is available in Suggesting and Editing. Paste Markdown is available only in Editing. Both are disabled in Viewing. |

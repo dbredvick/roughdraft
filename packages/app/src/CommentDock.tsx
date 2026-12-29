@@ -71,16 +71,21 @@ export function CommentDock({
       );
     };
 
-    const stayAboveKeyboard = () => {
+    const updateKeyboardInset = () => {
       // Zooming in also shrinks the visible area, without a keyboard.
       const hidden =
         viewport && viewport.scale === 1
           ? window.innerHeight - viewport.height - viewport.offsetTop
           : 0;
       dock.style.setProperty("--keyboard", `${Math.max(0, hidden)}px`);
+    };
+    const stayAboveKeyboard = () => {
+      updateKeyboardInset();
       keepTextClear();
     };
 
+    // A touch selection can open the keyboard before the dock mounts.
+    updateKeyboardInset();
     const observer = new ResizeObserver(keepTextClear);
     observer.observe(box);
     viewport?.addEventListener("resize", stayAboveKeyboard);
@@ -100,7 +105,7 @@ export function CommentDock({
     <div
       ref={dockRef}
       className={cn(
-        "pointer-events-none sticky -bottom-5 z-40 -mx-5 -mt-24 -mb-5 flex h-[calc(var(--box)+var(--keyboard))] items-end pb-(--keyboard) [--box:min(24rem,50svh-var(--keyboard)/2)] [--keyboard:0px] sm:mx-0",
+        "pointer-events-none sticky -bottom-5 pointer-coarse:bottom-3 z-40 -mx-5 -mt-24 -mb-5 flex h-[calc(var(--box)+var(--keyboard))] items-end pb-(--keyboard) [--box:min(24rem,50svh-var(--keyboard)/2)] [--keyboard:0px] sm:mx-0",
         className,
       )}
     >
