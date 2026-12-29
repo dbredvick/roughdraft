@@ -120,7 +120,7 @@ Agents can watch that handoff directly:
 roughdraft open ./path/to/my-essay/draft.md --json
 ```
 
-`roughdraft open` starts or reuses the local server, opens the document, registers a fresh watcher, blocks until the next `review.completed` event, then prints event JSON with the document path, file version, feedback counts, and any optional `overallComment` you submit at handoff. By default there is no watch timeout; pass `--timeout <seconds>` when you want one. Use `--no-watch` when you only want to open the document and return immediately. If no watcher is active when you click **Done Reviewing**, Roughdraft shows a fallback prompt you can copy into the agent. Overall comments are written to Markdown as document-level YAML endmatter comments before the handoff event is emitted, so Markdown remains the durable source of truth.
+`roughdraft open` starts or reuses the local server, opens the document, registers a fresh watcher, blocks until the next `review.completed` event, then prints event JSON with the document path, file version, feedback counts, any optional `overallComment` you submit at handoff, and `feedback`: every open comment, reply and suggested change, with its id, text and line. Without `--json`, the command prints that feedback as text. By default there is no watch timeout; pass `--timeout <seconds>` when you want one. Use `--no-watch` when you only want to open the document and return immediately. If no watcher is active when you click **Done Reviewing**, Roughdraft shows a fallback prompt you can copy into the agent. Overall comments are written to Markdown as document-level YAML endmatter comments before the handoff event is emitted, so Markdown remains the durable source of truth.
 
 After a review, an agent can answer the comments in a Markdown or HTML file from the shell:
 
@@ -390,6 +390,16 @@ Inline code stays literal: `{==not a comment==}`.
 ```text
 {++not a suggestion++}
 ```
+````
+
+So a comment on code goes just below the code block, with the code it's about in `quote`. Commenting leaves the code as it was:
+
+````markdown
+```ts
+const limit = 5;
+```
+
+{>>Why five?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z" quote="limit = 5"}
 ````
 
 This matters because the main workflow is often:

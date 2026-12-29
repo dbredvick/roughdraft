@@ -15,6 +15,7 @@ import {
   updateHtmlReview,
 } from "./html-review.js";
 import {
+  openMarkdownFeedback,
   replyInMarkdownFile,
   resolveInMarkdownFile,
 } from "./markdown-review.js";
@@ -81,7 +82,7 @@ const tools: ToolDefinition[] = [
   {
     name: "roughdraft_watch_review_events",
     description:
-      "Block until Roughdraft receives Done Reviewing for a Markdown file or HTML artifact. Overall handoff comments are persisted before the event is emitted (YAML endmatter for Markdown, a whole-page comment for HTML). HTML events include `feedback`: the open comments with their elements (and `element.quote` for comments on selected words). Omit timeoutSeconds to wait indefinitely. Writing a plan? Plans are HTML artifacts unless the user asks for Markdown; run `roughdraft help plan` for how to write one that comments can follow across rewrites.",
+      "Block until Roughdraft receives Done Reviewing for a Markdown file or HTML artifact. Overall handoff comments are persisted before the event is emitted (YAML endmatter for Markdown, a whole-page comment for HTML). Events include `feedback`: for Markdown, the open comments, replies and suggestions in document order (the same items as roughdraft_get_pending_feedback); for HTML, the open comments with their elements (and `element.quote` for comments on selected words). Omit timeoutSeconds to wait indefinitely. Writing a plan? Plans are HTML artifacts unless the user asks for Markdown; run `roughdraft help plan` for how to write one that comments can follow across rewrites.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -286,7 +287,7 @@ export async function callTool(
     const index = extractRoughdraftReviewIndex(markdown);
     return {
       documentPath,
-      items: index.items.filter((item) => item.status !== "resolved"),
+      items: openMarkdownFeedback(index),
       diagnostics: index.diagnostics,
       summary: index.summary,
     };

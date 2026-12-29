@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import { runCli } from "../../server/src/cli";
+import { callTool } from "../../server/src/mcp";
 import {
   createMarkdownProject,
   logE2eEvent,
@@ -18,6 +19,8 @@ import {
   richTextPoint,
   writeProjectFile,
 } from "./helpers";
+
+const apiPort = Number(process.env.API_PORT ?? 4317);
 
 /** The whole of `text` can be read above the box docked in a narrow window. */
 function expectAboveBox(text: Locator, box: Locator) {
@@ -1142,10 +1145,176 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 
+  test("tells the agent about a comment on a word in a code block and leaves the code alone @smoke", async ({
+    page,
+  }) => {
+    const codeFence = [
+      "```ts",
+      "const retries = 3;",
+      "const delay = 500;",
+      "run(retries, delay);",
+      "```",
+    ].join("\n");
+    const literalExample = [
+      "```text",
+      "{==example==}{>>comment<<}{#c1}",
+      "```",
+    ].join("\n");
+    const filePath = writeProjectFile(
+      projectDir,
+      "code-comment.md",
+      [
+        "# Retry Policy",
+        "",
+        codeFence,
+        "",
+        literalExample,
+        "",
+        "That is the whole policy.",
+        "",
+      ].join("\n"),
+    );
+
+    await openMarkdownFile(page, filePath);
+    await selectRichText(page, "const");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why const?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "code-comment.md"))
+      .toContain("Why const?");
+
+    const saved = readProjectFile(projectDir, "code-comment.md");
+    expect.soft(saved).toContain(codeFence);
+    expect.soft(saved).toContain(literalExample);
+    expect
+      .soft(
+        await callTool(
+          "roughdraft_get_pending_feedback",
+          { documentPath: filePath },
+          process.env,
+          fetch,
+        ),
+      )
+      .toMatchObject({
+        items: [
+          {
+            id: "c1",
+            kind: "comment",
+            text: "Why const?",
+            anchorText: "const",
+            anchorLine: 4,
+          },
+        ],
+      });
+
+    // The command an agent waits on prints it when the review is sent.
+    const stateFile = writeProjectFile(
+      projectDir,
+      "server.json",
+      JSON.stringify({
+        port: apiPort,
+        pid: process.pid,
+        startedAt: at,
+        url: `http://127.0.0.1:${apiPort}`,
+      }),
+    );
+    const printed: string[] = [];
+    const waiting = runCli(["watch", filePath, "--timeout", "15"], {
+      env: { ...process.env, ROUGHDRAFT_STATE_FILE: stateFile },
+      log: (message) => printed.push(message),
+      spawnServerProcess: () => Promise.reject(new Error("No server to reuse")),
+    });
+    await expect(page.getByTestId("review-handoff-button")).toBeVisible();
+    await page.getByTestId("review-handoff-button").click();
+    expect(await waiting).toBe(0);
+    expect(printed.join("\n")).toContain(
+      'Open feedback:\nc1  "const" (line 4)\n    user: Why const?',
+    );
+    expect(printed.join("\n")).not.toContain("example");
+    expect(readProjectFile(projectDir, "code-comment.md")).toBe(saved);
+
+    // The agent's answer shows up on the code without a reload.
+    await runCli(["reply", filePath, "c1", "It never changes."]);
+    const thread = page.getByTestId("comment-thread-c1");
+    await expect(thread).toContainText("It never changes.");
+    expect(readProjectFile(projectDir, "code-comment.md")).toContain(codeFence);
+
+    await page.reload();
+
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Why const?",
+    );
+    const anchors = richTextEditor(page).locator(
+      ".comment-anchor[data-comment-ids]",
+    );
+    await expect(anchors).toHaveCount(1);
+    await expect(anchors).toHaveText("const");
+  });
+
+  test("moves an old comment out of a code block only when the reader says it is one @smoke", async ({
+    page,
+  }) => {
+    const oldComment = `{==const==}{>>Why const?<<}{id="c1" by="user" at="${at}"}`;
+    const example = `\`\`\`text\n{==word==}{>>Your comment<<}{id="c2" by="user" at="${at}"}\n\`\`\``;
+    // Markdown examples are never offered, even one that shares an id.
+    const sameId = `\`\`\`markdown\n{==example==}{>>Example only<<}{id="c1" by="user" at="${at}"}\n\`\`\``;
+    const source = `# Guide\n\n${sameId}\n\n\`\`\`ts\n${oldComment} limit = 5;\n\`\`\`\n\nWrite comments like this:\n\n${example}\n`;
+    const filePath = writeProjectFile(projectDir, "guide.md", source);
+    const read = () => readProjectFile(projectDir, "guide.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const notice = page.getByTestId("comments-in-code");
+    await expect(notice).toContainText("Why const?");
+    await expect(notice).toContainText("Your comment");
+    await expect(notice).not.toContainText("Example only");
+    await expect(page.getByTestId("document-review-rail")).toBeHidden();
+
+    // Moving reloads the document, so it waits for a comment being written.
+    const move = page.getByTestId("comment-in-code-c1-move");
+    await selectRichText(page, "Write comments");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await expect(move).toBeDisabled();
+    await expect(page.getByTestId("comments-in-code-draft-hint")).toBeVisible();
+    await page.getByTestId("comment-rail-c3-editor").fill("Shorten this.");
+    await page.getByTestId("comment-rail-c3-action-save").click();
+    await expect.poll(read).toContain("Shorten this.");
+    expect(read()).toContain(oldComment);
+    expect(read()).toContain(example);
+
+    // Typing just before the move isn't saved yet, and has to survive it.
+    await richTextEditor(page).getByRole("heading", { name: "Guide" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" to comments");
+    await move.click();
+
+    await expect(page.getByTestId("comment-thread-c1")).toContainText(
+      "Why const?",
+    );
+    await expect.poll(read).toContain("```ts\nconst limit = 5;\n```");
+    expect(read()).toContain(example);
+    expect(read()).toContain(sameId);
+    expect(read()).toContain("# Guide {++to comments++}");
+    expect(extractRoughdraftReviewIndex(read()).items).toMatchObject([
+      { id: "s1", kind: "suggestion" },
+      { id: "c1", text: "Why const?", anchorText: "const" },
+      { id: "c3", text: "Shorten this." },
+    ]);
+
+    await page.getByTestId("comments-in-code-dismiss").click();
+    await expect(notice).toBeHidden();
+    expect(read()).toContain(example);
+  });
+
   // Each way in leaves the pointer or focus ready, then returns the last step.
   const comment = {
     source: "# Release plan\n\nShip it on Friday.\n",
     saved: "# {==Release plan==}{>>Whose?<<}\n\nShip it on Friday.\n",
+  };
+  const commentOnCode = {
+    source: "```text\nRelease plan\n```\n\nShip it on Friday.\n",
+    saved: "```text\nRelease plan\n```\n\n{>>Whose?<<}\n\nShip it on Friday.\n",
   };
   const reply = {
     source: `# Release plan\n\n{==Ship it==}{>>When?<<}{id="c1" by="AI" at="2026-12-28T10:00:00.000Z"} on Friday.\n`,
@@ -1176,7 +1345,7 @@ test.describe("CriticMarkup review flows", () => {
     return menu;
   }
 
-  const selectHeading = async (page: Page) => {
+  const selectPlan = async (page: Page) => {
     await selectRichText(page, "Release plan");
     const menu = await settledSelectionMenu(page);
     return menu.getByTestId("selection-menu-action-comment");
@@ -1190,24 +1359,29 @@ test.describe("CriticMarkup review flows", () => {
     {
       name: "the Comment button",
       doc: comment,
-      prepare: async (page) => pointAt(page, await selectHeading(page)),
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
     },
     {
       name: "the Comment button in a narrow window",
       doc: comment,
       width: 390,
-      prepare: async (page) => pointAt(page, await selectHeading(page)),
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
     },
     {
       name: "the Comment button on a suggestion",
       doc: commentOnSuggestion,
-      prepare: async (page) => pointAt(page, await selectHeading(page)),
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
+    },
+    {
+      name: "the Comment button on code",
+      doc: commentOnCode,
+      prepare: async (page) => pointAt(page, await selectPlan(page)),
     },
     {
       name: "the comment keyboard shortcut",
       doc: comment,
       prepare: async (page) => {
-        await selectHeading(page);
+        await selectPlan(page);
         const modifier = await page.evaluate(() => {
           const { userAgentData } = navigator as Navigator & {
             userAgentData?: { platform: string };
@@ -1230,7 +1404,7 @@ test.describe("CriticMarkup review flows", () => {
       name: "the right-click menu",
       doc: comment,
       prepare: async (page) => {
-        await selectHeading(page);
+        await selectPlan(page);
         await richTextEditor(page)
           .getByRole("heading")
           .click({ button: "right", position: { x: 20, y: 15 } });
