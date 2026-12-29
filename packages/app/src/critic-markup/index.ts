@@ -1053,6 +1053,24 @@ function renderCriticCodeBlock(
   return `<pre><code${classAttr}>${content}</code></pre>\n`;
 }
 
+/** Whether a suggestion is all there is, apart from the spaces around it. */
+function holdsOneSuggestion(element: HTMLElement): boolean {
+  const [first, second, ...rest] = [...element.childNodes].filter(
+    (node) => !(node instanceof Text && /^[ \t\r\n]*$/.test(node.data)),
+  );
+  if (!(first instanceof HTMLElement) || rest.length > 0) return false;
+
+  const change = getElementChangeAttrs(first);
+  if (!change) return false;
+  if (!second) return true;
+
+  return (
+    change.kind === "substitution-old" &&
+    second instanceof HTMLElement &&
+    isPairedSubstitutionElement(second, "substitution-new", change.changeId)
+  );
+}
+
 function addCriticCommentRule(
   service: TurndownService,
   comments: Map<string, CriticComment>,
@@ -1077,20 +1095,6 @@ function addCriticCommentRule(
         return content;
       }
 
-      const criticChangeElement = (node as HTMLElement).querySelector(
-        "span[data-critic-change-kind]",
-      );
-      if (criticChangeElement instanceof HTMLElement) {
-        return serializeCriticChangeElement(
-          service,
-          criticChangeElement,
-          service.turndown(criticChangeElement.innerHTML).trim(),
-          comments,
-          commentIds,
-          useEndmatter,
-        );
-      }
-
       const commentBlocks = serializeCommentBlocks(
         commentIds,
         comments,
@@ -1098,6 +1102,10 @@ function addCriticCommentRule(
       );
       if (content === unanchoredCommentSentinel) return commentBlocks;
       if (!commentBlocks) return content;
+      // A comment on a suggestion follows it directly, with no highlight.
+      if (holdsOneSuggestion(node as HTMLElement)) {
+        return `${content}${commentBlocks}`;
+      }
 
       return `{==${content}==}${commentBlocks}`;
     },
@@ -1195,61 +1203,26 @@ function isPairedSubstitutionElement(
   );
 }
 
-function getElementCommentIds(element: HTMLElement): string[] {
-  const commentIdsText = element.getAttribute("data-comment-ids");
-  if (!commentIdsText) return [];
-
-  try {
-    const parsed = JSON.parse(commentIdsText) as unknown;
-    return Array.isArray(parsed)
-      ? parsed.filter((id): id is string => typeof id === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function getChangeCommentBlocks(
-  element: HTMLElement,
-  comments: Map<string, CriticComment>,
-  extraCommentIds: string[] = [],
-  useEndmatter = false,
-) {
-  return serializeCommentBlocks(
-    [...new Set([...getElementCommentIds(element), ...extraCommentIds])],
-    comments,
-    useEndmatter,
-  );
-}
-
 function serializeCriticChangeElement(
   service: TurndownService,
   element: HTMLElement,
   content: string,
-  comments: Map<string, CriticComment>,
-  extraCommentIds: string[] = [],
   useEndmatter = false,
 ) {
   const change = getElementChangeAttrs(element);
 
   if (!change) return content;
 
-  const commentBlocks = getChangeCommentBlocks(
-    element,
-    comments,
-    extraCommentIds,
-    useEndmatter,
-  );
   const metadata = useEndmatter
     ? `{#${change.changeId}}`
     : serializeChangeMetadata(change);
 
   if (change.kind === "addition") {
-    return `{++${content}++}${metadata}${commentBlocks}`;
+    return `{++${content}++}${metadata}`;
   }
 
   if (change.kind === "deletion") {
-    return `{--${content}--}${metadata}${commentBlocks}`;
+    return `{--${content}--}${metadata}`;
   }
 
   if (change.kind === "substitution-new") {
@@ -1266,7 +1239,7 @@ function serializeCriticChangeElement(
                 ...change,
                 kind: "addition",
               })
-        }${commentBlocks}`;
+        }`;
   }
 
   const nextElement = element.nextElementSibling;
@@ -1280,7 +1253,7 @@ function serializeCriticChangeElement(
     )
   ) {
     const replacement = service.turndown(nextElement.innerHTML).trim();
-    return `{~~${content}~>${replacement}~~}${metadata}${commentBlocks}`;
+    return `{~~${content}~>${replacement}~~}${metadata}`;
   }
 
   return `{--${content}--}${
@@ -1290,14 +1263,10 @@ function serializeCriticChangeElement(
           ...change,
           kind: "deletion",
         })
-  }${commentBlocks}`;
+  }`;
 }
 
-function addCriticChangeRule(
-  service: TurndownService,
-  comments: Map<string, CriticComment>,
-  useEndmatter = false,
-) {
+function addCriticChangeRule(service: TurndownService, useEndmatter = false) {
   service.addRule("criticChange", {
     filter: (node) =>
       node.nodeName === "SPAN" &&
@@ -1308,8 +1277,6 @@ function addCriticChangeRule(
         service,
         element,
         content,
-        comments,
-        [],
         useEndmatter,
       );
     },
@@ -1671,7 +1638,7 @@ export function editorStateToCriticBody(
   const html = generateHTML(convertMarkdownEscapes(doc, "source"), extensions);
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
-  addCriticChangeRule(service, comments, useEndmatter);
+  addCriticChangeRule(service, useEndmatter);
   addCriticCodeBlockRule(service);
   return normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`);
 }

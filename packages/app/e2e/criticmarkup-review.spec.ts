@@ -435,6 +435,49 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 
+  test("keeps the whole sentence when a comment covers it and a suggestion in it @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "comment-over-suggestion.md",
+      "Use one three.\n",
+    );
+    const read = () =>
+      readProjectFile(projectDir, "comment-over-suggestion.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    const commentButton = page.getByTestId("selection-menu-action-comment");
+    // The menu shows once the editor has the selection, so the caret that
+    // follows it is in the right place.
+    await selectRichText(page, "one ");
+    await expect(commentButton).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(commentButton).toBeHidden();
+    // Documents open in suggesting mode, so typing lands as an insertion.
+    await page.keyboard.type("two ");
+    await expect.poll(read).toContain("{++two++}");
+
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Shift+End");
+    await commentButton.click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why these?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect.poll(read).toContain("{>>Why these?<<}");
+
+    const metadata = /\{id="(?:s1|c1)" by="user" at="[^"]+"\}/g;
+    expect(read().replace(metadata, "")).toBe(
+      "{==Use one {++two++} three.==}{>>Why these?<<}\n",
+    );
+
+    await page.reload();
+    await expect(editor).toHaveText("Use one two three.");
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Why these?",
+    );
+  });
+
   test("animates the document layout when the review rail appears and disappears @smoke", async ({
     page,
   }) => {
