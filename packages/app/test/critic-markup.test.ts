@@ -1652,7 +1652,7 @@ comments:
       [
         "a paragraph between numbered lists inside an item",
         `- Top\n\n  1. One\n\n  ${gone}\n\n  10. Ten\n`,
-        "- Top\n\n  1. One\n  10) Ten\n",
+        "- Top\n\n  1. One\n\n  10) Ten\n",
       ],
       [
         "an item's first paragraph but not the rest of it",
