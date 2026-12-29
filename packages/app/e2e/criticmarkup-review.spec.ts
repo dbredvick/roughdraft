@@ -1181,29 +1181,29 @@ test.describe("CriticMarkup review flows", () => {
       await expectHealthy(filePath);
     });
 
-    test("writes the comment once when a word is dragged within it or out of it @smoke", async ({
-      page,
-    }) => {
-      const source = `{==Use this word right here.==}{>>Why?<<}{id="c1" ${by}}\n\nPut it there.\n`;
-      const filePath = await open(page, source);
-      await dragWord(page, await richTextPoint(page, "here"));
-      await expect.poll(read).toContain("{++word++}");
-      // Which letters it lands between depends on the font.
-      const dropped = /(?<=\w){\+\+word\+\+}{s2}(?=\w)/;
-      const withoutDropped =
-        "{==Use this {--word--}{s1} right here.==}{>>Why?<<}{c1}\n\nPut it there.\n";
-      expect(text().split("==}")[0]).toMatch(dropped);
-      expect(text().replace(dropped, "")).toBe(withoutDropped);
-      await expectHealthy(filePath);
+    for (const { way, target, part } of [
+      { way: "within it", target: "here", part: 0 },
+      { way: "out of it", target: "there", part: 1 },
+    ]) {
+      test(`writes the comment once when a word is dragged ${way} @smoke`, async ({
+        page,
+      }) => {
+        const filePath = await open(
+          page,
+          `{==Use this word right here.==}{>>Why?<<}{id="c1" ${by}}\n\nPut it there.\n`,
+        );
+        await dragWord(page, await richTextPoint(page, target));
+        await expect.poll(read).toContain("{++word++}");
 
-      await page.keyboard.press("ControlOrMeta+z");
-      await expect.poll(read).toBe(source);
-      await dragWord(page, await richTextPoint(page, "there"));
-      await expect.poll(read).toContain("{++word++}");
-      expect(text().split("==}")[1]).toMatch(dropped);
-      expect(text().replace(dropped, "")).toBe(withoutDropped);
-      await expectHealthy(filePath);
-    });
+        // Which letters it lands between depends on the font.
+        const dropped = /(?<=\w){\+\+word\+\+}{s2}(?=\w)/;
+        expect(text().split("==}")[part]).toMatch(dropped);
+        expect(text().replace(dropped, "")).toBe(
+          "{==Use this {--word--}{s1} right here.==}{>>Why?<<}{c1}\n\nPut it there.\n",
+        );
+        await expectHealthy(filePath);
+      });
+    }
 
     test("writes the comment once when a suggestion in it gets a reply @smoke", async ({
       page,

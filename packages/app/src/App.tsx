@@ -1520,6 +1520,8 @@ export function App() {
   const documentDirtyRef = useRef(false);
   const documentSaveStateRef = useRef<DocumentSaveState>("saved");
   const documentDraftContentRef = useRef<string | null>(null);
+  const ownVersionsRef = useRef(new Set<string>());
+  const pendingWriteRef = useRef<Promise<void> | null>(null);
 
   backendRef.current = backend;
   documentPageRef.current = documentPage;
@@ -1536,6 +1538,32 @@ export function App() {
       documentDraftContentRef.current = nextDocument.content;
     }
   }, []);
+
+  /** Saves the file, and remembers the version so its notice isn't news. */
+  const writeDocument = useCallback(
+    async (path: string, content: string, expectedVersion?: string) => {
+      const write = backendRef.current?.saveMarkdownFile(
+        path,
+        content,
+        expectedVersion,
+      );
+      const settled = Promise.resolve(write)
+        .then(
+          (saved) => {
+            if (saved?.version) ownVersionsRef.current.add(saved.version);
+          },
+          () => {},
+        )
+        .finally(() => {
+          if (pendingWriteRef.current === settled) {
+            pendingWriteRef.current = null;
+          }
+        });
+      pendingWriteRef.current = settled;
+      return write;
+    },
+    [],
+  );
 
   const loadDocument = useCallback(
     async (nextBackend: StorageBackend, relativePath: string) => {
@@ -1708,7 +1736,7 @@ export function App() {
 
       let savedDocument: Page | undefined;
       try {
-        savedDocument = await backendRef.current?.saveMarkdownFile(
+        savedDocument = await writeDocument(
           activeDocumentPath,
           content,
           expectedVersion,
@@ -1735,7 +1763,7 @@ export function App() {
       applyDocumentPage(nextDocument);
       setDocumentDiskChangeState("clean");
     },
-    [activeDocumentPath, applyDocumentPage],
+    [activeDocumentPath, applyDocumentPage, writeDocument],
   );
 
   const handleDocumentDirtyStateChange = useCallback((isDirty: boolean) => {
@@ -1804,10 +1832,7 @@ export function App() {
     const fallbackTitle =
       currentDocument.id.split("/").at(-1) || currentDocument.id;
     const title = firstLine.replace(/^#*\s*/, "") || fallbackTitle;
-    const savedDocument = (await currentBackend.saveMarkdownFile(
-      currentPath,
-      content,
-    )) ?? {
+    const savedDocument = (await writeDocument(currentPath, content)) ?? {
       ...currentDocument,
       content,
       title,
@@ -1820,7 +1845,7 @@ export function App() {
     setDocumentForceResetKey(
       `${currentPath}:${savedDocument.version ?? Date.now()}:overwrite`,
     );
-  }, [applyDocumentPage, handleDocumentSaveStateChange]);
+  }, [applyDocumentPage, handleDocumentSaveStateChange, writeDocument]);
 
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) => {
@@ -1839,7 +1864,7 @@ export function App() {
         currentDocument.id.split("/").at(-1) || currentDocument.id;
       const title = firstLine.replace(/^#*\s*/, "") || fallbackTitle;
 
-      const savedDocument = (await currentBackend.saveMarkdownFile(
+      const savedDocument = (await writeDocument(
         currentPath,
         content,
         expectedVersion,
@@ -1857,7 +1882,7 @@ export function App() {
         ? currentBackend.completeReview(currentPath, options)
         : { delivered: false };
     },
-    [applyDocumentPage],
+    [applyDocumentPage, writeDocument],
   );
 
   useEffect(() => {
@@ -1872,11 +1897,19 @@ export function App() {
     let disposed = false;
     const stopWatching = backend.watchMarkdownFile(
       activeDocumentPath,
-      (event) => {
-        if (disposed || event.path !== activeDocumentPath) return;
+      async (event) => {
+        if (event.path !== activeDocumentPath) return;
+
+        // The server can announce a save before it has answered it.
+        if (pendingWriteRef.current) await pendingWriteRef.current;
+        if (disposed) return;
 
         const currentDocument = documentPageRef.current;
-        if (event.version && currentDocument?.version === event.version) {
+        if (
+          event.version &&
+          (currentDocument?.version === event.version ||
+            ownVersionsRef.current.has(event.version))
+        ) {
           return;
         }
 

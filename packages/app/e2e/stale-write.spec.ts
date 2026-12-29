@@ -72,6 +72,48 @@ test.describe("stale writes", () => {
     });
   });
 
+  test("saves what is typed while a slow save is still being answered @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(projectDir, "slow.md", "Start.\n");
+    const read = () => readProjectFile(projectDir, "slow.md");
+    // The file is written straight away, but the reply is held until the
+    // server has also announced the change to the file.
+    let announced = () => {};
+    const announcement = new Promise<void>((resolve) => {
+      announced = resolve;
+    });
+    await page.routeWebSocket(/\/api\/markdown-file\/events/, (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        socket.send(message);
+        announced();
+      });
+    });
+    await page.route("**/api/markdown-file?*", async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      const response = await route.fetch();
+      await announcement;
+      // Typed once the announcement is in the page and the reply is not.
+      if (!read().includes("Second.")) {
+        await page.keyboard.type(" Second.");
+      }
+      await route.fulfill({ response });
+    });
+
+    await openMarkdownFile(page, filePath, "code");
+    await codeEditor(page).click();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type("First.");
+
+    await expect.poll(read).toContain("First. Second.");
+    await expect(documentSaveStatus(page)).toHaveAttribute(
+      "aria-label",
+      "Saved",
+    );
+    await expect(fileConflictNotice(page)).toHaveCount(0);
+  });
+
   test("overwrite after conflict marks the current draft saved", async ({
     page,
   }) => {
