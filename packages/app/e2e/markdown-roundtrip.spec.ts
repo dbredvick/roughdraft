@@ -216,6 +216,47 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("switching straight to code view includes the pending suggestion", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "switch.md",
+      "# Plan\n\n* Keep this bullet\n",
+    );
+    await openMarkdownFile(page, filePath, "rich-text");
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("draft");
+    await page.getByTestId("document-editor-view-toggle").click();
+
+    await expect(codeEditor(page)).toContainText("{++draft++}");
+    await expect(codeEditor(page)).toContainText("* Keep this bullet");
+    await expect
+      .poll(() => readProjectFile(projectDir, "switch.md"))
+      .toContain("{++draft++}");
+  });
+
+  test("leaving the page flushes a pending rich-text edit", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "leave.md",
+      "# Plan\n\nKeep this paragraph.\n",
+    );
+    await openMarkdownFile(page, filePath, "rich-text");
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("draft");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.goto("about:blank");
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "leave.md"))
+      .toContain("{++draft++}");
+  });
+
   test("save shortcut prevents browser default in rich-text and code modes", async ({
     page,
   }) => {

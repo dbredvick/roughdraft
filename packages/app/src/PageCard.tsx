@@ -1,4 +1,3 @@
-import type { JSONContent } from "@tiptap/core";
 import type { Mark as ProseMirrorMark } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
@@ -53,6 +52,7 @@ export type ManualSaveResult =
   | { status: "error"; error: unknown };
 
 export interface DocumentSaveController {
+  getMarkdown: () => string;
   flushSave: () => Promise<ManualSaveResult>;
 }
 
@@ -106,7 +106,7 @@ interface RichTextEditorSurfaceProps {
   layout: "default" | "embedded-demo";
   focusRequestKey: string | null;
   sourceMarkdown: string;
-  onMarkdownChange: (markdown: string) => void;
+  onMarkdownChange: (serialize: () => string) => void;
   interactionMode: DocumentInteractionMode;
   backend: StorageBackend;
   onEditorReady?: (editor: Editor | null) => void;
@@ -707,14 +707,12 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   }, [comments.size, criticChanges.length, onCommentRailPresenceChange]);
 
   const emitMarkdownChange = useCallback(
-    (doc?: JSONContent, nextComments?: Map<string, CriticComment>) => {
-      const currentEditor = editorRef.current;
-      const currentDoc = doc ?? currentEditor?.getJSON();
-      if (!currentDoc) return;
-
-      onMarkdownChange(
-        serializeEditor(currentDoc, nextComments ?? commentsRef.current),
-      );
+    (nextComments = commentsRef.current) => {
+      // Hold the immutable document and comments from this edit. Reading the
+      // live editor later could include an unsubmitted comment or a new file.
+      const doc = editorRef.current?.state.doc;
+      if (!doc) return;
+      onMarkdownChange(() => serializeEditor(doc.toJSON(), nextComments));
     },
     [onMarkdownChange, serializeEditor],
   );
@@ -1248,13 +1246,16 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           return true;
         },
       },
-      onUpdate: ({ editor: currentEditor }) => {
+      onUpdate: ({ transaction }) => {
         if (suppressNextMarkdownUpdateRef.current) {
           suppressNextMarkdownUpdateRef.current = false;
           return;
         }
 
-        emitMarkdownChange(currentEditor.getJSON());
+        // Tiptap can append its trailing paragraph on a selection-only
+        // transaction. Opening a file must not mark it dirty.
+        if (!transaction.docChanged) return;
+        emitMarkdownChange();
         refreshCriticChanges();
       },
     },
@@ -1544,7 +1545,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     });
 
     currentEditor.chain().focus().setCriticChange(change).run();
-    emitMarkdownChange(currentEditor.getJSON());
+    emitMarkdownChange();
     refreshCriticChanges();
   }, [emitMarkdownChange, refreshCriticChanges]);
 
@@ -1593,7 +1594,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         .run();
       setSelectedChangeId(change.changeId);
       setDraftSuggestion(null);
-      emitMarkdownChange(currentEditor.getJSON());
+      emitMarkdownChange();
       refreshCriticChanges();
       return;
     }
@@ -1624,7 +1625,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       .run();
     setSelectedChangeId(change.changeId);
     setDraftSuggestion(null);
-    emitMarkdownChange(currentEditor.getJSON());
+    emitMarkdownChange();
     refreshCriticChanges();
   }, [draftSuggestion, emitMarkdownChange, refreshCriticChanges]);
 
@@ -1665,7 +1666,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setNewCommentDraftIds((current) =>
         current.filter((currentCommentId) => currentCommentId !== commentId),
       );
-      emitMarkdownChange(undefined, nextComments);
+      emitMarkdownChange(nextComments);
     },
     [emitMarkdownChange],
   );
@@ -1769,7 +1770,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const nextComments = removeSuggestionComments(changeId, currentEditor);
       setSelectedChangeId((current) => (current === changeId ? null : current));
       setHoveredChangeId((current) => (current === changeId ? null : current));
-      emitMarkdownChange(currentEditor.getJSON(), nextComments);
+      emitMarkdownChange(nextComments);
       refreshCriticChanges();
     },
     [emitMarkdownChange, refreshCriticChanges, removeSuggestionComments],
@@ -1784,7 +1785,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const nextComments = removeSuggestionComments(changeId, currentEditor);
       setSelectedChangeId((current) => (current === changeId ? null : current));
       setHoveredChangeId((current) => (current === changeId ? null : current));
-      emitMarkdownChange(currentEditor.getJSON(), nextComments);
+      emitMarkdownChange(nextComments);
       refreshCriticChanges();
     },
     [emitMarkdownChange, refreshCriticChanges, removeSuggestionComments],
@@ -1874,7 +1875,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setNewCommentDraftIds((current) =>
         current.filter((commentId) => !deletedIds.has(commentId)),
       );
-      emitMarkdownChange(currentEditor.getJSON(), nextComments);
+      emitMarkdownChange(nextComments);
       requestAnimationFrame(() => {
         measureLayout();
       });
@@ -2205,7 +2206,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
 }: PageCardEditorSurfaceProps) {
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightSaveRef = useRef<Promise<ManualSaveResult> | null>(null);
-  const pendingMarkdownRef = useRef(page.content);
+  const pendingMarkdownRef = useRef<string | (() => string)>(page.content);
   const recentMarkdownRef = useRef<Set<string>>(new Set());
   const previousEditorViewModeRef = useRef<EditorViewMode>(editorViewMode);
   const lastAcceptedMarkdownRef = useRef(page.content);
@@ -2286,43 +2287,17 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     ],
   );
 
-  const scheduleSave = useCallback(
-    (nextMarkdown: string) => {
-      if (saveTimer.current) {
-        clearTimeout(saveTimer.current);
-        saveTimer.current = null;
-      }
+  const getMarkdown = useCallback(() => {
+    const pending = pendingMarkdownRef.current;
+    if (typeof pending === "string") return pending;
 
-      if (saveBlocked) {
-        onSaveStateChange(
-          nextMarkdown === lastAcceptedMarkdownRef.current
-            ? "saved"
-            : "unsaved",
-        );
-        return;
-      }
-
-      // The editor also reports changes that leave the file as it is, like the
-      // empty paragraph it keeps after a table, or an edit that was undone.
-      if (
-        nextMarkdown === lastAcceptedMarkdownRef.current &&
-        !inFlightSaveRef.current
-      ) {
-        onSaveStateChange("saved");
-        return;
-      }
-
-      onSaveStateChange("saving");
-      saveTimer.current = setTimeout(() => {
-        saveTimer.current = null;
-        inFlightSaveRef.current = performSave(nextMarkdown).finally(() => {
-          inFlightSaveRef.current = null;
-        });
-        void inFlightSaveRef.current;
-      }, 500);
-    },
-    [onSaveStateChange, performSave, saveBlocked],
-  );
+    const nextMarkdown = pending();
+    pendingMarkdownRef.current = nextMarkdown;
+    setMarkdown(nextMarkdown);
+    onLocalContentChange?.(nextMarkdown);
+    reportDirtyState(nextMarkdown !== lastAcceptedMarkdownRef.current);
+    return nextMarkdown;
+  }, [onLocalContentChange, reportDirtyState]);
 
   const flushSave = useCallback(async (): Promise<ManualSaveResult> => {
     if (saveTimer.current) {
@@ -2330,41 +2305,70 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       saveTimer.current = null;
     }
 
-    const currentMarkdown = pendingMarkdownRef.current;
+    // Serialize only the latest edit, after any previous write has supplied
+    // the version for this one. Shortcuts and autosave share the same queue.
+    while (inFlightSaveRef.current) {
+      const result = await inFlightSaveRef.current;
+      if (result.status !== "saved") return result;
+    }
 
-    if (
-      currentMarkdown === lastAcceptedMarkdownRef.current &&
-      !inFlightSaveRef.current
-    ) {
+    const nextMarkdown = getMarkdown();
+    if (nextMarkdown === lastAcceptedMarkdownRef.current) {
       onSaveStateChange("saved");
       return { status: "saved" };
     }
 
-    if (inFlightSaveRef.current) {
-      await inFlightSaveRef.current;
-      if (pendingMarkdownRef.current === lastAcceptedMarkdownRef.current) {
-        onSaveStateChange("saved");
-        return { status: "saved" };
-      }
-    }
-
-    return await performSave(pendingMarkdownRef.current);
-  }, [onSaveStateChange, performSave]);
+    inFlightSaveRef.current = performSave(nextMarkdown).finally(() => {
+      inFlightSaveRef.current = null;
+    });
+    return inFlightSaveRef.current;
+  }, [getMarkdown, onSaveStateChange, performSave]);
 
   useEffect(() => {
-    onSaveControllerChange?.({ flushSave });
+    onSaveControllerChange?.({ flushSave, getMarkdown });
     return () => onSaveControllerChange?.(null);
-  }, [flushSave, onSaveControllerChange]);
+  }, [flushSave, getMarkdown, onSaveControllerChange]);
 
   const handleMarkdownChange = useCallback(
-    (nextMarkdown: string) => {
-      pendingMarkdownRef.current = nextMarkdown;
-      setMarkdown(nextMarkdown);
-      onLocalContentChange?.(nextMarkdown);
-      reportDirtyState(nextMarkdown !== lastAcceptedMarkdownRef.current);
-      scheduleSave(nextMarkdown);
+    (change: string | (() => string)) => {
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
+      }
+
+      // The embedded demo mirrors edits in a live source pane.
+      const pending =
+        layout === "embedded-demo" && typeof change === "function"
+          ? change()
+          : change;
+      pendingMarkdownRef.current = pending;
+      if (typeof pending === "string") {
+        setMarkdown(pending);
+        onLocalContentChange?.(pending);
+      }
+
+      const dirty = pending !== lastAcceptedMarkdownRef.current;
+      reportDirtyState(dirty);
+      if (!dirty && !inFlightSaveRef.current) {
+        onSaveStateChange("saved");
+        return;
+      }
+      if (saveBlocked) {
+        onSaveStateChange("unsaved");
+        return;
+      }
+
+      onSaveStateChange("saving");
+      saveTimer.current = setTimeout(() => void flushSave(), 500);
     },
-    [onLocalContentChange, reportDirtyState, scheduleSave],
+    [
+      flushSave,
+      layout,
+      onLocalContentChange,
+      onSaveStateChange,
+      reportDirtyState,
+      saveBlocked,
+    ],
   );
 
   useEffect(() => {
@@ -2380,24 +2384,19 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     if (recentMarkdownRef.current.has(page.content)) {
       recentMarkdownRef.current.delete(page.content);
       lastAcceptedMarkdownRef.current = page.content;
-      pendingMarkdownRef.current = markdown;
-      reportDirtyState(markdown !== page.content);
+      reportDirtyState(pendingMarkdownRef.current !== page.content);
       return;
     }
 
-    if (localDirtyRef.current && markdown !== page.content) {
-      return;
-    }
-
-    if (markdown === page.content) {
+    // Only incoming content can replace the editor. Publishing the local
+    // Markdown may render before the parent echoes a successful save.
+    if (pendingMarkdownRef.current === page.content) {
       lastAcceptedMarkdownRef.current = page.content;
-      pendingMarkdownRef.current = page.content;
       reportDirtyState(false);
-      return;
+    } else if (!localDirtyRef.current) {
+      acceptMarkdown(page.content);
     }
-
-    acceptMarkdown(page.content);
-  }, [acceptMarkdown, forceResetKey, markdown, page.content, reportDirtyState]);
+  }, [acceptMarkdown, forceResetKey, page.content, reportDirtyState]);
 
   useEffect(() => {
     if (!saveBlocked || !saveTimer.current) return;
@@ -2423,6 +2422,23 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   }, [editorViewMode, markdown]);
 
   useEffect(() => {
+    const flushPending = () => {
+      if (saveTimer.current) void flushSave();
+    };
+    const handleVisibility = () => {
+      if (document.hidden) flushPending();
+    };
+    window.addEventListener("beforeunload", flushPending);
+    window.addEventListener("pagehide", flushPending);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("beforeunload", flushPending);
+      window.removeEventListener("pagehide", flushPending);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [flushSave]);
+
+  useEffect(() => {
     return () => {
       if (saveTimer.current) {
         clearTimeout(saveTimer.current);
@@ -2431,8 +2447,8 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   }, []);
 
   const hasCommentRailSpace = useMemo(
-    () => criticMarkdownHasReviewRail(markdown),
-    [markdown],
+    () => editorViewMode === "code" && criticMarkdownHasReviewRail(markdown),
+    [editorViewMode, markdown],
   );
 
   useEffect(() => {
@@ -2452,22 +2468,15 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     );
   }
 
-  const effectiveRichTextSourceMarkdown =
-    !localDirtyRef.current &&
-    !recentMarkdownRef.current.has(page.content) &&
-    markdown !== page.content
-      ? page.content
-      : richTextSourceMarkdown;
-
   return (
     <RichTextEditorSurface
-      key={`${page.id}:${richTextSourceVersion}:${effectiveRichTextSourceMarkdown}`}
+      key={`${page.id}:${richTextSourceVersion}`}
       page={page}
       activeDocumentPath={activeDocumentPath}
       selected={selected}
       layout={layout}
       focusRequestKey={focusRequestKey}
-      sourceMarkdown={effectiveRichTextSourceMarkdown}
+      sourceMarkdown={richTextSourceMarkdown}
       onMarkdownChange={handleMarkdownChange}
       interactionMode={interactionMode}
       onCommentRailPresenceChange={onCommentRailPresenceChange}

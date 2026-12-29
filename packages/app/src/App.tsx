@@ -1727,8 +1727,9 @@ export function App() {
         version: expectedVersion,
       };
 
+      // The editor may already have a newer draft when this save returns.
+      // It reports whether the acknowledged version is still current.
       applyDocumentPage(nextDocument);
-      documentDirtyRef.current = false;
       setDocumentDiskChangeState("clean");
     },
     [activeDocumentPath, applyDocumentPage],

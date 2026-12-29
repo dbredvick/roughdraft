@@ -327,7 +327,7 @@ export function DocumentWorkspace({
   const [documentInteractionMode, setDocumentInteractionMode] =
     useState<DocumentInteractionMode>("suggesting");
   const [saveState, setSaveState] = useState<DocumentSaveState>("saved");
-  const [fileCopyMenuOpen, setFileCopyMenuOpen] = useState(false);
+  const [fileCopyMarkdown, setFileCopyMarkdown] = useState<string | null>(null);
   const [copiedFileAction, setCopiedFileAction] =
     useState<FileCopyAction | null>(null);
   const [documentChangedSinceOpen, setDocumentChangedSinceOpen] =
@@ -433,7 +433,7 @@ export function DocumentWorkspace({
 
   const handleCopyFileMenuAction = useCallback(
     async (action: FileCopyAction) => {
-      if (!documentPage) return;
+      if (fileCopyMarkdown === null) return;
 
       const copyTextByAction: Record<
         Exclude<FileCopyAction, "rich-text">,
@@ -441,12 +441,12 @@ export function DocumentWorkspace({
       > = {
         path: documentCopyPath ?? activeDocumentPath ?? documentFilenameLabel,
         filename: documentFilenameLabel,
-        markdown: documentPage.content,
+        markdown: fileCopyMarkdown,
       };
 
       try {
         if (action === "rich-text") {
-          await writeRichTextToClipboard(documentPage.content);
+          await writeRichTextToClipboard(fileCopyMarkdown);
         } else {
           await writePlainTextToClipboard(copyTextByAction[action]);
         }
@@ -463,7 +463,12 @@ export function DocumentWorkspace({
         console.error("Failed to copy document data:", error);
       }
     },
-    [activeDocumentPath, documentCopyPath, documentFilenameLabel, documentPage],
+    [
+      activeDocumentPath,
+      documentCopyPath,
+      documentFilenameLabel,
+      fileCopyMarkdown,
+    ],
   );
 
   const editorViewModeToggleLabel =
@@ -475,9 +480,9 @@ export function DocumentWorkspace({
       documentCopyPath ?? activeDocumentPath ?? documentFilenameLabel,
     ),
     filename: formatFileCopyPreview(documentFilenameLabel),
-    markdown: formatFileCopyPreview(documentPage?.content ?? ""),
+    markdown: formatFileCopyPreview(fileCopyMarkdown ?? ""),
     "rich-text": formatFileCopyPreview(
-      documentPage ? markdownToPlainText(documentPage.content) : "",
+      fileCopyMarkdown ? markdownToPlainText(fileCopyMarkdown) : "",
     ),
   };
   const activeDocumentInteractionMode = documentInteractionModeOptions.find(
@@ -584,7 +589,10 @@ export function DocumentWorkspace({
               variant="ghost"
               size="sm"
               className="h-8 rounded-[7px] bg-amber-900 dark:bg-amber-600 px-2 text-xs text-white hover:bg-amber-800 dark:hover:bg-amber-500"
-              onClick={() => void onOverwriteDocumentOnDisk()}
+              onClick={() => {
+                saveControllerRef.current?.getMarkdown();
+                void onOverwriteDocumentOnDisk();
+              }}
             >
               <Upload className="size-3.5" />
               Overwrite disk file
@@ -634,19 +642,27 @@ export function DocumentWorkspace({
                       </button>
                     }
                     aria-label={editorViewModeToggleLabel}
-                    onClick={() =>
+                    onClick={() => {
+                      saveControllerRef.current?.getMarkdown();
                       onDocumentEditorViewModeChange(
                         documentEditorViewMode === "rich-text"
                           ? "code"
                           : "rich-text",
-                      )
-                    }
+                      );
+                    }}
                   />
                   <TooltipContent>{editorViewModeToggleLabel}</TooltipContent>
                 </Tooltip>
                 <Popover
-                  open={fileCopyMenuOpen}
-                  onOpenChange={setFileCopyMenuOpen}
+                  open={fileCopyMarkdown !== null}
+                  onOpenChange={(open) =>
+                    setFileCopyMarkdown(
+                      open
+                        ? (saveControllerRef.current?.getMarkdown() ??
+                            documentPage.content)
+                        : null,
+                    )
+                  }
                 >
                   <PopoverTrigger
                     render={
