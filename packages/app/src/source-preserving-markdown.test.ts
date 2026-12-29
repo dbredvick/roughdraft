@@ -5,6 +5,7 @@ import {
   createCriticChange,
   createCriticComment,
   criticMarkdownToEditorState,
+  editorStateToCriticMarkdown,
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
@@ -29,7 +30,7 @@ function replaceText(from: string, to: string) {
 }
 
 /** Selects `text` and comments on it, or suggests replacing it. */
-function saveWithFeedback(
+function saveWithFeedbackAndMetadata(
   source: string,
   text: string,
   replacement?: string,
@@ -59,11 +60,17 @@ function saveWithFeedback(
   });
   const doc = edit.doc.toJSON();
   const comment = createCriticComment({ id: "c1", content: "Why?" });
-  const saved = createSourcePreservingSerializer(source, original)(
+  return createSourcePreservingSerializer(source, original)(
     doc,
     replacement ? original.comments : new Map([["c1", comment]]),
   );
-  return saved.replace(/\{id="[^}]*\}/, "");
+}
+
+function saveWithFeedback(source: string, text: string, replacement?: string) {
+  return saveWithFeedbackAndMetadata(source, text, replacement).replace(
+    /\{id="[^}]*\}/,
+    "",
+  );
 }
 
 const textOf = (node: JSONContent): string =>
@@ -624,6 +631,43 @@ suggestions:
     expect(saveWithFeedback(source, "one now")).toBe(
       'Ship {==<b id="tag">one</b> now==}{>>Why?<<}.\n',
     );
+  });
+
+  it.each([
+    "x ~&gt; y",
+    'x {~~a ~&gt; b~>c ~&gt; d~~}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"} y',
+  ])("preserves literal arrows in HTML code containing %s", (code) => {
+    const source = `Ship <code>${code}</code> now.\n`;
+    const { doc, comments } = criticMarkdownToEditorState(source);
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(source);
+  });
+
+  it.each([
+    'Ship <b id="tag">one two</b> now.\n',
+    'Ship <b id="tag">one two</b> {++now++}{id="s1" by="user" at="2026-12-28T10:00:00.000Z"}.\n',
+    'Ship two <a href="my file.md">now please</a>.\n',
+    'Ship <b id="tag">one two</b> <i id="time">now please</i>.\n',
+  ])("keeps one thread across HTML boundaries in %s", (source) => {
+    const saved = saveWithFeedbackAndMetadata(source, "two now");
+    expect(saved.match(/<[^<>]+>/g)).toEqual(source.match(/<[^<>]+>/g));
+    expect(saved.match(/\{>>Why\?<<\}/g)).toHaveLength(1);
+
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(reopened.comments.size).toBe(1);
+    const schema = getSchema(createEditorExtensions(""));
+    const edit = new Transform(schema.nodeFromJSON(reopened.doc));
+    let highlighted = "";
+    edit.doc.descendants((node) => {
+      if (schema.marks.commentRef.isInSet(node.marks)) highlighted += node.text;
+    });
+    expect(highlighted).toBe("two now");
+    edit.removeMark(0, edit.doc.content.size, schema.marks.commentRef);
+    expect(
+      createSourcePreservingSerializer(saved, reopened)(
+        edit.doc.toJSON(),
+        new Map(),
+      ),
+    ).toBe(source);
   });
 
   describe.each([

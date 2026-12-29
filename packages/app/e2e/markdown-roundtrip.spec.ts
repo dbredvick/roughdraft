@@ -713,6 +713,38 @@ test.describe("markdown round-trips", () => {
     });
   }
 
+  test("keeps one thread across the end of an HTML tag @smoke", async ({
+    page,
+  }) => {
+    const original =
+      'Ship <b id="tag">one two</b> now. <code>x ~&gt; y</code>\n';
+    const file = writeProjectFile(projectDir, "review.md", original);
+    const read = () => readProjectFile(projectDir, "review.md");
+    const editor = richTextEditor(page);
+    await openMarkdownFile(page, file, "rich-text");
+    await expect(editor).toHaveText("Ship one two now. x ~> y");
+    await selectRichText(page, "two now");
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+      "two now",
+    );
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect.poll(read).toContain("{>>Why?<<}");
+    logE2eEvent("markdown-roundtrip.crossing-saved", { saved: read() });
+    expect(read().replace(/\{id="c1"[^}]*\}/, "")).toBe(
+      original.replace("two</b> now", "{==two==}{>>Why?<<}</b>{== now==}{#c1}"),
+    );
+    await page.reload();
+    await expect(editor).toHaveText("Ship one two now. x ~> y");
+    await expect(page.getByTestId("comment-thread-c1")).toHaveCount(1);
+    await page.getByTestId("comment-thread-c1").click();
+    await page.getByTestId("comment-rail-c1-action-delete").click();
+    await expect.poll(read).not.toContain("{>>Why?<<}");
+    logE2eEvent("markdown-roundtrip.crossing-deleted", { saved: read() });
+    expect(read()).toBe(original);
+  });
+
   for (const method of ["typed", "pasted"]) {
     test(`keeps a ${method} replacement inside its HTML link`, async ({
       page,

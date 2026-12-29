@@ -250,14 +250,6 @@ function createRawInlineHtml(html: string): string {
   )}">${escapeHtml(html)}</span>`;
 }
 
-/** Keeps `&lt;div&gt;` in a `<code>` element from being saved as a real tag. */
-function escapeTagsInCode(text: string): string {
-  const escaped = text.replace(/&(?=#?\w+;)/g, "&amp;");
-  return text.includes("<")
-    ? escaped.replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    : escaped;
-}
-
 function withSourceTag(tag: string, source: string): string {
   return tag.replace(
     tagNamePattern,
@@ -953,34 +945,49 @@ export function createTurndownService(): TurndownService {
     // Markdown has no underline of its own, so it is always written as a tag.
     filter: (node) =>
       node.nodeName === "U" ||
-      (node.hasAttribute(sourceTagAttribute) &&
-        // Backticks can hold text that would be formatted inside a tag.
-        !(node.nodeName === "CODE" && /[*`]/.test(node.textContent ?? ""))),
+      (node.hasAttribute(sourceTagAttribute) && !needsBackticks(node)),
     replacement(content, node) {
       const source = (node as HTMLElement).getAttribute(sourceTagAttribute);
       const tag = source ? decodeRawMarkdownBlock(source) : "<u>";
       if (node.nodeName === "BR" || node.nodeName === "IMG") return tag;
-      let text = content;
-      if (node.nodeName === "CODE") {
-        // The comment and substitution delimiters are markup, not code.
-        text = content
-          .split(/(\{>>[\s\S]*?<<\}|~>)/)
-          .map((part, index) => (index % 2 ? part : escapeTagsInCode(part)))
-          .join("");
-      }
-      return `${tag}${text}</${tagNamePattern.exec(tag)?.[0].slice(1)}>`;
+      return `${tag}${content}</${tagNamePattern.exec(tag)?.[0].slice(1)}>`;
     },
   });
 
   return service;
 }
 
-/** Stops Turndown from trimming the spaces around a `<br>` the author wrote. */
-export function protectLineBreakTags(html: string): string {
-  return html.replace(
-    new RegExp(`<br [^>]*${sourceTagAttribute}="([^"]*)"[^>]*>`, "g"),
-    `<span ${rawInlineHtmlAttribute}="$1">br</span>`,
-  );
+// Backticks can hold text that would be formatted inside a tag.
+function needsBackticks(node: Element) {
+  return node.nodeName === "CODE" && /[*`]/.test(node.textContent ?? "");
+}
+
+/** Protect authored HTML before Turndown adds any feedback delimiters. */
+export function protectSourceTags(root: ParentNode) {
+  for (const code of root.querySelectorAll(`code[${sourceTagAttribute}]`)) {
+    // Code can contain feedback spans. Escape only their text, including
+    // literal arrows that would otherwise look like substitution separators.
+    if (needsBackticks(code)) continue;
+    const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      node.nodeValue =
+        node.nodeValue
+          ?.replace(/&(?=#?\w+;)/g, "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;") ?? "";
+    }
+  }
+
+  // Stop Turndown from trimming spaces around a <br> the author wrote.
+  for (const br of root.querySelectorAll(`br[${sourceTagAttribute}]`)) {
+    const span = document.createElement("span");
+    span.setAttribute(
+      rawInlineHtmlAttribute,
+      br.getAttribute(sourceTagAttribute) ?? "",
+    );
+    span.textContent = "br";
+    br.replaceWith(span);
+  }
 }
 
 const editorMarked = new Marked(richTextBlockExtension, editorInlineExtension);
@@ -1003,7 +1010,12 @@ export function normalizeBlockSpacing(md: string): string {
 }
 
 export function toMarkdown(html: string): string {
-  return normalizeBlockSpacing(`${turndown.turndown(html).trimEnd()}\n`);
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  protectSourceTags(template.content);
+  return normalizeBlockSpacing(
+    `${turndown.turndown(template.content).trimEnd()}\n`,
+  );
 }
 
 export function toHtml(markdown: string, options?: MarkdownOptions): string {
