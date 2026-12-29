@@ -85,11 +85,10 @@ export function DraftRecoveryDialog({
         <DialogHeader>
           <DialogTitle>Restore unsaved edits?</DialogTitle>
           <DialogDescription className="break-words">
-            Your last edits to <strong>{filename}</strong> are still in this
-            browser.{" "}
+            You have unsaved edits to <strong>{filename}</strong>
             {changed
-              ? "The file has changed. Restore your draft to review it with autosave paused."
-              : "Restore the draft to save those edits to the file."}
+              ? ", and the file has changed. Restore your draft to review it with autosave paused."
+              : ". Restore your draft to save them to the file."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
