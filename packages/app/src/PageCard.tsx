@@ -20,10 +20,7 @@ import {
   getCommentDescendantIds,
   withResolved,
 } from "./critic-markup";
-import {
-  type CriticChangeRailItem,
-  DocumentReviewRail,
-} from "./DocumentReviewRail";
+import { DocumentReviewRail } from "./DocumentReviewRail";
 import {
   getDocumentThreads,
   getPreferredCommentId,
@@ -51,6 +48,12 @@ import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
 import { SuggestionHint, type SuggestionHintTarget } from "./SuggestionHint";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
+import {
+  type CriticChangeRailItem,
+  DraftSuggestionEditor,
+  type DraftSuggestionState,
+  SuggestionThread,
+} from "./SuggestionThread";
 import {
   MarkdownFileConflictError,
   type Page,
@@ -146,12 +149,19 @@ interface CodeEditorSurfaceProps {
   onMarkdownChange: (markdown: string) => void;
 }
 
-export interface DraftSuggestionState {
-  type: "insertion" | "replacement";
-  from: number;
-  to: number;
-  sourceText: string;
-  text: string;
+/** What a draft shows of the document: the text it replaces, or its place. */
+function getDraftSourceText(
+  doc: ProseMirrorNode,
+  { type, from, to }: Pick<DraftSuggestionState, "type" | "from" | "to">,
+) {
+  if (type === "replacement") return doc.textBetween(from, to, "\n");
+  const before = doc.textBetween(Math.max(1, from - 24), from, " ");
+  const after = doc.textBetween(
+    from,
+    Math.min(doc.content.size, from + 24),
+    " ",
+  );
+  return `${before}▮${after}`.trim();
 }
 
 /** Stands in for an image, so offsets in the text match the document's. */
@@ -628,6 +638,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   >(null);
   const [newCommentDraftIds, setNewCommentDraftIds] = useState<string[]>([]);
   const [commentDockDismissed, setCommentDockDismissed] = useState(false);
+  // The suggestion shown in the dock. Not always the selected one: typing a
+  // suggestion selects it, and its card would cover what's being typed.
+  const [dockedChangeId, setDockedChangeId] = useState<string | null>(null);
+  const cursorMovedByEditRef = useRef(false);
   const [suggestionHint, setSuggestionHint] =
     useState<SuggestionHintTarget | null>(null);
   const hideSuggestionHint = useCallback(() => setSuggestionHint(null), []);
@@ -671,11 +685,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     setSuggestionHint(null);
   }, [interactionMode]);
 
+  // A document's first suggestion needs the room while it's still being written.
+  const hasReviewRail =
+    comments.size > 0 || criticChanges.length > 0 || draftSuggestion !== null;
+
   useEffect(() => {
-    onCommentRailPresenceChange?.(
-      comments.size > 0 || criticChanges.length > 0,
-    );
-  }, [comments.size, criticChanges.length, onCommentRailPresenceChange]);
+    onCommentRailPresenceChange?.(hasReviewRail);
+  }, [hasReviewRail, onCommentRailPresenceChange]);
 
   const emitMarkdownChange = useCallback(
     (nextComments = commentsRef.current) => {
@@ -982,6 +998,24 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       onCreate: ({ editor: currentEditor }) => {
         currentEditor.on("detailsToggle", refreshCriticChanges);
       },
+      onTransaction: ({ transaction }) => {
+        if (!transaction.docChanged) {
+          if (transaction.selectionSet) cursorMovedByEditRef.current = false;
+          return;
+        }
+        cursorMovedByEditRef.current = true;
+        // The document can be edited while a suggestion is being written. Keep
+        // showing what it will replace, or where it goes if that's deleted.
+        const { mapping, doc } = transaction;
+        setDraftSuggestion((current) => {
+          if (!current) return current;
+          const from = mapping.map(current.from, 1);
+          const to = Math.max(from, mapping.map(current.to, -1));
+          const type = from === to ? "insertion" : current.type;
+          const sourceText = getDraftSourceText(doc, { type, from, to });
+          return { ...current, type, from, to, sourceText };
+        });
+      },
       onUpdate: ({ transaction }) => {
         if (suppressNextMarkdownUpdateRef.current) {
           suppressNextMarkdownUpdateRef.current = false;
@@ -1043,6 +1077,12 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     setSelectedChangeId((current) =>
       getPreferredCriticChangeId(activeChangeIds, current),
     );
+    const editing = cursorMovedByEditRef.current;
+    setDockedChangeId((current) =>
+      editing && !(current && activeChangeIds.includes(current))
+        ? null
+        : getPreferredCriticChangeId(activeChangeIds, current),
+    );
   }, [activeChangeIds]);
 
   useEffect(() => {
@@ -1054,6 +1094,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     setHoveredCommentId(null);
     setSelectedChangeId(null);
     setHoveredChangeId(null);
+    setDockedChangeId(null);
     setDraftSuggestion(null);
     setPendingFocusCommentId(null);
 
@@ -1118,7 +1159,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   useEffect(() => {
     if (!editor) return;
 
-    // Listens on the editor because highlights come and go with comments.
+    // Listens on the editor because highlights come and go with comments and
+    // suggestions.
     const editorElement = editor.view.dom;
     const getCommentIdsAt = (target: EventTarget | null) =>
       target instanceof Element
@@ -1127,6 +1169,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               ?.dataset.commentIds,
           )
         : [];
+    const getChangeIdAt = (target: EventTarget | null) =>
+      (target instanceof Element &&
+        target.closest<HTMLElement>(".critic-change[data-critic-change-id]")
+          ?.dataset.criticChangeId) ||
+      null;
 
     const handleMouseOver = (event: MouseEvent) => {
       const nextCommentId = getPreferredCommentId(
@@ -1134,6 +1181,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         selectedCommentIdRef.current,
       );
       if (nextCommentId) setHoveredCommentId(nextCommentId);
+      const nextChangeId = getChangeIdAt(event.target);
+      if (nextChangeId) setHoveredChangeId(nextChangeId);
     };
 
     const handleMouseOut = (event: MouseEvent) => {
@@ -1141,16 +1190,28 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setHoveredCommentId((current) =>
         current && commentIds.includes(current) ? null : current,
       );
+      const changeId = getChangeIdAt(event.target);
+      setHoveredChangeId((current) => (current === changeId ? null : current));
     };
 
+    // Moving the cursor into a highlight opens its thread by itself. This is
+    // for a tap that doesn't. Redrawing the highlight any sooner would put the
+    // cursor back before the editor had seen it move.
     const handleClick = (event: MouseEvent) => {
+      // Phones put the cursor at the nearest end of the word that was tapped,
+      // which is just outside a one-word suggestion.
+      const nextChangeId = getChangeIdAt(event.target);
+      if (nextChangeId) {
+        requestAnimationFrame(() => {
+          setSelectedChangeId(nextChangeId);
+          setDockedChangeId(nextChangeId);
+        });
+      }
+
       const nextCommentId = getPreferredCommentId(
         getCommentIdsAt(event.target),
         selectedCommentIdRef.current,
       );
-      // Moving the cursor into a highlight opens its comment by itself. This is
-      // for a tap that doesn't move it. Redrawing the highlight any sooner
-      // would put the cursor back before the editor had seen it move.
       if (
         !nextCommentId ||
         !getSelectionCommentIds(editor).includes(nextCommentId)
@@ -1172,49 +1233,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   }, [editor]);
 
   useEffect(() => {
-    if (!editor) return;
-
-    const changeElements = editor.view.dom.querySelectorAll<HTMLElement>(
-      ".critic-change[data-critic-change-id]",
-    );
-    const cleanupCallbacks: Array<() => void> = [];
-
-    for (const element of changeElements) {
-      const changeId = element.dataset.criticChangeId;
-      if (!changeId) continue;
-
-      const handleMouseEnter = () => {
-        setHoveredChangeId(changeId);
-      };
-
-      const handleMouseLeave = () => {
-        setHoveredChangeId((current) =>
-          current === changeId ? null : current,
-        );
-      };
-
-      const handleClick = () => {
-        setSelectedChangeId(changeId);
-      };
-
-      element.addEventListener("mouseenter", handleMouseEnter);
-      element.addEventListener("mouseleave", handleMouseLeave);
-      element.addEventListener("click", handleClick);
-      cleanupCallbacks.push(() => {
-        element.removeEventListener("mouseenter", handleMouseEnter);
-        element.removeEventListener("mouseleave", handleMouseLeave);
-        element.removeEventListener("click", handleClick);
-      });
-    }
-
-    return () => {
-      for (const cleanup of cleanupCallbacks) {
-        cleanup();
-      }
-    };
-  }, [editor]);
-
-  useEffect(() => {
     const handleDocumentPointerDown = (event: PointerEvent) => {
       if (!selectedCommentIdRef.current && !selectedChangeIdRef.current) return;
       if (!shouldDismissCommentThread(event.target)) return;
@@ -1224,6 +1242,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         setHoveredCommentId(null);
         setSelectedChangeId(null);
         setHoveredChangeId(null);
+        setDockedChangeId(null);
         setPendingFocusCommentId(null);
         setCommentDockDismissed(true);
       };
@@ -1308,11 +1327,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (!currentEditor || currentEditor.state.selection.empty) return;
 
     const { from, to } = currentEditor.state.selection;
+    const target = { type: "replacement", from, to } as const;
     setDraftSuggestion({
-      type: "replacement",
-      from,
-      to,
-      sourceText: currentEditor.state.doc.textBetween(from, to, "\n"),
+      ...target,
+      startedAt: Date.now(),
+      sourceText: getDraftSourceText(currentEditor.state.doc, target),
       text: "",
     });
   }, []);
@@ -1320,6 +1339,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   const applyDraftSuggestion = useCallback(() => {
     const currentEditor = editorRef.current;
     if (!currentEditor || !draftSuggestion) return;
+
+    const showAppliedSuggestion = (changeId: string) => {
+      setSelectedChangeId(changeId);
+      setDockedChangeId(changeId);
+      setDraftSuggestion(null);
+      emitMarkdownChange();
+      // In the same step, so its card takes the draft's place without a gap.
+      refreshCriticChangesNow();
+    };
 
     const nextText = draftSuggestion.text;
     if (!nextText) {
@@ -1335,10 +1363,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       ]);
       currentEditor.view.dispatch(tr);
       currentEditor.commands.focus();
-      setSelectedChangeId(changeId);
-      setDraftSuggestion(null);
-      emitMarkdownChange();
-      refreshCriticChanges();
+      showAppliedSuggestion(changeId);
       return;
     }
 
@@ -1368,33 +1393,20 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         return true;
       })
       .run();
-    setSelectedChangeId(removals.at(-1)?.change.changeId ?? null);
-    setDraftSuggestion(null);
-    emitMarkdownChange();
-    refreshCriticChanges();
-  }, [draftSuggestion, emitMarkdownChange, refreshCriticChanges]);
+    // Split between comments, the last one is where the new text went.
+    showAppliedSuggestion(removals[removals.length - 1].change.changeId);
+  }, [draftSuggestion, emitMarkdownChange, refreshCriticChangesNow]);
 
   const handleSuggestInsertion = useCallback(() => {
     const currentEditor = editorRef.current;
     if (!currentEditor) return;
 
     const { from } = currentEditor.state.selection;
-    const before = currentEditor.state.doc.textBetween(
-      Math.max(1, from - 24),
-      from,
-      " ",
-    );
-    const after = currentEditor.state.doc.textBetween(
-      from,
-      Math.min(currentEditor.state.doc.content.size, from + 24),
-      " ",
-    );
-
+    const target = { type: "insertion", from, to: from } as const;
     setDraftSuggestion({
-      type: "insertion",
-      from,
-      to: from,
-      sourceText: `${before}▮${after}`.trim(),
+      ...target,
+      startedAt: Date.now(),
+      sourceText: getDraftSourceText(currentEditor.state.doc, target),
       text: "",
     });
   }, []);
@@ -1565,6 +1577,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       commentsRef.current = nextComments;
       setComments(nextComments);
       setSelectedChangeId(changeId);
+      setDockedChangeId(changeId);
       setSelectedCommentId(comment.id);
       setHoveredCommentId(null);
       setPendingFocusCommentId(comment.id);
@@ -1687,7 +1700,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (anchor) revealInDetails(anchor);
   }, []);
 
-  const hasReviewRail = comments.size > 0 || criticChanges.length > 0;
   const documentShellRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(hasReviewRail);
   const textComments = useMemo(
@@ -1697,12 +1709,33 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       ),
     [comments],
   );
-  const activeTextCommentIds = textComments
-    .map((comment) => comment.id)
-    .filter((commentId) => activeCommentIds.includes(commentId));
+  const activeTextCommentIds = commentDockDismissed
+    ? []
+    : textComments
+        .map((comment) => comment.id)
+        .filter((commentId) => activeCommentIds.includes(commentId));
   const isWritingNewComment = activeTextCommentIds.some((commentId) =>
     newCommentDraftIds.includes(commentId),
   );
+  // Comments on a suggestion are shown in its card, as in the rail.
+  const suggestionCommentIds = new Set(
+    criticChanges.flatMap((suggestion) => suggestion.commentIds),
+  );
+  const standaloneComments = textComments.filter(
+    (comment) => !suggestionCommentIds.has(comment.id),
+  );
+  const activeStandaloneCommentIds = activeTextCommentIds.filter(
+    (commentId) => !suggestionCommentIds.has(commentId),
+  );
+  const dockedSuggestion =
+    criticChanges.find(({ changeId }) => changeId === dockedChangeId) ??
+    criticChanges.find(({ commentIds }) =>
+      commentIds.some((commentId) => activeTextCommentIds.includes(commentId)),
+    );
+  const updateDraftSuggestionText = (text: string) => {
+    setDraftSuggestion((current) => (current ? { ...current, text } : current));
+  };
+  const cancelDraftSuggestion = () => setDraftSuggestion(null);
   const documentThreads = useMemo(
     () => getDocumentThreads(comments),
     [comments],
@@ -1748,6 +1781,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       : "review-layout-main max-w-[46.5rem]",
   );
   const contentInsetClass = layout === "embedded-demo" ? "pb-0" : "pb-24";
+  const dockedThreadClass = cn(
+    "border-0 bg-transparent shadow-none dark:bg-transparent dark:shadow-none",
+    !draftSuggestion && !isWritingNewComment && "pt-0",
+  );
   const narrowOnlyClass =
     layout === "embedded-demo" ? "hidden" : "min-[1100px]:hidden";
   const reviewRailClass = cn(
@@ -1819,28 +1856,64 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               ) : null}
             </div>
           </div>
-          {textComments.length > 0 ? (
+          {textComments.length > 0 ||
+          criticChanges.length > 0 ||
+          draftSuggestion ? (
             <CommentDock
               className={narrowOnlyClass}
               editor={editor}
-              open={activeTextCommentIds.length > 0 && !commentDockDismissed}
+              activeThread={
+                dockedSuggestion?.changeId ?? activeStandaloneCommentIds[0]
+              }
+              open={
+                Boolean(draftSuggestion || dockedSuggestion) ||
+                activeStandaloneCommentIds.length > 0
+              }
               onClose={
-                isWritingNewComment
+                draftSuggestion || isWritingNewComment
                   ? undefined
                   : () => {
                       setSelectedCommentId(null);
+                      setSelectedChangeId(null);
+                      setDockedChangeId(null);
                       setCommentDockDismissed(true);
                     }
               }
             >
+              {draftSuggestion ? (
+                <div className="px-4 py-3">
+                  <DraftSuggestionEditor
+                    key={draftSuggestion.startedAt}
+                    draft={draftSuggestion}
+                    onTextChange={updateDraftSuggestionText}
+                    onApply={applyDraftSuggestion}
+                    onCancel={cancelDraftSuggestion}
+                  />
+                </div>
+              ) : null}
+              {criticChanges.map((suggestion) => (
+                <SuggestionThread
+                  key={suggestion.changeId}
+                  {...bannerCommentProps}
+                  suggestion={suggestion}
+                  comments={comments}
+                  variant="banner"
+                  visibleCommentIds={
+                    suggestion === dockedSuggestion ? undefined : []
+                  }
+                  className={dockedThreadClass}
+                  onAcceptSuggestion={acceptSuggestion}
+                  onRejectSuggestion={rejectSuggestion}
+                  onReplySuggestion={replyToSuggestion}
+                  onSetSuggestionResolved={setSuggestionResolved}
+                  onSelectSuggestion={selectSuggestion}
+                />
+              ))}
               <CommentEditorList
                 {...bannerCommentProps}
-                comments={textComments}
-                visibleCommentIds={activeTextCommentIds}
-                className={cn(
-                  "border-0 bg-transparent shadow-none dark:bg-transparent dark:shadow-none",
-                  !isWritingNewComment && "pt-0",
-                )}
+                comments={standaloneComments}
+                visibleCommentIds={activeStandaloneCommentIds}
+                className={dockedThreadClass}
               />
             </CommentDock>
           ) : null}
@@ -1885,13 +1958,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             );
           }}
           draftSuggestion={draftSuggestion}
-          onDraftSuggestionTextChange={(text) => {
-            setDraftSuggestion((current) =>
-              current ? { ...current, text } : current,
-            );
-          }}
+          onDraftSuggestionTextChange={updateDraftSuggestionText}
           onApplyDraftSuggestion={applyDraftSuggestion}
-          onCancelDraftSuggestion={() => setDraftSuggestion(null)}
+          onCancelDraftSuggestion={cancelDraftSuggestion}
           editor={editor}
         />
       </div>
