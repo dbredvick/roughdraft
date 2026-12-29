@@ -19,9 +19,11 @@ import {
   createMarkedRenderer,
   escapeHtml,
   createTurndownService,
+  editorInlineExtension,
   normalizeBlockSpacing,
   appendYamlEndmatter,
   prependYamlFrontmatter,
+  protectLineBreakTags,
   richTextBlockExtension,
   splitYamlDocumentMetadata,
   type MarkdownOptions,
@@ -1378,7 +1380,8 @@ function createCriticMarked(
             comments.set(comment.id, comment);
           }
           changes.set(result.token.change.changeId, result.token.change);
-          return result.token;
+          // Marked needs every list in `childTokens` to be there.
+          return { tokens: [], oldTokens: [], newTokens: [], ...result.token };
         },
         renderer(this: RendererThis, token: Tokens.Generic) {
           const criticToken = token as CriticChangeToken;
@@ -1552,8 +1555,11 @@ export function criticMarkdownToEditorState(
       : markdown;
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
-  parser.use(markdownEscapes);
+  parser.use(editorInlineExtension, markdownEscapes);
   const tokens = parser.lexer(body);
+  // Only `parser.parse` does this by itself, and it doesn't return the tokens.
+  const { walkTokens } = parser.defaults;
+  if (walkTokens) parser.walkTokens(tokens, walkTokens);
   const html = parser.parser(tokens);
   const doc = convertMarkdownEscapes(
     generateJSON(html, extensions),
@@ -1712,9 +1718,8 @@ export function editorStateToCriticBody(
   useEndmatter: boolean,
 ): string {
   const source = convertMarkdownEscapes(doc, "source");
-  const html = generateHTML(
-    nestSuggestionComments(source, comments),
-    extensions,
+  const html = protectLineBreakTags(
+    generateHTML(nestSuggestionComments(source, comments), extensions),
   );
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);

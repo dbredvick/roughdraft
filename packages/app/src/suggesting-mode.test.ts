@@ -6,6 +6,7 @@ import {
 } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import {
+  createCriticChange,
   criticMarkdownToEditorState,
   editorStateToCriticMarkdown,
 } from "./critic-markup";
@@ -26,6 +27,69 @@ function createTestEditor(html?: string): Editor {
     content: html,
   });
 }
+
+describe("feedback on HTML in the middle of a line", () => {
+  const line = "Ship it on <kbd>Friday</kbd> <!-- ask Sam -->.";
+
+  /** Opens the line and selects everything after "Ship it". */
+  function selectHtml() {
+    const editor = createTestEditor();
+    editor.commands.setContent(criticMarkdownToEditorState(line).doc);
+    editor.commands.setTextSelection({
+      from: 1 + "Ship it".length,
+      to: editor.state.doc.content.size - 2,
+    });
+    return editor;
+  }
+
+  const save = (editor: Editor) =>
+    editorStateToCriticMarkdown(editor.getJSON(), new Map());
+
+  it("removes the tags and comment when a suggested deletion is accepted", () => {
+    const editor = selectHtml();
+    const change = createCriticChange("deletion");
+    editor.commands.setCriticChange(change);
+    expect(save(editor)).toContain(
+      "{--on <kbd>Friday</kbd> <!-- ask Sam -->--}",
+    );
+
+    editor.commands.acceptCriticChange(change.changeId);
+    expect(save(editor)).toBe("Ship it.\n");
+  });
+
+  it("restores the line when a suggested deletion is rejected", () => {
+    const editor = selectHtml();
+    const change = createCriticChange("deletion");
+    editor.commands.setCriticChange(change);
+    editor.commands.rejectCriticChange(change.changeId);
+
+    expect(save(editor)).toBe(`${line}\n`);
+  });
+
+  it("marks only the tag that was deleted when tags are nested", () => {
+    const nested = '<b class="outer">one <b class="inner">two</b> three</b>';
+    const editor = createTestEditor();
+    editor.commands.setContent(criticMarkdownToEditorState(nested).doc);
+    const end = editor.state.doc.content.size - 1;
+    editor.commands.setTextSelection({ from: end - 1, to: end });
+    editor.commands.setCriticChange(createCriticChange("deletion"));
+
+    const saved = save(editor);
+    expect(saved).toMatch(
+      /^<b class="outer">one <b class="inner">two<\/b> three\{--<\/b>--\}\{[^}]*\}\n$/,
+    );
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(reopened.doc.content).toEqual(editor.getJSON().content);
+  });
+
+  it("removes the whole highlight when a comment is deleted", () => {
+    const editor = selectHtml();
+    editor.commands.setCommentRef({ commentIds: ["c1"] });
+    editor.commands.removeCommentId("c1");
+
+    expect(editor.getHTML()).not.toContain("data-comment-ids");
+  });
+});
 
 /** Types over the selection, or at the caret, in suggesting mode. */
 function suggestingType(editor: Editor, text: string) {
@@ -560,6 +624,12 @@ describe("suggesting mode in commented text", () => {
       "{==Use \\*one\\* &amp; two.==}{>>Why?<<}{c1}\n",
       "Use [*one*] & two.",
       "{==Use {~~\\*one\\*~>X~~}{s1} &amp; two.==}{>>Why?<<}{c1}\n",
+    ],
+    [
+      "a replacement beside HTML in the line",
+      "{==Use <kbd>one</kbd> two.==}{>>Why?<<}{c1}\n",
+      "[Use] <kbd>one</kbd> two.",
+      "{=={~~Use~>X~~}{s1} <kbd>one</kbd> two.==}{>>Why?<<}{c1}\n",
     ],
     [
       "more text in a suggestion that has a reply",
