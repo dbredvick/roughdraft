@@ -195,6 +195,25 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it("keeps an escaped tag on a line whose review details are in YAML", () => {
+    const source = `# T
+
+* Use &lt;Button&gt; {++here++}{#s1}, first \\*.
+
+End.
+
+---
+suggestions:
+  s1:
+    by: AI
+    at: "2026-12-28T10:00:00.000Z"
+`;
+
+    expect(save(source, replaceText("first", "last"))).toBe(
+      source.replace("first", "last"),
+    );
+  });
+
   it("keeps everything else on an edited line as the author wrote it", () => {
     const source =
       "Use `<A>`, 2 \\* 3, __bold__, <https://a.b>, <kbd>K</kbd>, a < b\nand &lt;B&gt; now.\n";
@@ -297,10 +316,114 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it("saves repeated blocks by position and preserves an undo on the next save", () => {
+    const section = "## Review\nCheck this.\n\n* Alpha\n* Beta\n";
+    const source = `${section}\n${section}`;
+    const original = criticMarkdownToEditorState(source);
+    const serialize = createSourcePreservingSerializer(source, original);
+    const doc = structuredClone(original.doc);
+    const nodes = doc.content ?? [];
+
+    replaceText("Review", "Ready")(nodes[0]);
+    replaceText("this", "that")(nodes[4]);
+    expect(serialize(doc, original.comments)).toBe(
+      section.replace("Review", "Ready") +
+        "\n" +
+        section.replace("this", "that"),
+    );
+
+    replaceText("Ready", "Review")(nodes[0]);
+    expect(serialize(doc, original.comments)).toBe(
+      `${section}\n${section.replace("this", "that")}`,
+    );
+  });
+
+  it("saves a changed comment even when its anchor is untouched", () => {
+    const source =
+      '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';
+    const original = criticMarkdownToEditorState(source);
+    const comments = new Map(original.comments);
+    const comment = comments.get("c1");
+    if (!comment) throw new Error("Missing comment");
+    comments.set("c1", { ...comment, content: "When?" });
+    const doc = structuredClone(original.doc);
+    replaceText("Review", "Plan")(doc);
+
+    const serialize = createSourcePreservingSerializer(source, original);
+    const edited = source.replace("Review", "Plan");
+    expect(serialize(doc, comments)).toBe(edited.replace("Why?", "When?"));
+
+    const revised = new Map(comments);
+    revised.set("c1", { ...comment, content: "Which day?" });
+    expect(serialize(doc, revised)).toBe(edited.replace("Why?", "Which day?"));
+    expect(serialize(doc, original.comments)).toBe(edited);
+  });
+
   it("keeps Windows line endings", () => {
     expect(
       save("# T\r\n\r\nHi.\r\n\r\nBye.\r\n", replaceText("Bye", "Later")),
     ).toBe("# T\r\n\r\nHi.\r\n\r\nLater.\r\n");
+  });
+
+  it("leaves an inline root and its YAML reply untouched on undo", () => {
+    const source = `# Review
+
+Check {==this==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}.
+
+---
+comments:
+  c2:
+    body: I'll check.
+    by: AI
+    at: "2026-12-28T10:05:00.000Z"
+    re: c1
+`;
+    const original = criticMarkdownToEditorState(source);
+    const serialize = createSourcePreservingSerializer(source, original);
+    const edited = structuredClone(original.doc);
+    replaceText("Review", "Plan")(edited);
+    expect(serialize(edited, original.comments)).toContain("# Plan");
+    expect(serialize(original.doc, original.comments)).toBe(source);
+  });
+
+  it("keeps other blocks' review metadata when a suggestion is edited then accepted", () => {
+    const source = `---
+title:   Plan
+---
+
+# {++Draft++}{#s1}
+
+* {++Publish++}{#s2}
+* Check the preview
+
+---
+suggestions:
+  s1:
+    by: user
+    at: "2026-12-28T10:00:00.000Z"
+  s2:
+    by: AI
+    at: "2026-12-28T10:05:00.000Z"
+    status: resolved
+    resolved: Shipped.
+`.replaceAll("\n", "\r\n");
+    const original = criticMarkdownToEditorState(source);
+    const serialize = createSourcePreservingSerializer(source, original);
+    const doc = structuredClone(original.doc);
+    replaceText("Draft", "Ready")(doc);
+    expect(serialize(doc, original.comments)).toBe(
+      source.replace("Draft", "Ready"),
+    );
+
+    const heading = doc.content?.[0];
+    if (!heading) throw new Error("Missing heading");
+    heading.content = [{ type: "text", text: "Ready" }];
+    const saved = serialize(doc, original.comments);
+    expect(saved).toContain("# Ready\r\n\r\n* {++Publish++}{#s2}");
+    expect(saved).not.toContain("s1:");
+    expect(saved).not.toMatch(/(^|[^\r])\n/);
+    expect(criticMarkdownToEditorState(saved).doc.content).toEqual(doc.content);
+    expect(serialize(original.doc, original.comments)).toBe(source);
   });
 
   it("adds a whole-document comment without reformatting the document", () => {

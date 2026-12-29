@@ -24,6 +24,7 @@ import {
   richTextBlockExtension,
   splitYamlDocumentMetadata,
   type MarkdownOptions,
+  type YamlDocumentMetadataSplit,
 } from "../markdown";
 
 export interface CriticComment {
@@ -411,10 +412,10 @@ function endmatterEntryForChange(
   };
 }
 
-function serializeReviewEndmatter(
+export function serializeReviewEndmatter(
   existingEndmatter: string | null,
   comments: Map<string, CriticComment>,
-  changes: Map<string, CriticChangeAttrs>,
+  doc: JSONContent,
 ): string | null {
   if (!existingEndmatter) return null;
 
@@ -429,7 +430,7 @@ function serializeReviewEndmatter(
     );
   }
 
-  for (const change of changes.values()) {
+  for (const change of collectCriticChangesFromDoc(doc).values()) {
     suggestionEntries.set(
       change.changeId,
       endmatterEntryForChange(change, parsed.suggestions.get(change.changeId)),
@@ -1526,19 +1527,72 @@ function anchorRepliesWithTheirRoot(
   }
 }
 
+interface SourceBlock {
+  start: number;
+  end: number;
+  fromNode: number;
+  toNode: number;
+}
+
+// Marked normalizes line endings and can omit source (e.g. reference
+// definitions). Only index a complete, one-to-one mapping to editor nodes.
+function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
+  const blocks: SourceBlock[] = [];
+  let offset = 0;
+  let index = 0;
+  for (const token of tokens) {
+    if (!body.startsWith(token.raw, offset)) return null;
+    const start = offset;
+    offset += token.raw.length;
+    if (token.type === "space") continue;
+
+    const node = doc.content?.[index];
+    if (!node) return null;
+    const type =
+      { code: "codeBlock", hr: "horizontalRule" }[token.type] ?? token.type;
+    if (type === "list") {
+      if (!node.type?.endsWith("List")) return null;
+    } else if (type !== node.type) return null;
+
+    // Keep neighboring lines together. Even across a blank line, changing
+    // a list marker can join two previously separate lists.
+    const end = start + token.raw.replace(/\n+$/, "").length;
+    const previous = blocks.at(-1);
+    if (
+      previous &&
+      (start - previous.end < 2 ||
+        (type === "list" && doc.content?.[index - 1].type?.endsWith("List")))
+    ) {
+      previous.end = end;
+      previous.toNode = index + 1;
+    } else {
+      blocks.push({ start, end, fromNode: index, toNode: index + 1 });
+    }
+    index++;
+  }
+  return offset === body.length && index === doc.content?.length
+    ? blocks
+    : null;
+}
+
 export function criticMarkdownToEditorState(
-  markdown: string,
+  markdown: string | YamlDocumentMetadataSplit,
   options?: MarkdownOptions,
 ): {
   doc: JSONContent;
+  blocks: SourceBlock[] | null;
   comments: Map<string, CriticComment>;
   frontmatter: string | null;
   endmatter: string | null;
 } {
-  const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
+  const { frontmatter, body, endmatter } =
+    typeof markdown === "string"
+      ? splitYamlDocumentMetadata(markdown)
+      : markdown;
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
-  const html = parser.parse(body) as string;
+  const tokens = parser.lexer(body);
+  const html = parser.parser(tokens);
   const doc = generateJSON(html, extensions) as JSONContent & {
     yamlFrontmatter?: string;
     yamlEndmatter?: string;
@@ -1552,7 +1606,8 @@ export function criticMarkdownToEditorState(
     doc.yamlEndmatter = endmatter;
   }
 
-  return { doc, comments, frontmatter, endmatter };
+  const blocks = sourceBlocks(body.replaceAll("\r\n", "\n"), tokens, doc);
+  return { doc, comments, frontmatter, endmatter, blocks };
 }
 
 function collectCriticChangesFromDoc(
@@ -1595,8 +1650,6 @@ export function editorStateToCriticMarkdown(
   comments: Map<string, CriticComment>,
   options?: { frontmatter?: string | null; endmatter?: string | null },
 ): string {
-  const html = generateHTML(doc, extensions);
-  const service = createTurndownService();
   const frontmatter =
     options?.frontmatter ??
     (doc as JSONContent & { yamlFrontmatter?: string }).yamlFrontmatter ??
@@ -1605,23 +1658,24 @@ export function editorStateToCriticMarkdown(
     options?.endmatter ??
     (doc as JSONContent & { yamlEndmatter?: string }).yamlEndmatter ??
     null;
-  const changes = collectCriticChangesFromDoc(doc);
-  const useEndmatter = Boolean(sourceEndmatter);
+  const body = editorStateToCriticBody(doc, comments, Boolean(sourceEndmatter));
+  return appendYamlEndmatter(
+    prependYamlFrontmatter(body, frontmatter),
+    serializeReviewEndmatter(sourceEndmatter, comments, doc),
+  );
+}
+
+export function editorStateToCriticBody(
+  doc: JSONContent,
+  comments: Map<string, CriticComment>,
+  useEndmatter: boolean,
+): string {
+  const html = generateHTML(doc, extensions);
+  const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, comments, useEndmatter);
   addCriticCodeBlockRule(service);
-  const endmatter = serializeReviewEndmatter(
-    sourceEndmatter,
-    comments,
-    changes,
-  );
-  return appendYamlEndmatter(
-    prependYamlFrontmatter(
-      normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`),
-      frontmatter,
-    ),
-    endmatter,
-  );
+  return normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`);
 }
 
 export function createCriticComment(
