@@ -320,6 +320,22 @@ describe("extractRoughdraftReviewIndex", () => {
     );
   });
 
+  it.each([
+    ["paragraphs", "{==one==}C\n\n{==two==}{#c1}\n"],
+    ["list items", "- {==one==}C\n- {==two==}{#c1}\n"],
+    ["table cells", "| {==one==}C | {==two==}{#c1} |\n| --- | --- |\n"],
+    ["HTML cells", "<td>{==one==}C</td><td>{==two==}{#c1}</td>\n"],
+  ])("keeps the words apart when a comment covers two %s", (_, markdown) => {
+    const { items } = extractRoughdraftReviewIndex(
+      markdown.replace(
+        "C",
+        '{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}',
+      ),
+    );
+
+    expect(items).toMatchObject([{ id: "c1", anchorText: "one\ntwo" }]);
+  });
+
   it("warns about a highlight that continues a missing comment, and keeps the other one on it", () => {
     const { items, diagnostics } = extractRoughdraftReviewIndex(
       'Use {==two==}{#c1}{>>New<<}{id="c2" by="user" at="2026-04-28T12:00:00.000Z"}.\n',

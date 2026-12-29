@@ -595,6 +595,8 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
 
   let offset = 0;
   const scanEndOffset = endmatter.offset ?? markdown.length;
+  // Where the last highlight of each comment ends, with its feedback.
+  const highlightEnds = new Map<string, number>();
   let fence: FenceState | null = null;
   let codeStart = 0;
   // The code block just passed, and where the comments on it are.
@@ -647,6 +649,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
         continue;
       }
 
+      const highlightStart = offset;
       const anchor = {
         text: markdown.slice(offset + 3, end),
         line: locationForOffset(lineStarts, offset).line,
@@ -664,18 +667,26 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       offset = end + 3;
       // The comment itself stays at its original offset for replies and
       // resolution.
+      const ids: string[] = [];
       for (const reference of parseHighlightReferences(markdown, offset)) {
-        const id = reference.attrs.get("id");
+        const id = reference.attrs.get("id") ?? "";
         const comment = items.find((item) => item.id === id);
         if (comment?.anchorText !== undefined) {
-          comment.anchorText += anchor.text;
+          const between = markdown.slice(highlightEnds.get(id), highlightStart);
+          comment.anchorText += isWithinText(between)
+            ? anchor.text
+            : `\n${anchor.text}`;
         }
+        ids.push(id);
         offset = reference.endOffset;
       }
       for (const parsed of parseCommentRun(markdown, offset)) {
-        addComment(parsed, metadataOf(parsed), anchor);
+        const attrs = metadataOf(parsed);
+        addComment(parsed, attrs, anchor);
+        ids.push(attrs.get("id") ?? "");
         offset = parsed.endOffset;
       }
+      for (const id of ids) highlightEnds.set(id, offset);
       continue;
     }
 
@@ -1654,6 +1665,16 @@ function parseIdReference(markdown: string, offset: number): Metadata | null {
     offset,
     endOffset: offset + match[0].length,
   };
+}
+
+/**
+ * Whether two highlights with this between them are one stretch of text, split
+ * only by a tag such as `</b>`, and not in separate paragraphs, items or cells.
+ */
+function isWithinText(between: string): boolean {
+  return /^(?:<\/?(?!(?:p|div|h[1-6]|li|[uo]l|d[ltd]|t[rdh])\b)[^<>]*>)*$/i.test(
+    between,
+  );
 }
 
 /**

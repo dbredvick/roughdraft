@@ -60,7 +60,7 @@ continuation     = highlight 1*reference
 highlight        = "{==" anchor-text "==}"
 ```
 
-A `reference` here is `{#id}`, and continues a comment written earlier. See [Comments That Overlap](#comments-that-overlap).
+A `reference` here is `{#id}`, and continues a comment written earlier. See [Comments In Several Highlights](#comments-in-several-highlights).
 
 Example:
 
@@ -76,6 +76,8 @@ comments:
 
 The highlighted text is the visible anchor. Implementations SHOULD attach all immediately following comment blocks to the same anchor until another token interrupts the sequence.
 
+### Comments In Several Highlights
+
 When a selection crosses an HTML tag boundary, keep the tag intact. Write the comment once and follow each subsequent highlight with a reference to the same thread. The spaces inside the highlights belong to the selection. Here the anchor for `c1` is `two now`.
 
 ```markdown
@@ -88,7 +90,13 @@ comments:
     at: "2026-04-28T12:00:00.000Z"
 ```
 
-### Comments That Overlap
+A comment on more than one paragraph, list item or table cell gets a highlight in each, in the same way. Here `c1` is about the end of one paragraph and the start of the next:
+
+```markdown
+Use one {==two.==}{>>Do these belong together?<<}{#c1}
+
+{==Three==}{#c1} four.
+```
 
 A highlight ends at the first `==}`, so highlights MUST NOT be nested. When one comment is inside another's text, or runs past the edge of it, split the text into highlights wherever a comment starts or ends. Write each comment once, after the first highlight it covers, and follow its later highlights with a reference. References come before any new comments.
 
@@ -113,7 +121,7 @@ Comments that partly overlap are written the same way. Here `c1` is about `one t
 Use {==one ==}{>>Why?<<}{#c1}{==two==}{#c1}{>>How?<<}{#c2}{== three==}{#c2}.
 ```
 
-Readers MUST read a comment's anchor as the text of all its highlights, in order. The reference is the same when the comment keeps its details in an inline attribute block. A reference to a comment that isn't written before it has no meaning. Readers SHOULD skip it and keep the other comments on that highlight.
+Readers MUST read a comment's anchor as the text of all its highlights, in order, and SHOULD keep the words of separate paragraphs, list items and table cells apart. The reference is the same when the comment keeps its details in an inline attribute block. A reference to a comment that isn't written before it has no meaning. Readers SHOULD skip it and keep the other comments on that highlight.
 
 ### Suggestions In Commented Text
 
@@ -129,7 +137,7 @@ Implementations MUST keep all of the highlighted text and read the suggestions i
 {==Use one {++two++}{#s1}{>>Is two needed?<<}{#c2} three.==}{>>Is this the right order?<<}{#c1}
 ```
 
-Writers MUST write a comment once, even when suggestions, replies or other comments are added inside it. One highlight goes around all of its text, unless an HTML tag boundary or another comment splits it as shown above.
+Writers MUST write a comment once, even when suggestions, replies or other comments are added inside it. One highlight goes around all of its text, unless an HTML tag boundary, a new paragraph or another comment splits it as shown above.
 
 A standalone highlight is valid CriticMarkup. Roughdraft 0.1 reserves it as review syntax, but standalone highlights are not required to produce a review-thread item unless an implementation explicitly supports highlight-only annotations.
 

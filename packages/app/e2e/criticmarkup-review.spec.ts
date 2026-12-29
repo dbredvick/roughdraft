@@ -1893,6 +1893,51 @@ test.describe("CriticMarkup review flows", () => {
       });
     }
 
+    for (const { across, markdown, saved, edited } of [
+      {
+        across: "paragraphs",
+        markdown: "Use one two.\n\nThree four.\n",
+        saved: "Use one {==two.==}{>>Why?<<}{c1}\n\n{==Three==}{#c1} four.\n",
+        edited:
+          "Use one {==two.==}{>>Why?<<}{c1}\n\n{==Three==}{#c1} four{++X++}{s1}.\n",
+      },
+      {
+        across: "list items",
+        markdown: "- Use one two.\n- Three four.\n",
+        saved: "- Use one {==two.==}{>>Why?<<}{c1}\n- {==Three==}{#c1} four.\n",
+        edited:
+          "- Use one {==two.==}{>>Why?<<}{c1}\n- {==Three==}{#c1} four{++X++}{s1}.\n",
+      },
+    ]) {
+      test(`writes a comment once when it covers two ${across} @smoke`, async ({
+        page,
+      }) => {
+        const filePath = await open(page, markdown);
+        await select(page, "two.", "Three");
+        await page.getByTestId("selection-menu-action-comment").click();
+        await page.getByTestId("comment-rail-c1-editor").fill("Why?");
+        await page.getByTestId("comment-rail-c1-action-save").click();
+        await expect.poll(read).toContain("{>>Why?<<}");
+        expect(text()).toBe(saved);
+        await expectHealthy(filePath);
+
+        await page.reload();
+        const anchors = richTextEditor(page).locator(
+          ".comment-anchor[data-comment-ids]",
+        );
+        await expect(anchors).toHaveText(["two.", "Three"]);
+        const rail = page.getByTestId("document-review-rail");
+        await expect(rail.getByText("Why?")).toHaveCount(1);
+
+        // The first block is untouched, and still holds the comment itself.
+        await placeCaretAfter(page, "four");
+        await page.keyboard.type("X");
+        await expect.poll(read).toContain("{++X++}");
+        expect(text()).toBe(edited);
+        await expectHealthy(filePath);
+      });
+    }
+
     test("resolves only the outer comment when another was made inside it @smoke", async ({
       page,
     }) => {

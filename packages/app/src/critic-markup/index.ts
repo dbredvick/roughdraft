@@ -1803,20 +1803,21 @@ function placeCommentsBelowCode(
 }
 
 /**
- * Whether a comment on code is anchored outside that code block too. It is
- * written in one of those places, so they can't be serialized separately.
+ * Whether a comment covers more than one block. It is written in only one of
+ * them, so they can't be serialized separately.
  */
-export function hasCommentAcrossCode(doc: JSONContent): boolean {
-  const places = new Map<string, JSONContent | null>();
-  const visit = (node: JSONContent, code: JSONContent | null): boolean => {
+export function hasCommentAcrossBlocks(doc: JSONContent): boolean {
+  const blockByComment = new Map<string, JSONContent>();
+  const isAlsoElsewhere = (node: JSONContent, block: JSONContent): boolean => {
     for (const id of getCommentIds(node)) {
-      if (places.has(id) && places.get(id) !== code) return true;
-      places.set(id, code);
+      if ((blockByComment.get(id) ?? block) !== block) return true;
+      blockByComment.set(id, block);
     }
-    const place = node.type === "codeBlock" ? node : code;
-    return Boolean(node.content?.some((child) => visit(child, place)));
+    return Boolean(
+      node.content?.some((child) => isAlsoElsewhere(child, block)),
+    );
   };
-  return visit(doc, null);
+  return Boolean(doc.content?.some((block) => isAlsoElsewhere(block, block)));
 }
 
 export function editorStateToCriticMarkdown(
@@ -2015,8 +2016,9 @@ function nestFeedbackInTags(parent: EditorNode): EditorNode {
 }
 
 /**
- * A comment is written once, on the first highlight it covers. Where a tag or
- * another comment's edge splits its text, the later highlights refer back to it.
+ * A comment is written once, on the first highlight it covers. Where a tag, a
+ * new block or another comment's edge splits its text, the later highlights
+ * refer back to it.
  */
 function linkSplitHighlights(
   root: ParentNode,
@@ -2029,28 +2031,27 @@ function linkSplitHighlights(
     return !parentId || (!useEndmatter && !comments.has(parentId));
   };
 
-  for (const block of root.querySelectorAll("p,h1,h2,h3,h4,h5,h6")) {
-    const firstHighlights = new Map<string, HTMLElement>();
-    for (const span of block.querySelectorAll<HTMLElement>(
-      "span[data-comment-ids]",
-    )) {
-      // A suggestion's own comment sits inside a wider one without ending it.
-      if (span.parentElement?.closest("span[data-comment-ids]")) continue;
+  const firstHighlights = new Map<string, HTMLElement>();
+  for (const span of root.querySelectorAll<HTMLElement>(
+    "span[data-comment-ids]",
+  )) {
+    // A suggestion's own comment sits inside a wider one without ending it.
+    if (span.parentElement?.closest("span[data-comment-ids]")) continue;
 
-      const ids = JSON.parse(span.dataset.commentIds ?? "[]") as string[];
-      const continued = ids.filter((id) => firstHighlights.has(id));
-      const references = continued.filter(startsThread);
-      for (const id of references) {
-        const first = firstHighlights.get(id);
-        if (first) first.dataset.references ??= "";
-      }
-      if (references.length > 0) {
-        span.dataset.references = references.map((id) => `{#${id}}`).join("");
-      }
-      const added = ids.filter((id) => !firstHighlights.has(id));
-      span.dataset.commentIds = JSON.stringify(added);
-      for (const id of added) firstHighlights.set(id, span);
+    const ids = JSON.parse(span.dataset.commentIds ?? "[]") as string[];
+    const references = ids.filter(
+      (id) => firstHighlights.has(id) && startsThread(id),
+    );
+    for (const id of references) {
+      const first = firstHighlights.get(id);
+      if (first) first.dataset.references ??= "";
     }
+    if (references.length > 0) {
+      span.dataset.references = references.map((id) => `{#${id}}`).join("");
+    }
+    const added = ids.filter((id) => !firstHighlights.has(id));
+    span.dataset.commentIds = JSON.stringify(added);
+    for (const id of added) firstHighlights.set(id, span);
   }
 
   // With the delimiters already in place, Turndown won't move a space at the
