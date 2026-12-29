@@ -1507,11 +1507,60 @@ function anchorRepliesWithTheirRoot(
   }
 }
 
+interface SourceBlock {
+  start: number;
+  end: number;
+  fromNode: number;
+  toNode: number;
+}
+
+// Marked normalizes line endings and can omit source (e.g. reference
+// definitions). Only index a complete, one-to-one mapping to editor nodes.
+function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
+  const blocks: SourceBlock[] = [];
+  let offset = 0;
+  let index = 0;
+  for (const token of tokens) {
+    if (!body.startsWith(token.raw, offset)) return null;
+    const start = offset;
+    offset += token.raw.length;
+    if (token.type === "space") continue;
+
+    const node = doc.content?.[index];
+    if (!node) return null;
+    const type =
+      { code: "codeBlock", hr: "horizontalRule" }[token.type] ?? token.type;
+    if (type === "list") {
+      if (!node.type?.endsWith("List")) return null;
+    } else if (type !== node.type) return null;
+
+    // Keep neighboring lines together. Even across a blank line, changing
+    // a list marker can join two previously separate lists.
+    const end = start + token.raw.replace(/\n+$/, "").length;
+    const previous = blocks.at(-1);
+    if (
+      previous &&
+      (start - previous.end < 2 ||
+        (type === "list" && doc.content?.[index - 1].type?.endsWith("List")))
+    ) {
+      previous.end = end;
+      previous.toNode = index + 1;
+    } else {
+      blocks.push({ start, end, fromNode: index, toNode: index + 1 });
+    }
+    index++;
+  }
+  return offset === body.length && index === doc.content?.length
+    ? blocks
+    : null;
+}
+
 export function criticMarkdownToEditorState(
   markdown: string,
   options?: MarkdownOptions,
 ): {
   doc: JSONContent;
+  blocks: SourceBlock[] | null;
   comments: Map<string, CriticComment>;
   frontmatter: string | null;
   endmatter: string | null;
@@ -1519,7 +1568,8 @@ export function criticMarkdownToEditorState(
   const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
-  const html = parser.parse(body) as string;
+  const tokens = parser.lexer(body);
+  const html = parser.parser(tokens);
   const doc = generateJSON(html, extensions) as JSONContent & {
     yamlFrontmatter?: string;
     yamlEndmatter?: string;
@@ -1533,7 +1583,8 @@ export function criticMarkdownToEditorState(
     doc.yamlEndmatter = endmatter;
   }
 
-  return { doc, comments, frontmatter, endmatter };
+  const blocks = sourceBlocks(body.replaceAll("\r\n", "\n"), tokens, doc);
+  return { doc, comments, frontmatter, endmatter, blocks };
 }
 
 function collectCriticChangesFromDoc(

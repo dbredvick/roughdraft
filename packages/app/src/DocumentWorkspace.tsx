@@ -344,6 +344,8 @@ export function DocumentWorkspace({
     [onDocumentSaveStateChange],
   );
 
+  // Both editors report rail presence after mount. Re-parsing the parent's
+  // saved copy on every acknowledgement is expensive and can lag live edits.
   const [documentHasComments, setDocumentHasComments] = useState(
     () =>
       !!documentPage?.content &&
@@ -351,13 +353,6 @@ export function DocumentWorkspace({
   );
   const documentHeaderRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(documentHasComments);
-
-  useEffect(() => {
-    setDocumentHasComments(
-      !!documentPage?.content &&
-        criticMarkdownHasReviewRail(documentPage.content),
-    );
-  }, [documentPage?.content]);
 
   useEffect(() => {
     const documentIdentity = `${activeDocumentPath ?? ""}:${documentPage?.id ?? ""}`;

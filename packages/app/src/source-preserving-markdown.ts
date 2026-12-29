@@ -124,6 +124,108 @@ export function createSourcePreservingSerializer(
   source: string,
   original: EditorState,
 ): (doc: JSONContent, comments: Map<string, CriticComment>) => string {
+  const serializeAll = createLineSerializer(source, original);
+  const { blocks, frontmatter, endmatter } = original;
+  const before = original.doc.content;
+  // Review YAML and mixed line endings need the whole-file merge.
+  const crlf = source.includes("\r\n");
+  if (
+    !blocks ||
+    blocks.length < 2 ||
+    !before ||
+    endmatter ||
+    (crlf && /(^|[^\r])\n/.test(source))
+  ) {
+    return serializeAll;
+  }
+
+  const body = source.slice(frontmatter?.length ?? 0).replaceAll("\r\n", "\n");
+  const originalKeys = blocks.map(({ fromNode, toNode }) =>
+    JSON.stringify(before.slice(fromNode, toNode)),
+  );
+  // A long review can touch many blocks. Reuse their verified Markdown on
+  // later saves, unless the inline feedback stored outside the doc changes.
+  const edits = new Map<number, { key: string; markdown: string }>();
+  let previousComments = original.comments;
+
+  return (doc, comments) => {
+    const after = doc.content;
+    if (!after) return serializeAll(doc, comments);
+    // Tiptap adds a trailing empty paragraph after a final table.
+    const trailing =
+      after.length === before.length + 1 &&
+      after.at(-1)?.type === "paragraph" &&
+      !after.at(-1)?.content;
+    if (!trailing && after.length !== before.length) {
+      return serializeAll(doc, comments);
+    }
+
+    if (comments !== previousComments) {
+      edits.clear();
+      previousComments = comments;
+    }
+    let result = "";
+    let cursor = 0;
+    for (const [index, { start, end, fromNode, toNode }] of blocks.entries()) {
+      const nodes = after.slice(fromNode, toNode);
+      const key = JSON.stringify(nodes);
+      if (
+        key === originalKeys[index] &&
+        (comments === original.comments || !nodes.some(hasComment))
+      ) {
+        continue;
+      }
+      if (nodes.some((node, i) => node.type !== before[fromNode + i].type)) {
+        return serializeAll(doc, comments);
+      }
+
+      let edit = edits.get(index);
+      if (edit?.key !== key) {
+        // Check both sides in isolation. If a block depends on surrounding
+        // Markdown, leave the decision to the whole-file round trip.
+        const part = body.slice(start, end);
+        const state = criticMarkdownToEditorState(part);
+        if (JSON.stringify(state.doc.content) !== originalKeys[index]) {
+          return serializeAll(doc, comments);
+        }
+        const serializeBlock = createLineSerializer(part, {
+          ...state,
+          comments: original.comments,
+        });
+        const markdown = serializeBlock(
+          { type: "doc", content: nodes },
+          comments,
+        ).replace(/\n$/, "");
+        if (
+          JSON.stringify(criticMarkdownToEditorState(markdown).doc.content) !==
+          key
+        ) {
+          return serializeAll(doc, comments);
+        }
+        edit = { key, markdown };
+        edits.set(index, edit);
+      }
+      result += body.slice(cursor, start) + edit.markdown;
+      cursor = end;
+    }
+
+    result += body.slice(cursor);
+    if (result === body) return source;
+    const edited = result.replace(/\n?$/, "\n");
+    return (
+      (frontmatter ?? "") + (crlf ? edited.replaceAll("\n", "\r\n") : edited)
+    );
+  };
+}
+
+function hasComment(node: JSONContent): boolean {
+  return Boolean(
+    node.marks?.some((mark) => mark.type === "commentRef") ||
+      node.content?.some(hasComment),
+  );
+}
+
+function createLineSerializer(source: string, original: EditorState) {
   const usesCrlf = /\r\n/.test(source) && !/(^|[^\r])\n/.test(source);
   const toLf = (markdown: string) =>
     usesCrlf ? markdown.replaceAll("\r\n", "\n") : markdown;
@@ -144,7 +246,7 @@ export function createSourcePreservingSerializer(
   let base: { markdown: string; lines: string[]; formatting: Hunk[] } | null =
     null;
 
-  return (doc, comments) => {
+  return (doc: JSONContent, comments: Map<string, CriticComment>) => {
     if (!base) {
       const markdown = serialize(original.doc, original.comments, original);
       const lines = markdown.split("\n");
