@@ -18,7 +18,7 @@ A question with a short answer is still just a question. Answer it in chat.
 **Open it and wait.** `roughdraft open /absolute/path/plan.html` shows the page in the user's browser and exits when they press Send review or Approve. What it prints is their review. They might take a minute or an hour, so the command has to outlive your usual timeout:
 
 - In Claude Code, run it with `run_in_background` and a `timeout` of 7200000. Two hours is the most a background command gets, and the default is ten minutes. Tell the user the plan is open and end your turn. You're woken when it exits, so there's nothing to poll.
-- In Codex, run it and keep waiting on that same session with empty input until it exits. Nothing wakes you once your turn ends, so stay in the turn.
+- In Codex, run it and keep waiting on that same session with empty input until it exits. Nothing wakes you once your turn ends, so stay in the turn. Ten or twenty empty waits in a row are normal: they're still reading. If you do have to end the turn first, stop the command with Ctrl-C. While it runs, the page tells them you're listening, and their review would go to a session nobody reads.
 - It starts a local server and opens a browser. If your sandbox blocks that, ask to run it outside the sandbox.
 
 If the wait is cut off, nothing is lost. `roughdraft watch /absolute/path/plan.html` picks it up again, and returns straight away if they finished in the meantime. Run that too when the user tells you they're done reviewing.

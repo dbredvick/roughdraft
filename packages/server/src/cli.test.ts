@@ -896,6 +896,25 @@ describe("cli", () => {
     expect(test.getLastOpenedUrl()).toBeNull();
   });
 
+  it("keeps the record of a server an agent starts while the old one stops", async () => {
+    const test = createTestDependencies();
+    await runCli(["start"], test.deps);
+    const stateFile = path.join(stateDir, "server.json");
+    const oldState = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    const { stopProcess } = test.deps;
+    const newState = { ...oldState, pid: oldState.pid + 1 };
+
+    await runCli(["stop"], {
+      ...test.deps,
+      stopProcess: async (pid) => {
+        await stopProcess(pid);
+        fs.writeFileSync(stateFile, JSON.stringify(newState));
+      },
+    });
+
+    expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toEqual(newState);
+  });
+
   it("stops the running server and removes persisted state", async () => {
     const test = createTestDependencies();
 

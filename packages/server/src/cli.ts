@@ -2169,7 +2169,11 @@ async function stopTrackedServer(deps: CliDependencies): Promise<{
     };
   }
 
-  removeServerStateFile(stateFilePath);
+  // An agent's waiting command may already have started the next server. Its
+  // record stays, or no later `stop` or update could find it.
+  if (readServerStateFromDisk(stateFilePath)?.pid === persistedState.pid) {
+    removeServerStateFile(stateFilePath);
+  }
   return {
     failedPid: null,
     persistedState,

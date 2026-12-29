@@ -48,10 +48,7 @@ main() {
   bin="$prefix/bin/roughdraft"
 
   # Upstream's package owns the same command name, so npm refuses to install
-  # over it. A server left running would also keep serving the old version.
-  if [ -x "$bin" ] && "$bin" status >/dev/null 2>&1; then
-    "$bin" stop >/dev/null 2>&1 || true
-  fi
+  # over it.
   if [ -d "$prefix/lib/node_modules/roughdraft" ]; then
     say "Replacing the npm version of Roughdraft."
     npm uninstall --global --prefix "$prefix" roughdraft >/dev/null
@@ -59,6 +56,10 @@ main() {
 
   npm install --global --prefix "$prefix" --no-audit --no-fund --loglevel=error \
     "$work/roughdraft.tgz" >/dev/null
+
+  # A server left running would keep serving the old version. It stops after the
+  # install because an agent that is waiting on a review starts it right back up.
+  "$bin" stop --all >/dev/null 2>&1 || true
 
   say "Installed roughdraft $("$bin" --version)"
   "$bin" agent-setup --install
