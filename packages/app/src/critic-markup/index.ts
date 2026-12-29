@@ -1571,10 +1571,11 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
       continue;
     }
 
-    // HTML can hold several paragraphs and headings, or only tags.
+    // HTML can hold several paragraphs and headings, or only tags. A whole
+    // table or list is one node.
     const nodeCount =
-      token.type === "htmlTextBlock" && "texts" in token
-        ? token.texts.length
+      token.type === "htmlTextBlock" && "nodeCount" in token
+        ? token.nodeCount
         : 1;
     if (nodeCount === 0) continue;
 
@@ -1588,7 +1589,9 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
       const nodes = doc.content?.slice(index, index + nodeCount) ?? [];
       if (
         nodes.length !== nodeCount ||
-        nodes.some((text) => !text.attrs?.sourceElement)
+        nodes.some(
+          (block) => !block.attrs?.sourceElement && !block.attrs?.sourceTag,
+        )
       ) {
         return null;
       }
