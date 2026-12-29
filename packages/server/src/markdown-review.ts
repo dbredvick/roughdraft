@@ -78,7 +78,9 @@ export function openMarkdownFeedback(index: RfmReviewIndex): RfmReviewItem[] {
 export function formatMarkdownFeedbackForTerminal(
   items: RfmReviewItem[],
 ): string[] {
-  const by = (item: RfmReviewItem) => item.author ?? "unknown";
+  // Further lines of a comment line up under its first.
+  const says = (item: RfmReviewItem, text = item.text) =>
+    `    ${item.author ?? "unknown"}: ${text}`.replace(/\n(?=.)/g, "\n    ");
   return items.flatMap((root) => {
     if (findThreadRoot(root, items) !== root) return [];
 
@@ -87,8 +89,8 @@ export function formatMarkdownFeedbackForTerminal(
     );
     return [
       `${root.id}  ${describePlace(root)}`,
-      `    ${by(root)}: ${describeSuggestion(root) ?? root.text}`,
-      ...replies.map((reply) => `    ${by(reply)}: ${reply.text}`),
+      says(root, describeSuggestion(root) ?? root.text),
+      ...replies.map((reply) => says(reply)),
     ];
   });
 }

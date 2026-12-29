@@ -9,6 +9,7 @@ import {
 } from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
+import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 
 /** Opens `source`, lets `edit` change the editor's document, and saves it. */
 function save(source: string, edit: (doc: JSONContent) => void = () => {}) {
@@ -34,6 +35,7 @@ function saveWithFeedbackAndMetadata(
   source: string,
   text: string,
   replacement?: string,
+  content = "Why?",
 ): string {
   const original = criticMarkdownToEditorState(source);
   // A selection can cross several escape marks within a single word.
@@ -62,7 +64,7 @@ function saveWithFeedbackAndMetadata(
     }
   });
   const doc = edit.doc.toJSON();
-  const comment = createCriticComment({ id: "c1", content: "Why?" });
+  const comment = createCriticComment({ id: "c1", content });
   return createSourcePreservingSerializer(source, original)(
     doc,
     replacement
@@ -71,11 +73,18 @@ function saveWithFeedbackAndMetadata(
   );
 }
 
-function saveWithFeedback(source: string, text: string, replacement?: string) {
-  return saveWithFeedbackAndMetadata(source, text, replacement).replace(
-    /\{id="[cs]1"[^}]*\}/,
-    "",
-  );
+function saveWithFeedback(
+  source: string,
+  text: string,
+  replacement?: string,
+  content?: string,
+) {
+  return saveWithFeedbackAndMetadata(
+    source,
+    text,
+    replacement,
+    content,
+  ).replace(/\{id="[cs]1"[^}]*\}/, "");
 }
 
 const textOf = (node: JSONContent): string =>
@@ -1427,5 +1436,147 @@ suggestions:
 
     expect(saved).toMatch(/^# T\n\nHi\.\n\n---\ncomments:\n {2}c1:\n/);
     expect(saved).toContain("body: Second");
+  });
+});
+
+describe("comments with several lines", () => {
+  const details = '{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}';
+  const text = "one\n\n- two\n- three";
+
+  it.each([
+    ["a paragraph", "Ship it\n"],
+    ["a heading", "# Ship it\n\nToday.\n"],
+    ["a list item", "- Ship it\n- Today\n"],
+    ["a task", "- [ ] Ship it\n- [x] Today\n"],
+    ["a quote", "> Ship it\n"],
+    ["a table cell", "| Plan | Day |\n| --- | --- |\n| Ship it | Friday |\n"],
+    ["an HTML element", '<p align="center">Ship it</p>\n\nToday.\n'],
+    [
+      "a details block",
+      "<details>\n<summary>Plan</summary>\n\nShip it\n</details>\n",
+    ],
+  ])("survive a save in %s, and the CLI lists them whole", (_name, source) => {
+    const saved = saveWithFeedback(source, "Ship", undefined, text);
+    const reopened = criticMarkdownToEditorState(saved);
+
+    expect(saved).toBe(
+      source.replace(
+        "Ship",
+        "{==Ship==}{>>one&NewLine;&NewLine;- two&NewLine;- three<<}",
+      ),
+    );
+    expect([...reopened.comments.values()].map((c) => c.content)).toEqual([
+      text,
+    ]);
+    expect(textOf(reopened.doc)).toBe(
+      textOf(criticMarkdownToEditorState(source).doc),
+    );
+    expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
+      { text, anchorText: "Ship" },
+    ]);
+  });
+
+  it("survive a save when the selection crosses an HTML tag", () => {
+    const source = 'Ship <b id="tag">one two</b> now.\n';
+    const saved = saveWithFeedbackAndMetadata(
+      source,
+      "two now",
+      undefined,
+      text,
+    );
+    const older = saved.replaceAll("&NewLine;", "\n");
+
+    expect(older).not.toBe(saved);
+    for (const file of [saved, older]) {
+      const { doc, comments } = criticMarkdownToEditorState(file);
+      expect([...comments.values()].map((c) => c.content)).toEqual([text]);
+      expect(textOf(doc)).toBe("Ship one two now.");
+      expect(extractRoughdraftReviewIndex(file).items).toMatchObject([
+        { id: "c1", text, anchorText: "two now" },
+      ]);
+    }
+  });
+
+  it("survive a save in a code block", () => {
+    const saved = saveWithFeedback(
+      "```\nship()\n```\n",
+      "ship",
+      undefined,
+      text,
+    );
+
+    expect(
+      criticMarkdownToEditorState(saved).comments.values().next().value,
+    ).toMatchObject({ content: text });
+  });
+
+  // Older versions saved line breaks as they were typed.
+  describe.each([
+    ["a paragraph", `{==Ship==}{>>one\n\ntwo<<}${details} it`],
+    ["a list item", `- {==Ship==}{>>one\n\n  two<<}${details} it`],
+    ["a quote", `> {==Ship==}{>>one\n> \n> two<<}${details} it`],
+    ["an HTML element", `<p>{==Ship==}{>>one\n\ntwo<<}${details} it</p>`],
+  ])("saved with a real blank line in %s", (_name, block) => {
+    const source = `Intro.\n\n${block}\n\n* Kept as  written\n`;
+
+    it.each(["\n", "\r\n"])("open whole with %j line endings", (newline) => {
+      const file = source.replaceAll("\n", newline);
+      const { doc, comments } = criticMarkdownToEditorState(file);
+
+      expect(comments.get("c1")?.content).toBe("one\n\ntwo");
+      expect(textOf(doc)).toContain("Ship it");
+      expect(textOf(doc)).not.toContain("two");
+      expect(extractRoughdraftReviewIndex(file).items).toMatchObject([
+        { id: "c1", text: "one\n\ntwo" },
+      ]);
+    });
+
+    it("stay as written until their own block is edited", () => {
+      expect(save(source)).toBe(source);
+      expect(save(source, replaceText("Intro", "Start"))).toBe(
+        source.replace("Intro", "Start"),
+      );
+      expect(save(source, replaceText("written", "typed"))).toBe(
+        source.replace("written", "typed"),
+      );
+
+      const edited = save(source, replaceText(" it", " them"));
+      const reopened = criticMarkdownToEditorState(edited);
+      expect(reopened.comments.get("c1")?.content).toBe("one\n\ntwo");
+      expect(textOf(reopened.doc)).toContain("Ship them");
+    });
+  });
+
+  it.each([
+    ["on one line", "Is a<br>b or `<br>` right?"],
+    ["over several lines", "Is a<br>b\n\nor `<br>` right?"],
+  ])("written before, %s, keep the HTML tags they talk about", (_name, body) => {
+    const source = `{==Ship==}{>>${body}<<}${details} it\n`;
+    const { comments } = criticMarkdownToEditorState(source);
+    expect(comments.get("c1")?.content).toBe(body);
+
+    const edited = save(source, replaceText(" it", " them"));
+    expect(
+      criticMarkdownToEditorState(edited).comments.get("c1")?.content,
+    ).toBe(body);
+    expect(extractRoughdraftReviewIndex(edited).items).toMatchObject([
+      { id: "c1", text: body },
+    ]);
+  });
+
+  it("are left alone in code", () => {
+    const source = [
+      "```\n{==a==}{>>one\n\ntwo<<}\n```",
+      "Then:",
+      "    {>>one\n\n    two<<}",
+      "",
+    ].join("\n\n");
+
+    expect(textOf(criticMarkdownToEditorState(source).doc)).toContain(
+      "{>>one\n\ntwo<<}",
+    );
+    expect(save(source, replaceText("Then", "Next"))).toBe(
+      source.replace("Then", "Next"),
+    );
   });
 });

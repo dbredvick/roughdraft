@@ -145,13 +145,8 @@ interface ParsedComment {
   endOffset: number;
 }
 
-/** A comment with the exact text it was read from. */
-interface SourcedComment extends ParsedComment {
-  source: string;
-}
-
 /** A comment and any replies written right after it. */
-type CommentRun = [SourcedComment, ...SourcedComment[]];
+type CommentRun = [ParsedComment, ...ParsedComment[]];
 
 interface ParsedSuggestion {
   suggestionKind: RfmSuggestionKind;
@@ -532,7 +527,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       author: attrs.get("by") ?? null,
       createdAt: attrs.get("at") ?? null,
       status: attrs.get("status") ?? null,
-      text: parsed.content,
+      text: commentText(markdown, parsed),
       anchorText: anchor?.text,
       anchorLine: anchor?.line,
       offset: parsed.offset,
@@ -852,7 +847,7 @@ export function appendRoughdraftReply(
     });
   }
 
-  const reply = `{>>${message.replace(/\s*[\r\n]+\s*/g, " ")}<<}${serializeMetadataAttributes(
+  const reply = `{>>${writeCommentText(message)}<<}${serializeMetadataAttributes(
     {
       id: options.id ?? nextRoughdraftCommentId(markdown),
       by: options.author ?? "AI",
@@ -1033,9 +1028,9 @@ function locateCommentsInCode(
     endmatter.offset ?? markdown.length,
   ).flatMap((block) => {
     if (markdownLanguagePattern.test(block.language)) return [];
-    const { code, comments } = separateCommentsFromCode(
-      markdown.slice(block.start, block.end),
-      (run) => run.every(isComplete),
+    const source = markdown.slice(block.start, block.end);
+    const { code, comments } = separateCommentsFromCode(source, (run) =>
+      run.every(isComplete),
     );
     return comments.map((located) => {
       const [root] = located.run;
@@ -1044,7 +1039,7 @@ function locateCommentsInCode(
         comment: {
           id: commentId(root),
           ids: located.run.map(commentId),
-          text: root.content,
+          text: commentText(source, root),
           code: shown.code.slice(shown.start, shown.end),
         },
         block,
@@ -1117,8 +1112,9 @@ export function moveCommentOutOfCode(markdown: string, id: string): string {
   if (!located) return markdown;
 
   const { block, offset } = located;
+  const source = markdown.slice(block.start, block.end);
   const { code, comments } = separateCommentsFromCode(
-    markdown.slice(block.start, block.end),
+    source,
     ([root]) => root.offset === offset,
   );
   const [comment] = comments;
@@ -1138,6 +1134,9 @@ export function moveCommentOutOfCode(markdown: string, id: string): string {
         ...quote,
       });
   const closingLine = markdown.slice(block.end, block.afterOffset);
+  // Older versions wrote a comment's own line breaks as they were typed.
+  const onOneLine = (comment: ParsedComment) =>
+    `{>>${writeCommentText(commentText(source, comment))}<<}`;
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const indent = closingLine.match(/^[ \t>]*/)?.[0] ?? "";
   const blankLine = `${indent.trimEnd()}${lineBreak}`;
@@ -1148,8 +1147,11 @@ export function moveCommentOutOfCode(markdown: string, id: string): string {
     closingLine.replace(/\r?\n$/, ""),
     lineBreak,
     blankLine,
-    `${indent}{>>${root.content}<<}${details}`,
-    ...replies.map((reply) => reply.source),
+    `${indent}${onOneLine(root)}${details}`,
+    ...replies.map(
+      (reply) =>
+        onOneLine(reply) + source.slice(reply.markerEndOffset, reply.endOffset),
+    ),
     lineBreak,
     // Text right below would otherwise join the comment's paragraph.
     /^[ \t>]*[^\s>]/.test(rest) ? blankLine : "",
@@ -1254,12 +1256,7 @@ function separateCommentsFromCode(
     const close = open === -1 ? -1 : source.indexOf("==}", open + 3);
     if (close === -1) break;
 
-    const [root, ...replies] = parseCommentRun(source, close + 3).map(
-      (comment) => ({
-        ...comment,
-        source: source.slice(comment.offset, comment.endOffset),
-      }),
-    );
+    const [root, ...replies] = parseCommentRun(source, close + 3);
     const run: CommentRun | null = root ? [root, ...replies] : null;
     if (!run || !isComment(run)) {
       code += source.slice(offset, open + 3);
@@ -1446,6 +1443,13 @@ function parseComment(
     markerEndOffset: close + 3,
     endOffset: metadata?.endOffset ?? close + 3,
   };
+}
+
+/** What a comment says, however its line breaks are written in `source`. */
+function commentText(source: string, comment: ParsedComment): string {
+  return readCommentText(
+    unindentCommentLines(comment.content, source.slice(0, comment.offset)),
+  );
 }
 
 /** The comments written one straight after another from `offset` on. */
@@ -2075,3 +2079,8 @@ function isValidDateTime(value: string): boolean {
   return dateTimePattern.test(value) && !Number.isNaN(Date.parse(value));
 }
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import {
+  readCommentText,
+  unindentCommentLines,
+  writeCommentText,
+} from "./comment-text.js";
