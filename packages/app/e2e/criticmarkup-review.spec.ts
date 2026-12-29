@@ -1935,6 +1935,33 @@ test.describe("CriticMarkup review flows", () => {
       });
     }
 
+    for (const { id, action, expected } of [
+      { id: "s1", action: "reject", expected: "Use one {~~two~>X~~}{s2}.\n" },
+      { id: "s2", action: "reject", expected: "Use {--one--}{s1} two.\n" },
+      { id: "s1", action: "accept", expected: "Use {~~two~>X~~}{s2}.\n" },
+      { id: "s2", action: "accept", expected: "Use {--one--}{s1} X.\n" },
+    ]) {
+      test(`when replacing from struck-out text into the words after it, then ${action}ing ${id} @smoke`, async ({
+        page,
+      }) => {
+        const filePath = await open(
+          page,
+          `Use {--one--}{id="s1" ${by}} two.\n`,
+        );
+        await select(page, "ne two");
+        await page.keyboard.type("X");
+
+        await expect.poll(read).toContain("~>X~~}");
+        expect(text()).toBe("Use {--one--}{s1} {~~two~>X~~}{s2}.\n");
+        await expectHealthy(filePath);
+
+        await page.reload();
+        await answer(page, id, action);
+        expect(text()).toBe(expected);
+        await expectHealthy(filePath);
+      });
+    }
+
     for (const { name, lineBreak } of [
       { name: "two spaces", lineBreak: "  \n" },
       { name: "a backslash", lineBreak: "\\\n" },

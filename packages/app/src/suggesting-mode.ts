@@ -202,9 +202,34 @@ function splitBetweenComments(
   }));
 }
 
+/** The parts of a range that aren't struck out by a suggestion already. */
+function splitAroundStruckOut(
+  doc: ProseMirrorNode,
+  { from, to }: Range,
+): Range[] {
+  const parts: Range[] = [];
+  let continues = false;
+
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!isReviewable(node)) return;
+    if (node.marks.some(isStruckOut)) {
+      continues = false;
+      return;
+    }
+
+    const end = Math.min(pos + node.nodeSize, to);
+    if (continues) parts[parts.length - 1].to = end;
+    else parts.push({ from: Math.max(pos, from), to: end });
+    continues = true;
+  });
+
+  return parts;
+}
+
 /**
- * The suggestions it takes to remove a range: one, unless comments split it.
- * With a replacement, the last one is where the new text goes.
+ * The suggestions it takes to remove a range: one, unless comments or text that
+ * is struck out already split it. With a replacement, the last one is where the
+ * new text goes.
  */
 function createRemovals(
   doc: ProseMirrorNode,
@@ -212,7 +237,9 @@ function createRemovals(
   lastKind: "deletion" | "substitution-old",
 ): Array<Range & { change: CriticChangeAttrs }> {
   const existingChanges = getDocumentCriticChanges(doc);
-  const ranges = splitBetweenComments(doc, range);
+  const ranges = splitAroundStruckOut(doc, range).flatMap((part) =>
+    splitBetweenComments(doc, part),
+  );
 
   return ranges.map((part, index) => {
     const change = createCriticChange(

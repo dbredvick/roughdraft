@@ -595,15 +595,19 @@ const typeX = (markdown: string, place: string) =>
     suggestContent(tr, from, to, [tr.doc.type.schema.text("X")]),
   );
 
-/** Opens a saved file and accepts or rejects every suggestion in it. */
-function resolveAll(markdown: string, answer: "accept" | "reject") {
+/** Opens a saved file and accepts or rejects suggestions in it: all, or `ids`. */
+function resolve(
+  markdown: string,
+  answer: "accept" | "reject",
+  ids = [...markdown.matchAll(/\{(s\d)\}/g)].map(([, id]) => id),
+) {
   const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
   const editor = new Editor({
     element: document.createElement("div"),
     extensions: createEditorExtensions(""),
     content: doc,
   });
-  for (const [, id] of markdown.matchAll(/\{(s\d)\}/g)) {
+  for (const id of ids) {
     if (answer === "accept") editor.commands.acceptCriticChange(id);
     else editor.commands.rejectCriticChange(id);
   }
@@ -725,14 +729,14 @@ describe("suggesting mode in commented text", () => {
       ],
     ])("splits a replacement of %s, and rejecting it puts both comments back on their own words", (_, place, expected) => {
       expect(typeX(twoComments, place)).toBe(expected);
-      expect(resolveAll(expected, "reject")).toBe(twoComments);
+      expect(resolve(expected, "reject")).toBe(twoComments);
     });
 
     it("splits a deletion so both comments keep their words", () => {
       expect(edit(twoComments, "one [two three] four", suggestDeletion)).toBe(
         deleted,
       );
-      expect(resolveAll(deleted, "reject")).toBe(twoComments);
+      expect(resolve(deleted, "reject")).toBe(twoComments);
     });
 
     it("starts a second deletion when deleting a character at a time", () => {
@@ -817,6 +821,61 @@ describe("a suggestion in one piece", () => {
     expect(edit(markdown, place, suggestDeletion)).toBe(expected);
   });
 
+  describe("beside or around text that's already struck out", () => {
+    const struck = "Use {--one--}{s1} two.\n";
+
+    it("replaces only the rest of the selection, and each can be answered alone", () => {
+      const replaced = "Use {--one--}{s1} {~~two~>X~~}{s2}.\n";
+      expect(typeX(struck, "Use o[ne two].")).toBe(replaced);
+
+      expect(resolve(replaced, "reject", ["s2"])).toBe(struck);
+      expect(resolve(replaced, "accept", ["s2"])).toBe(
+        "Use {--one--}{s1} X.\n",
+      );
+      expect(resolve(replaced, "reject", ["s1"])).toBe(
+        "Use one {~~two~>X~~}{s2}.\n",
+      );
+      expect(resolve(replaced, "accept", ["s1"])).toBe(
+        "Use {~~two~>X~~}{s2}.\n",
+      );
+    });
+
+    it.each([
+      [
+        "that ends in it",
+        struck,
+        "[Use o]ne two.",
+        "{~~Use~>X~~}{s2} {--one--}{s1} two.\n",
+      ],
+      [
+        "all around it",
+        struck,
+        "[Use one two].",
+        "{--Use--}{s2} {--one--}{s1} {~~two~>X~~}{s3}.\n",
+      ],
+      [
+        "that starts in a replacement",
+        "Use {~~one~>1~~}{s1} two.\n",
+        "Use o[ne1 two].",
+        "Use {--one--}{s1} {~~two~>X~~}{s2}.\n",
+      ],
+      [
+        "that starts in a deletion someone replied to",
+        '{--one--}{s1}{>>Sure<<}{c1 re="s1"} two.\n',
+        "o[ne two].",
+        '{--one--}{s1}{>>Sure<<}{c1 re="s1"} {~~two~>X~~}{s2}.\n',
+      ],
+    ])("keeps it whole in a replacement %s", (_, markdown, place, expected) => {
+      expect(typeX(markdown, place)).toBe(expected);
+    });
+
+    it("adds the rest of a deleted selection to the same deletion", () => {
+      expect(edit(struck, "[Use one two].", suggestDeletion)).toBe(
+        "{--Use one two--}{s1}.\n",
+      );
+    });
+  });
+
   describe("over a line break", () => {
     const original = "Use one  \ntwo now.\n";
 
@@ -847,8 +906,8 @@ describe("a suggestion in one piece", () => {
       ],
     ])("replaces %s", (_, place, expected, accepted) => {
       expect(typeX(original, place)).toBe(expected);
-      expect(resolveAll(expected, "accept")).toBe(accepted);
-      expect(resolveAll(expected, "reject")).toBe(original);
+      expect(resolve(expected, "accept")).toBe(accepted);
+      expect(resolve(expected, "reject")).toBe(original);
     });
 
     it.each([
@@ -866,8 +925,8 @@ describe("a suggestion in one piece", () => {
       ],
     ])("deletes %s", (_, place, expected, accepted) => {
       expect(edit(original, place, suggestDeletion)).toBe(expected);
-      expect(resolveAll(expected, "accept")).toBe(accepted);
-      expect(resolveAll(expected, "reject")).toBe(original);
+      expect(resolve(expected, "accept")).toBe(accepted);
+      expect(resolve(expected, "reject")).toBe(original);
     });
 
     it("joins the break to the letters deleted before it", () => {
@@ -886,7 +945,7 @@ describe("a suggestion in one piece", () => {
       const replaced =
         "{--one  \n--}{s1}{>>Why?<<}{c1}{~~two~>X~~}{s2}{>>How?<<}{c2} now\n";
       expect(typeX(commented, "[one⏎two] now")).toBe(replaced);
-      expect(resolveAll(replaced, "accept")).toContain("X");
+      expect(resolve(replaced, "accept")).toContain("X");
     });
   });
 });
