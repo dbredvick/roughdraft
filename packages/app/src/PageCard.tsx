@@ -787,21 +787,26 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     [backend, resolveFileUrl, resolveLinkUrl],
   );
 
+  const refreshCriticChangesNow = useCallback(() => {
+    if (criticChangeFrameRef.current != null) {
+      cancelAnimationFrame(criticChangeFrameRef.current);
+      criticChangeFrameRef.current = null;
+    }
+
+    setCriticChanges(
+      getDocumentCriticChangeRailItems(editorRef.current, commentsRef.current),
+    );
+  }, []);
+
   const refreshCriticChanges = useCallback(() => {
     if (criticChangeFrameRef.current != null) {
       cancelAnimationFrame(criticChangeFrameRef.current);
     }
 
-    criticChangeFrameRef.current = requestAnimationFrame(() => {
-      criticChangeFrameRef.current = null;
-      setCriticChanges(
-        getDocumentCriticChangeRailItems(
-          editorRef.current,
-          commentsRef.current,
-        ),
-      );
-    });
-  }, []);
+    criticChangeFrameRef.current = requestAnimationFrame(
+      refreshCriticChangesNow,
+    );
+  }, [refreshCriticChangesNow]);
 
   useEffect(() => {
     return () => {
@@ -1346,7 +1351,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       equalityFn: areCommentIdListsEqual,
     }) ?? [];
 
-  const { commentGroups, contentHeight, measureLayout } =
+  const { commentGroups, contentHeight, measureLayout, measureLayoutNow } =
     useCommentAnchorLayout(editor, comments.size > 0);
 
   useEffect(() => {
@@ -1581,21 +1586,23 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     );
 
     suppressNextMarkdownUpdateRef.current = true;
-    currentEditor
-      .chain()
-      .focus()
-      .setCommentRef({ commentIds: [...existingIds, comment.id] })
-      .run();
+    // Don't focus the editor here. Tiptap does that a frame later, which would
+    // take focus back from the comment box.
+    currentEditor.commands.setCommentRef({
+      commentIds: [...existingIds, comment.id],
+    });
     if (suppressNextMarkdownUpdateRef.current) {
       suppressNextMarkdownUpdateRef.current = false;
     }
 
     setSelectedCommentId(comment.id);
     setPendingFocusCommentId(comment.id);
-    requestAnimationFrame(() => {
-      measureLayout();
-    });
-  }, [measureLayout]);
+    // Anything typed next belongs to the comment, so its box has to mount and
+    // take focus before the browser handles another key. Suggestions refresh in
+    // the same step because a comment on one is shown in its card.
+    refreshCriticChangesNow();
+    measureLayoutNow();
+  }, [measureLayoutNow, refreshCriticChangesNow]);
 
   const handleSuggestDeletion = useCallback(() => {
     const currentEditor = editorRef.current;
@@ -1783,11 +1790,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setSelectedCommentId(comment.id);
       setHoveredCommentId(null);
       setPendingFocusCommentId(comment.id);
-      requestAnimationFrame(() => {
-        measureLayout();
-      });
+      measureLayoutNow();
     },
-    [measureLayout],
+    [measureLayoutNow],
   );
 
   const removeSuggestionComments = useCallback(
@@ -1886,12 +1891,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setSelectedCommentId(comment.id);
       setHoveredCommentId(null);
       setPendingFocusCommentId(comment.id);
-      refreshCriticChanges();
-      requestAnimationFrame(() => {
-        measureLayout();
-      });
+      refreshCriticChangesNow();
+      measureLayoutNow();
     },
-    [measureLayout, refreshCriticChanges],
+    [measureLayoutNow, refreshCriticChangesNow],
   );
 
   const deleteComment = useCallback(

@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import { runCli } from "../../server/src/cli";
 import {
@@ -434,6 +434,154 @@ test.describe("CriticMarkup review flows", () => {
       file: "new-comment.md",
     });
   });
+
+  // Each way in leaves the pointer or focus ready, then returns the last step.
+  const comment = {
+    source: "# Release plan\n\nShip it on Friday.\n",
+    saved: "# {==Release plan==}{>>Whose?<<}\n\nShip it on Friday.\n",
+  };
+  const reply = {
+    source: `# Release plan\n\n{==Ship it==}{>>When?<<}{id="c1" by="AI" at="2026-12-28T10:00:00.000Z"} on Friday.\n`,
+    saved:
+      "# Release plan\n\n{==Ship it==}{>>When?<<}{>>Whose?<<} on Friday.\n",
+  };
+  const commentOnSuggestion = {
+    source: `# {++Release plan++}{id="s1" by="AI" at="2026-12-28T10:00:00.000Z"}\n\nShip it on Friday.\n`,
+    saved: "# {++Release plan++}{>>Whose?<<}\n\nShip it on Friday.\n",
+  };
+  const suggestionReply = {
+    source: `# Release plan\n\nShip it {++early++}{id="s1" by="AI" at="2026-12-28T10:00:00.000Z"} on Friday.\n`,
+    saved: "# Release plan\n\nShip it {++early++}{>>Whose?<<} on Friday.\n",
+  };
+  const pointAt = async (page: Page, target: Locator) => {
+    // Hovering waits for the target to stop moving.
+    await target.hover();
+    return () => [page.mouse.down(), page.mouse.up()];
+  };
+  const selectHeading = async (page: Page) => {
+    await selectRichText(page, "Release plan");
+    const button = page.getByTestId("selection-menu-action-comment");
+    await expect(button).toBeVisible();
+    return button;
+  };
+  const waysToComment: {
+    name: string;
+    doc: { source: string; saved: string };
+    width?: number;
+    prepare: (page: Page) => Promise<() => Promise<void>[]>;
+  }[] = [
+    {
+      name: "the Comment button",
+      doc: comment,
+      prepare: async (page) => pointAt(page, await selectHeading(page)),
+    },
+    {
+      name: "the Comment button in a narrow window",
+      doc: comment,
+      width: 390,
+      prepare: async (page) => pointAt(page, await selectHeading(page)),
+    },
+    {
+      name: "the Comment button on a suggestion",
+      doc: commentOnSuggestion,
+      prepare: async (page) => pointAt(page, await selectHeading(page)),
+    },
+    {
+      name: "the comment keyboard shortcut",
+      doc: comment,
+      prepare: async (page) => {
+        await selectHeading(page);
+        const modifier = await page.evaluate(() => {
+          const { userAgentData } = navigator as Navigator & {
+            userAgentData?: { platform: string };
+          };
+          const platform = userAgentData?.platform ?? navigator.platform;
+          return /mac/i.test(platform) ? "Meta" : "Control";
+        });
+        // Held down already, so each step below is a single event.
+        await page.keyboard.down(modifier);
+        await page.keyboard.down("Alt");
+        return () => [
+          page.keyboard.down("KeyM"),
+          page.keyboard.up("KeyM"),
+          page.keyboard.up("Alt"),
+          page.keyboard.up(modifier),
+        ];
+      },
+    },
+    {
+      name: "the right-click menu",
+      doc: comment,
+      prepare: async (page) => {
+        await selectHeading(page);
+        await richTextEditor(page)
+          .getByRole("heading")
+          .click({ button: "right", position: { x: 20, y: 15 } });
+        return pointAt(
+          page,
+          page.getByTestId("editor-context-menu-action-add-comment"),
+        );
+      },
+    },
+    {
+      name: "Reply",
+      doc: reply,
+      prepare: async (page) => {
+        await richTextEditor(page).getByText("Ship it").click();
+        return pointAt(page, page.getByTestId("comment-rail-c1-action-reply"));
+      },
+    },
+    {
+      name: "the reply keyboard shortcut",
+      doc: reply,
+      prepare: async (page) => {
+        await richTextEditor(page).getByText("Ship it").click();
+        const thread = page.getByTestId("comment-rail-c1");
+        await thread.getByText("When?").click();
+        await expect(thread).toBeFocused();
+        return () => [page.keyboard.press("r")];
+      },
+    },
+    {
+      name: "Reply on a suggestion",
+      doc: suggestionReply,
+      prepare: async (page) => {
+        await richTextEditor(page).getByText("early").click();
+        return pointAt(page, page.getByTestId("comment-rail-s1-action-reply"));
+      },
+    },
+  ];
+
+  for (const { name, doc, width, prepare } of waysToComment) {
+    test(`puts words typed straight after ${name} in the comment @smoke`, async ({
+      page,
+    }) => {
+      if (width) await page.setViewportSize({ width, height: 844 });
+      const file = writeProjectFile(projectDir, "plan.md", doc.source);
+      await openMarkdownFile(page, file, "rich-text");
+      const choose = await prepare(page);
+
+      const devtools = await page.context().newCDPSession(page);
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+      // Queued together, so the keys arrive while the click is still being handled.
+      await Promise.all([
+        ...choose(),
+        ...[..."Whose?"].map((key) => page.keyboard.press(key)),
+      ]);
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+
+      const commentBox = page
+        .getByTestId(/^comment-(rail|banner)-c\d+-editor$/)
+        .filter({ visible: true });
+      await expect(commentBox).toHaveValue("Whose?");
+      await commentBox.press("ControlOrMeta+Enter");
+      await expect
+        .poll(() =>
+          readProjectFile(projectDir, "plan.md").replace(/\{id="[^}]*\}/g, ""),
+        )
+        .toBe(doc.saved);
+    });
+  }
 
   test("keeps the whole sentence when a comment covers it and a suggestion in it @smoke", async ({
     page,

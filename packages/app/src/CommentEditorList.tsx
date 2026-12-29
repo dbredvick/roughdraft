@@ -15,6 +15,7 @@ import {
   type MutableRefObject,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -192,7 +193,9 @@ export function CommentEditorList({
     );
   }, [comments]);
 
-  useEffect(() => {
+  // Layout effects run in the same step as the click or shortcut that added the
+  // comment, so the box has focus before the next key press arrives.
+  useLayoutEffect(() => {
     if (!interactive) return;
     if (!pendingFocusCommentId) return;
 
@@ -211,7 +214,7 @@ export function CommentEditorList({
     );
   }, [commentMap, interactive, pendingFocusCommentId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!interactive) return;
     if (!pendingFocusCommentId) return;
     if (!editingCommentIds.includes(pendingFocusCommentId)) return;

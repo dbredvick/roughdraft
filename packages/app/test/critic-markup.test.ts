@@ -1627,6 +1627,20 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
+  it.each([
+    "1. ",
+    "- ",
+    "> - ",
+  ])("reads past a closing tag in code that starts a %slist item", (marker) => {
+    const indent = marker.replace(/[^>]/g, " ");
+    const input = `<details>\n<summary>Steps</summary>\n\n${marker}\`\`\`html\n${indent}</details>\n${indent}\`\`\`\n\nLast.\n\n</details>\n`;
+    const { doc } = criticMarkdownToEditorState(input);
+
+    expect(doc.content?.map((node) => node.type)).toEqual(["details"]);
+    expect(textOf(doc.content?.[0]?.content?.at(-1) ?? {})).toBe("Last.");
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
   it("reads past closing tags in indented code to the end of a details block", () => {
     const input = [
       "<details>",
