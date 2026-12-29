@@ -338,9 +338,8 @@ describe("comments on code", () => {
       });
     });
 
-    const markup = (text: string) => `{--${text}--}{${details("s1")}}`;
     expect(saved).toBe(
-      `${markup("Before.")}\n\n${code}\n\n${markup("After.")}\n`,
+      `{--Before.--}{${details("s1")}}\n\n${code}\n\n{--After.--}{${details("s2")} with="s1"}\n`,
     );
   });
 

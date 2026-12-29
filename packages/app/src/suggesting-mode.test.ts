@@ -92,7 +92,7 @@ function suggestingType(editor: Editor, text: string) {
   const { from, to } = editor.state.selection;
   const content = [editor.schema.text(text)];
   const { tr } = editor.state;
-  suggestContent(tr, from, to, content);
+  suggestContent(tr, [{ from, to }], content);
   editor.view.dispatch(tr);
 }
 
@@ -116,7 +116,7 @@ function suggestingBackspace(editor: Editor) {
   if (from === to) return;
 
   const { tr } = state;
-  suggestDeletion(tr, from, to);
+  suggestDeletion(tr, [{ from, to }]);
   const mappedPos = tr.mapping.map(from, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -146,7 +146,7 @@ function suggestingCtrlBackspace(editor: Editor) {
   if (from === to) return;
 
   const { tr } = state;
-  suggestDeletion(tr, from, to);
+  suggestDeletion(tr, [{ from, to }]);
   const mappedPos = tr.mapping.map(from, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -173,7 +173,7 @@ function suggestingCtrlDelete(editor: Editor) {
   if (from === to) return;
 
   const { tr } = state;
-  suggestDeletion(tr, from, to);
+  suggestDeletion(tr, [{ from, to }]);
   const mappedPos = tr.mapping.map(to, -1);
   tr.setSelection(TextSelection.create(tr.doc, mappedPos));
   tr.scrollIntoView();
@@ -196,7 +196,7 @@ function suggestingCut(editor: Editor) {
   const to = selection.to;
 
   const { tr } = state;
-  suggestDeletion(tr, from, to);
+  suggestDeletion(tr, [{ from, to }]);
   editor.view.dispatch(tr.scrollIntoView());
 }
 
@@ -552,12 +552,12 @@ describe("Type-with-selection should delete addition text, not mark as substitut
 
 describe("suggesting mode in commented text", () => {
   const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
-  // Items are written {s1} or {c2 re="s1"} here, and in full in the file.
+  // Items are written {s1}, {s2 with="s1"} or {c2 re="s1"} here, and in full in the file.
   const expand = (markdown: string) =>
-    markdown.replace(/\{([sc]\d)( re="\w+")?\}/g, `{id="$1" ${by}$2}`);
+    markdown.replace(/\{([sc]\d)( (?:re|with)="\w+")?\}/g, `{id="$1" ${by}$2}`);
   const shorten = (markdown: string) =>
     markdown.replace(
-      /\{id="(\w+)" by="user" at="[^"]+"( re="\w+")?\}/g,
+      /\{id="(\w+)" by="user" at="[^"]+"( (?:re|with)="\w+")?\}/g,
       "{$1$2}",
     );
 
@@ -590,9 +590,13 @@ describe("suggesting mode in commented text", () => {
     return shorten(saved);
   }
 
+  const remove = (markdown: string, place: string) =>
+    edit(markdown, place, (tr, from, to) =>
+      suggestDeletion(tr, [{ from, to }]),
+    );
   const typeX = (markdown: string, place: string) =>
     edit(markdown, place, (tr, from, to) =>
-      suggestContent(tr, from, to, [tr.doc.type.schema.text("X")]),
+      suggestContent(tr, [{ from, to }], [tr.doc.type.schema.text("X")]),
     );
 
   it.each([
@@ -678,11 +682,114 @@ describe("suggesting mode in commented text", () => {
     );
   });
 
+  // Places are found in the text alone, so count two for each new block.
+  it.each([
+    [
+      "deletes from one paragraph into the next",
+      "One two.\n\nThree four.\n",
+      { from: 5, to: 16 },
+      "",
+      'One {--two.--}{s1}\n\n{--Three--}{s2 with="s1"} four.\n',
+    ],
+    [
+      "replaces from one paragraph into the next",
+      "One two.\n\nThree four.\n",
+      { from: 5, to: 16 },
+      "X",
+      'One {--two.--}{s1}\n\n{~~Three~>X~~}{s2 with="s1"} four.\n',
+    ],
+    [
+      "puts new text beside the old when the selection ends at the next paragraph",
+      "One two.\n\nThree four.\n",
+      { from: 5, to: 11 },
+      "X",
+      "One {~~two.~>X~~}{s1}\n\nThree four.\n",
+    ],
+    [
+      "joins a deletion that is already there",
+      "One {--two--}{s1}.\n\nThree four.\n",
+      { from: 8, to: 16 },
+      "",
+      'One {--two.--}{s1}\n\n{--Three--}{s2 with="s1"} four.\n',
+    ],
+    [
+      "types inside a deletion",
+      "One {--two three--}{s1} four.\n",
+      { from: 8, to: 8 },
+      "X",
+      'One {--two--}{s1}{++X++}{s2} {--three--}{s3 with="s1"} four.\n',
+    ],
+    [
+      "does not reuse the id of a first part that is gone",
+      'One two {--three--}{s2 with="s3"}.\n',
+      { from: 1, to: 4 },
+      "",
+      '{--One--}{s4} two {--three--}{s2 with="s3"}.\n',
+    ],
+    [
+      "gives repeated ids from an older version their own",
+      "One {--two.--}{s1}\n\n{--Three--}{s1} four.\n",
+      { from: 22, to: 22 },
+      "X",
+      'One {--two.--}{s1}\n\n{--Three--}{s2 with="s1"} four.{++X++}{s3}\n',
+    ],
+  ])("%s, with one id for each part", (_, markdown, range, text, expected) => {
+    const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
+    const editor = createTestEditor();
+    editor.commands.setContent(doc);
+    const { tr } = editor.state;
+    if (text) suggestContent(tr, [range], [editor.schema.text(text)]);
+    else suggestDeletion(tr, [range]);
+    editor.view.dispatch(tr);
+
+    expect(
+      shorten(editorStateToCriticMarkdown(editor.getJSON(), comments)),
+    ).toBe(expected);
+    editor.destroy();
+  });
+
+  it("links the parts in the YAML of a file that keeps its details there", () => {
+    const markdown =
+      'One two.\n\nThree four.{>>Why?<<}{#c1}\n\n---\ncomments:\n  c1:\n    by: user\n    at: "2026-04-23T18:00:00.000Z"\n';
+    const { doc, comments, endmatter } = criticMarkdownToEditorState(markdown);
+    const editor = createTestEditor();
+    editor.commands.setContent(doc);
+    const { tr } = editor.state;
+    suggestDeletion(tr, [{ from: 5, to: 16 }]);
+    editor.view.dispatch(tr);
+
+    const saved = editorStateToCriticMarkdown(editor.getJSON(), comments, {
+      endmatter,
+    });
+    expect(saved).toContain("One {--two.--}{#s1}\n\n{--Three--}{#s2} four.");
+    expect(saved).toMatch(/ {2}s2:\n( {4}.*\n)* {4}with: s1\n/);
+    editor.destroy();
+  });
+
+  it("deletes a line break between the words, and rejecting puts it back", () => {
+    const markdown = "One two.  \nThree four.\n";
+    const editor = createTestEditor();
+    editor.commands.setContent(criticMarkdownToEditorState(markdown).doc);
+    const save = () =>
+      shorten(editorStateToCriticMarkdown(editor.getJSON(), new Map()));
+    const { tr } = editor.state;
+    suggestDeletion(tr, [{ from: 5, to: 15 }]);
+    editor.view.dispatch(tr);
+    expect(save()).toBe("One {--two.  \nThree--}{s1} four.\n");
+
+    editor.commands.rejectCriticChange("s1");
+    expect(save()).toBe(markdown);
+    editor.commands.undo();
+    editor.commands.acceptCriticChange("s1");
+    expect(save()).toBe("One four.\n");
+    editor.destroy();
+  });
+
   describe("from one comment into the next", () => {
     const twoComments =
       "{==one two==}{>>Why?<<}{c1} {==three four==}{>>How?<<}{c2}\n";
     const deleted =
-      "{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={--three--}{s2} four==}{>>How?<<}{c2}\n";
+      '{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={--three--}{s2 with="s1"} four==}{>>How?<<}{c2}\n';
 
     /** Opens a saved file and rejects every suggestion in it. */
     const rejectAll = (markdown: string) => {
@@ -692,7 +799,7 @@ describe("suggesting mode in commented text", () => {
         extensions: createEditorExtensions(""),
         content: doc,
       });
-      for (const [, id] of markdown.matchAll(/\{(s\d)\}/g)) {
+      for (const [, id] of markdown.matchAll(/\{(s\d)[ }]/g)) {
         editor.commands.rejectCriticChange(id);
       }
       const saved = editorStateToCriticMarkdown(editor.getJSON(), comments);
@@ -704,22 +811,22 @@ describe("suggesting mode in commented text", () => {
       [
         "part of both",
         "one [two three] four",
-        "{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={~~three~>X~~}{s2} four==}{>>How?<<}{c2}\n",
+        '{==one {--two--}{s1}==}{>>Why?<<}{c1} {=={~~three~>X~~}{s2 with="s1"} four==}{>>How?<<}{c2}\n',
       ],
       [
         "part of the first and all of the second",
         "one [two three four]",
-        "{==one {--two--}{s1}==}{>>Why?<<}{c1} {~~three four~>X~~}{s2}{>>How?<<}{c2}\n",
+        '{==one {--two--}{s1}==}{>>Why?<<}{c1} {~~three four~>X~~}{s2 with="s1"}{>>How?<<}{c2}\n',
       ],
       [
         "all of the first and part of the second",
         "[one two three] four",
-        "{--one two--}{s1}{>>Why?<<}{c1} {=={~~three~>X~~}{s2} four==}{>>How?<<}{c2}\n",
+        '{--one two--}{s1}{>>Why?<<}{c1} {=={~~three~>X~~}{s2 with="s1"} four==}{>>How?<<}{c2}\n',
       ],
       [
         "all of both",
         "[one two three four]",
-        "{--one two--}{s1}{>>Why?<<}{c1} {~~three four~>X~~}{s2}{>>How?<<}{c2}\n",
+        '{--one two--}{s1}{>>Why?<<}{c1} {~~three four~>X~~}{s2 with="s1"}{>>How?<<}{c2}\n',
       ],
     ])("splits a replacement of %s, and rejecting it puts both comments back on their own words", (_, place, expected) => {
       expect(typeX(twoComments, place)).toBe(expected);
@@ -727,9 +834,7 @@ describe("suggesting mode in commented text", () => {
     });
 
     it("splits a deletion so both comments keep their words", () => {
-      expect(edit(twoComments, "one [two three] four", suggestDeletion)).toBe(
-        deleted,
-      );
+      expect(remove(twoComments, "one [two three] four")).toBe(deleted);
       expect(rejectAll(deleted)).toBe(twoComments);
     });
 
@@ -737,10 +842,10 @@ describe("suggesting mode in commented text", () => {
       expect(
         edit(twoComments, "one [two three] four", (tr, from, to) => {
           for (let position = from; position < to; position += 1) {
-            suggestDeletion(tr, position, position + 1);
+            suggestDeletion(tr, [{ from: position, to: position + 1 }]);
           }
         }),
-      ).toBe(deleted);
+      ).toBe(deleted.replace(' with="s1"', ""));
     });
 
     it("splits once for each further comment", () => {
@@ -750,7 +855,7 @@ describe("suggesting mode in commented text", () => {
           "[one and two three four]",
         ),
       ).toBe(
-        "{--one and--}{s1}{>>A<<}{c1} {--two--}{s2}{>>B<<}{c2} {~~three four~>X~~}{s3}{>>C<<}{c3}\n",
+        '{--one and--}{s1}{>>A<<}{c1} {--two--}{s2 with="s1"}{>>B<<}{c2} {~~three four~>X~~}{s3 with="s1"}{>>C<<}{c3}\n',
       );
     });
   });

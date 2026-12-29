@@ -88,7 +88,7 @@ export function formatMarkdownFeedbackForTerminal(
       (item) => item !== root && findThreadRoot(item, items) === root,
     );
     return [
-      `${root.id}  ${describePlace(root)}`,
+      `${root.id}  ${describePlace(root)}${root.with ? `, with ${root.with}` : ""}`,
       says(root, describeSuggestion(root) ?? root.text),
       ...replies.map((reply) => says(reply)),
     ];

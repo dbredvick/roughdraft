@@ -1379,6 +1379,15 @@ function printCriticMarkupHelp(log: (message: string) => void) {
     "  Comment ids are document-local and usually look like `c1`, `c2`, `c3`.",
   );
   log("");
+  log("An edit across several paragraphs, list items or table cells:");
+  log("  Each part has its own id, and later parts name the first in `with`.");
+  log("  Apply all the parts, or none of them:");
+  log('    One {--two.--}{id="s1" by="user" at="2026-04-28T12:00:00.000Z"}');
+  log("");
+  log(
+    '    {--Three--}{id="s2" by="user" at="2026-04-28T12:00:00.000Z" with="s1"} four.',
+  );
+  log("");
   log("Code blocks:");
   log(
     "  Treat CriticMarkup inside fenced code blocks as literal example text.",

@@ -353,6 +353,8 @@ Supported attributes:
   
 - `re` links a reply to another comment or suggestion id.
   
+- `with` links the parts of one suggested change that covers several paragraphs, list items or table cells. It names the first part.
+  
 
 Replies are stored in endmatter with a `body` and `re` pointer:
 
