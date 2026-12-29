@@ -896,6 +896,15 @@ suggestions:
   });
 
   it.each([
+    "<ul><li><!-- note --></li></ul>",
+    "<table><tr><td><!-- note --></td></tr></table>",
+  ])("still shows a comment inside a cell or item in %s", (source) => {
+    const { doc } = criticMarkdownToEditorState(source);
+    const schema = getSchema(createEditorExtensions(""));
+    expect(schema.nodeFromJSON(doc).textContent).toBe("<!-- note -->");
+  });
+
+  it.each([
     ["table sections", screenshotTable],
     [
       "separate table bodies and a footer",

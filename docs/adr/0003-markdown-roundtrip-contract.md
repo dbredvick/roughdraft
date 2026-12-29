@@ -16,7 +16,7 @@ HTML in the middle of a line is kept the same way. Tags the editor has formattin
 
 HTML on lines of its own, such as `<p align="center">` in a README header, becomes ordinary paragraphs and headings, so its text can be commented on and edited. Each one remembers the tags right around its text. The text is read and saved as HTML, where `**` means nothing: new bold is written as `<strong>`. CriticMarkup inside it is live, as it is everywhere except in code.
 
-HTML tables and ordered and unordered lists use the editor's table and list controls. Existing rows, cells and items remember their tags and indentation. New rows, cells and items use HTML inside an HTML table or list. Definition terms and descriptions appear as separate paragraphs that keep their `<dt>` and `<dd>` tags.
+HTML tables and ordered and unordered lists use the editor's table and list controls. Existing rows, cells and items remember their tags and indentation. HTML comments between rows, cells or list items stay in the source and are visible in code view. Comments inside a cell or item also appear in rich text. New rows, cells and items use HTML inside an HTML table or list. Definition terms and descriptions appear as separate paragraphs that keep their `<dt>` and `<dd>` tags.
 
 A `<details>` block is shown as a disclosure that starts open, with its body read as Markdown. Comments and suggestions inside it are real feedback, as they already were to the CLI. An example of review markup belongs in code. The block's tags are kept as the author wrote them, and closing the disclosure doesn't change the file. HTML in its summary is treated like HTML in any other line.
 
