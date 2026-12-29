@@ -62,6 +62,22 @@ describe("feedback on HTML in the middle of a line", () => {
     expect(save(editor)).toBe(`${line}\n`);
   });
 
+  it("marks only the tag that was deleted when tags are nested", () => {
+    const nested = '<b class="outer">one <b class="inner">two</b> three</b>';
+    const editor = createTestEditor();
+    editor.commands.setContent(criticMarkdownToEditorState(nested).doc);
+    const end = editor.state.doc.content.size - 1;
+    editor.commands.setTextSelection({ from: end - 1, to: end });
+    editor.commands.setCriticChange(createCriticChange("deletion"));
+
+    const saved = save(editor);
+    expect(saved).toMatch(
+      /^<b class="outer">one <b class="inner">two<\/b> three\{--<\/b>--\}\{[^}]*\}\n$/,
+    );
+    const reopened = criticMarkdownToEditorState(saved);
+    expect(reopened.doc.content).toEqual(editor.getJSON().content);
+  });
+
   it("removes the whole highlight when a comment is deleted", () => {
     const editor = selectHtml();
     editor.commands.setCommentRef({ commentIds: ["c1"] });

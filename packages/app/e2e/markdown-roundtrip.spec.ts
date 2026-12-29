@@ -594,14 +594,13 @@ test.describe("markdown round-trips", () => {
     await page.getByTestId("document-mode-trigger").click();
     await page.getByTestId("document-mode-option-editing").click();
     await selectRichText(page, "Ship");
-    await page.keyboard.press("ArrowRight");
-    await page.keyboard.type("ped");
+    await page.keyboard.type("Send");
 
     await expect
       .poll(() => readProjectFile(projectDir, "inline-html.md"))
-      .toContain("Shipped it");
+      .toContain("Send it");
     expect(readProjectFile(projectDir, "inline-html.md"), "file on disk").toBe(
-      content.replace("Ship it", "Shipped it"),
+      content.replace("Ship it", "Send it"),
     );
 
     logE2eEvent("markdown-roundtrip.inline-html-preserved", {
@@ -639,6 +638,36 @@ test.describe("markdown round-trips", () => {
 
     logE2eEvent("markdown-roundtrip.inline-html-feedback", {
       file: "inline-feedback.md",
+    });
+  });
+
+  test("keeps an escaped tag on screen after its line is edited @smoke", async ({
+    page,
+  }) => {
+    const content =
+      "# Escapes\n\nUse &lt;Button&gt; here, first.\n\n* Then \\<Card>\n";
+    const filePath = writeProjectFile(projectDir, "escaped-tag.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await selectRichText(page, "first");
+    await page.keyboard.type("last");
+    await expect
+      .poll(() => readProjectFile(projectDir, "escaped-tag.md"))
+      .toMatch(/\{~~first~>last~~\}/);
+    expect(
+      readProjectFile(projectDir, "escaped-tag.md").replace(
+        /\{~~first~>last~~\}\{[^}]*\}/,
+        "first",
+      ),
+    ).toBe(content);
+
+    await page.reload();
+    await expect(richTextEditor(page)).toContainText(
+      "Use <Button> here, first",
+    );
+
+    logE2eEvent("markdown-roundtrip.escaped-tag-kept", {
+      file: "escaped-tag.md",
     });
   });
 

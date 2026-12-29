@@ -168,8 +168,14 @@ function keepConflictingTags(token: Tokens.Generic) {
   if (kind !== "codespan" && !formattingOrder.includes(kind)) return;
 
   forEachNested(token, (nested) => {
-    if (nested.asWritten || fitsInside(nested, token)) return;
-    if (nested.name) nested.asWritten = true;
+    if (token.asWritten || nested.asWritten || fitsInside(nested, token)) {
+      return;
+    }
+    // Of two tags, show the outer one: feedback inside it would split it, and
+    // the pieces of a `<b>` around another `<b>` can't be told apart.
+    const keepOuter =
+      !token.name || (nested.name === "code" && token.name !== "code");
+    if (nested.name && keepOuter) nested.asWritten = true;
     else if (token.name) token.asWritten = true;
   });
 }
@@ -184,13 +190,14 @@ function readTagAttribute(tag: string, name: string): string | null {
   return body.firstElementChild?.getAttribute(name) ?? null;
 }
 
-const codeOrReviewCommentPattern =
-  /^(?:(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|`+|\{>>[\s\S]*?<<\})/;
+const codeOrFeedbackPattern =
+  /^(?:(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|`+|\{>>[\s\S]*?<<\}|\{==[\s\S]*?==\}|\{\+\+[\s\S]*?\+\+\}|\{--[\s\S]*?--\}|\{~~[\s\S]*?~~\})/;
 
 /**
  * Finds the closing tag that belongs to an element whose content starts at
- * `from`, passing over nested elements of the same name and any tag that is
- * only text: escaped, in code, or in a comment.
+ * `from`. Passes over nested elements of the same name, tags that are only
+ * text (escaped, in code, in a comment) and tags in a highlight or suggestion,
+ * which can't pair with one outside it.
  */
 function findClosingTag(
   lexer: TokenizerThis["lexer"],
@@ -201,7 +208,7 @@ function findClosingTag(
   let depth = 1;
   let position = from;
   while (position < src.length) {
-    const offset = src.slice(position).search(/[<`\\]|\{>>/);
+    const offset = src.slice(position).search(/[<`\\]|\{(?:>>|==|\+\+|--|~~)/);
     if (offset < 0) return null;
     position += offset;
 
@@ -220,7 +227,7 @@ function findClosingTag(
     ) {
       depth += 1;
     }
-    const skipped = tag ?? codeOrReviewCommentPattern.exec(rest)?.[0];
+    const skipped = tag ?? codeOrFeedbackPattern.exec(rest)?.[0];
     position += skipped?.length ?? 1;
   }
   return null;
@@ -713,6 +720,18 @@ export function createMarkedRenderer(options?: MarkdownOptions) {
   return renderer;
 }
 
+// Where a tag, comment or autolink could begin. Formatting can end the text
+// before the rest of a tag, so a "<" with nothing after it counts too.
+const tagStartPattern = /(\\*)<(?=[!?]|\/?(?:[a-z]|$))/gi;
+
+/**
+ * Text such as `<Button>` would be read back as HTML and vanish from the page.
+ * Backslashes before it are doubled so that they don't undo the escape.
+ */
+function escapeTagStarts(text: string): string {
+  return text.replace(tagStartPattern, "$1$1\\<");
+}
+
 export function createTurndownService(): TurndownService {
   const service = new TurndownService({
     headingStyle: "atx",
@@ -828,8 +847,8 @@ export function createTurndownService(): TurndownService {
     },
   });
 
-  // We own the markdown parser and want stable round-trips without doubled escapes.
-  service.escape = (value: string) => value;
+  // Turndown escapes far more than it needs to, which makes edits noisy.
+  service.escape = escapeTagStarts;
 
   service.addRule("markdownAwareLinks", {
     filter: "a",

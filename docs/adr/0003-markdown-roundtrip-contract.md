@@ -8,11 +8,13 @@ Roughdraft renders Markdown through rich text and code editing surfaces. Acciden
 
 Roughdraft should preserve user-authored Markdown unless an edit requires a minimal, understandable serialization change. Frontmatter, local links, image paths, tables, task lists, code fences, inline code, raw supported HTML blocks, and CriticMarkup need explicit tests.
 
-The rich text editor does not keep the author's formatting, so a save does not simply write its output over the file. `source-preserving-markdown.ts` works out which lines the reader's edit changed and applies those to the original. Formatting next to an edit is normalized only when keeping it would change what the document means. If nothing changed, nothing is saved.
+The rich text editor does not keep the author's formatting, so a save does not simply write its output over the file. `source-preserving-markdown.ts` works out which lines the reader's edit changed and applies those to the original. On an edited line it does the same word by word. Formatting next to an edit is normalized only when keeping it would change what the document means. If nothing changed, nothing is saved.
 
 A reader must not approve a file without knowing what is in it. `<details>` blocks and HTML comments on their own lines, which rich text can't edit, are shown as written.
 
 HTML in the middle of a line is kept the same way. Tags the editor has formatting for, such as `<b>`, `<br>` and `<a href>`, look formatted and are saved with the author's tag. The editor holds each kind of formatting only once and in a fixed order, so where a tag's formatting would be lost or split up, as in `<b class="x">**bold**</b>`, the tag is shown as written instead. Comments and all other tags appear as small text that can be commented on or deleted, but not edited. A line that starts with a comment is read as a paragraph, although GFM would treat the whole line as HTML, because otherwise the comment would be hidden.
+
+Text that would start an HTML tag, such as `<Button>`, is saved with an escape. Otherwise it would vanish the next time the file is opened.
 
 Authors often leave out the backslash before a pipe in a code span or comment in a table. GFM would split the cell there. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.
 
