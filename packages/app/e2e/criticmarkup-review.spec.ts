@@ -1,4 +1,10 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  devices,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from "@playwright/test";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import { runCli } from "../../server/src/cli";
 import { callTool } from "../../server/src/mcp";
@@ -432,6 +438,8 @@ test.describe("CriticMarkup review flows", () => {
     const commentEditor = page.getByTestId("comment-banner-c1-editor");
     const expectHeadingAboveBox = () => expectAboveBox(heading, box);
 
+    // Focusing the editor can scroll back to the start of a long file.
+    await richTextEditor(page).focus();
     // At the bottom edge, where the comment box could cover it.
     await heading.evaluate((element) =>
       element.scrollIntoView({ block: "end" }),
@@ -672,6 +680,13 @@ test.describe("CriticMarkup review flows", () => {
       .poll(async () => Math.abs((await secondTop()) + showing - openedAt))
       .toBeLessThan(2);
 
+    // A tap can open the next card before the editor sees the selection
+    // change. Keep the caret on the first suggestion to exercise that order.
+    await second.evaluate((el) =>
+      el.addEventListener("mousedown", (event) => event.preventDefault(), {
+        once: true,
+      }),
+    );
     await second.click({ position: { x: 20, y: 3 } });
     await expect(box).toContainText("lunch 21.");
     expect(await boxTop(), "both cards are as tall").toBe(openedAt);
@@ -842,6 +857,7 @@ test.describe("CriticMarkup review flows", () => {
           ).toBeLessThanOrEqual(visibleHeight);
         }).toPass({ timeout: 5_000 });
 
+      await richTextEditor(page).focus();
       await target.evaluate((element) =>
         element.scrollIntoView({ block: "center" }),
       );
@@ -1481,11 +1497,21 @@ test.describe("CriticMarkup review flows", () => {
     await target.hover();
     return () => [page.mouse.down(), page.mouse.up()];
   };
+  // Playwright can scroll a moving button under the pointer while trying to
+  // hover it. Measure and point at the menu once it has zoomed to full size.
+  async function settledSelectionMenu(page: Page) {
+    const menu = page.getByTestId("selection-menu");
+    await expect(menu).toBeVisible();
+    await menu.evaluate(async (element) => {
+      await Promise.allSettled(element.getAnimations().map((a) => a.finished));
+    });
+    return menu;
+  }
+
   const selectPlan = async (page: Page) => {
     await selectRichText(page, "Release plan");
-    const button = page.getByTestId("selection-menu-action-comment");
-    await expect(button).toBeVisible();
-    return button;
+    const menu = await settledSelectionMenu(page);
+    return menu.getByTestId("selection-menu-action-comment");
   };
   const waysToComment: {
     name: string;
@@ -1730,6 +1756,89 @@ test.describe("CriticMarkup review flows", () => {
       centeredLeft,
       openLeft,
       closedLeft,
+    });
+  });
+
+  test.describe("phone editor menus", () => {
+    test.use({
+      hasTouch: true,
+      isMobile: true,
+      userAgent: devices["iPhone 13"].userAgent,
+      viewport: { width: 390, height: 844 },
+    });
+
+    test("keeps the link popover usable while scrolling @smoke", async ({
+      page,
+    }) => {
+      const paragraphs = "Project notes.\n\n".repeat(30);
+      const filePath = writeProjectFile(
+        projectDir,
+        "links.md",
+        `${paragraphs}[Docs](https://example.com)\n\n${paragraphs}`,
+      );
+      await openMarkdownFile(page, filePath);
+      const link = richTextEditor(page).getByRole("link", { name: "Docs" });
+      await link.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await link.tap();
+
+      const popover = page.getByTestId("link-popover");
+      const url = page.getByTestId("link-url-input");
+      const open = page.getByTestId("link-action-open");
+      const remove = page.getByTestId("link-action-delete");
+      await expect(url).toHaveValue("https://example.com");
+      await expect(popover).toBeInViewport({ ratio: 1 });
+      await url.tap();
+      writeProjectFile(projectDir, "updated.md", "Updated docs.\n");
+      await url.fill("updated.md");
+
+      const top = () =>
+        popover.evaluate((el) => el.getBoundingClientRect().top);
+      const before = await top();
+      await link.evaluate((el) => el.scrollIntoView({ block: "end" }));
+      await expect.poll(top).toBeGreaterThan(before);
+      for (const control of [popover, url, open, remove]) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+      }
+      await expect(url).toHaveValue("updated.md");
+
+      const opened = page.context().waitForEvent("page");
+      await open.tap();
+      const tab = await opened;
+      await expect(richTextEditor(tab)).toContainText("Updated docs.");
+      await tab.close();
+
+      await link.tap();
+      await expect(url).toHaveValue("updated.md");
+      await remove.tap();
+      await expect(popover).toBeHidden();
+      await expect(link).toHaveCount(0);
+    });
+
+    test("stays on screen and saves a replacement for a short heading @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        "plan.md",
+        "# Plan\n\n## Section 20\n",
+      );
+      await openMarkdownFile(page, filePath);
+      await selectRichText(page, "Section 20");
+
+      const menu = await settledSelectionMenu(page);
+      logE2eEvent("selection-menu.phone", {
+        bounds: await menu.boundingBox(),
+        viewport: page.viewportSize(),
+      });
+      await expect(menu).toBeInViewport({ ratio: 1 });
+      await menu.getByTestId("selection-menu-action-suggest-replacement").tap();
+      const dock = page.getByTestId("document-comment-fallback");
+      await expect(dock.getByTestId("draft-suggestion-editor")).toBeFocused();
+      await page.keyboard.type("Next steps");
+      await dock.getByTestId("draft-suggestion-action-apply").tap();
+      await expect
+        .poll(() => readProjectFile(projectDir, "plan.md"))
+        .toContain("## {~~Section 20~>Next steps~~}");
     });
   });
 
