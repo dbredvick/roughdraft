@@ -169,6 +169,15 @@ describe("saving rich text over the author's Markdown", () => {
       "a link",
       '<a href="https://a.b/?c=1&amp;d=2" target="_blank">Ship it</a> on Friday.',
     ],
+    ["a line break with > in an attribute", 'Ship it<br title="a > b">now.'],
+    [
+      "a comment holding a closing tag",
+      "<b>Ship <!-- </b> --> it</b> on Friday.",
+    ],
+    [
+      "an attribute holding a closing tag",
+      '<b>Ship <kbd title="</b>">it</kbd></b> on Friday.',
+    ],
     ["an empty anchor", 'Ship it <a name="when"></a>on Friday.'],
     ["a tag with no end", "Ship it to List<string> on Friday."],
   ])("keeps %s when a word on the line is edited", (_, line) => {

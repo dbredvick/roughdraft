@@ -107,20 +107,43 @@ const rawMarkdownBlockExtension: TokenizerAndRendererExtension = {
 };
 
 const tagNamePattern = /^<[a-z][\w:-]*/i;
-const lineBreakTagPattern = /^<br\b[^>]*>(?:[ \t]*\n)?/i;
-const formattedHtmlPattern =
-  /^(<(a|b|strong|i|em|s|del|strike|u|code)(?:\s(?:"[^"]*"|'[^']*'|[^"'<>])*)?>)([\s\S]+?)<\/\2\s*>/i;
+const formattedTagPattern =
+  /^<(a|b|strong|i|em|s|del|strike|u|code)(?=[\s>])[\s\S]*(?<!\/)>$/i;
+
+/** The whole tag or comment at the start of `src`, as Marked reads it. */
+function matchTag(lexer: TokenizerThis["lexer"], src: string) {
+  return lexer.options.tokenizer?.rules.inline.tag.exec(src)?.[0];
+}
+
+function readTagAttribute(tag: string, name: string): string | null {
+  const { body } = new DOMParser().parseFromString(tag, "text/html");
+  return body.firstElementChild?.getAttribute(name) ?? null;
+}
 
 /**
  * An element the editor shows with its own formatting, such as `<b>bold</b>`.
  * Anything its formatting can't hold is left to be shown as written.
  */
-function matchFormattedHtml(src: string) {
-  const match = formattedHtmlPattern.exec(src);
-  if (!match) return null;
+function matchFormattedHtml(lexer: TokenizerThis["lexer"], src: string) {
+  const tag = matchTag(lexer, src);
+  const name = tag && formattedTagPattern.exec(tag)?.[1].toLowerCase();
+  if (!name) return null;
 
-  const [raw, tag, tagName, content] = match;
-  const name = tagName.toLowerCase();
+  // Step over whole tags, so a `</b>` inside a comment doesn't end the element.
+  let end = src.indexOf("<", tag.length);
+  let closingTag: string | undefined;
+  while (end >= 0) {
+    const next = matchTag(lexer, src.slice(end));
+    if (next?.toLowerCase().replace(/\s/g, "") === `</${name}>`) {
+      closingTag = next;
+      break;
+    }
+    end = src.indexOf("<", end + (next?.length ?? 1));
+  }
+  if (!closingTag) return null;
+
+  const raw = src.slice(0, end + closingTag.length);
+  const content = src.slice(tag.length, end);
   if (!content.trim()) return null;
   if (name === "code") {
     if (/[<`*~\\]|\]\(/.test(content)) return null;
@@ -129,9 +152,7 @@ function matchFormattedHtml(src: string) {
   }
   if (name !== "a") return { raw, tag, name, content };
 
-  const href = /\shref\s*=\s*["']?([^\s"'>]+)/i
-    .exec(tag)?.[1]
-    .replaceAll("&amp;", "&");
+  const href = readTagAttribute(tag, "href")?.trim();
   const opensInEditor =
     href && (!isExternalUrl(href) || /^(?:https?:|mailto:|\/\/)/i.test(href));
   if (!opensInEditor || content.includes("](")) return null;
@@ -157,10 +178,10 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
     return index < 0 ? undefined : index;
   },
   tokenizer(src) {
-    const { state, options } = this.lexer;
-    const formatted = matchFormattedHtml(src);
+    const formatted = matchFormattedHtml(this.lexer, src);
     if (formatted) {
       const { raw, tag, name, content, href } = formatted;
+      const { state } = this.lexer;
       const { inLink } = state;
       state.inLink ||= name === "a";
       const tokens = this.lexer.inlineTokens(content);
@@ -168,10 +189,13 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
       return { type: "inlineHtml", raw, tag, name, href, tokens };
     }
 
-    const raw =
-      lineBreakTagPattern.exec(src)?.[0] ??
-      options.tokenizer?.rules.inline.tag.exec(src)?.[0];
-    return raw ? { type: "inlineHtml", raw } : undefined;
+    const tag = matchTag(this.lexer, src);
+    if (!tag) return undefined;
+    // Keep the author's line ending after a <br>, which a save would drop.
+    const lineEnd = /^<br\b/i.test(tag)
+      ? /^[ \t]*\n/.exec(src.slice(tag.length))?.[0]
+      : undefined;
+    return { type: "inlineHtml", raw: tag + (lineEnd ?? "") };
   },
   renderer(token) {
     if (token.href) {
@@ -183,7 +207,10 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
       const content = this.parser.parseInline(token.tokens ?? []);
       return `${withSourceTag(token.tag, token.tag)}${content}</${token.name}>`;
     }
-    if (/^<(?:br\b|img\b[^>]*\ssrc\s*=)/i.test(token.raw)) {
+    if (
+      /^<br\b/i.test(token.raw) ||
+      (/^<img\b/i.test(token.raw) && readTagAttribute(token.raw, "src"))
+    ) {
       return withSourceTag(token.raw, token.raw);
     }
     return `<span ${rawInlineHtmlAttribute}="${encodeRawMarkdownBlock(

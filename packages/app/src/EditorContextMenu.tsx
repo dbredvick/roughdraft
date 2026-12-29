@@ -471,6 +471,13 @@ export function EditorContextMenu({
         setLinkPopoverState(null);
         return;
       }
+      // Opening a link must not rewrite the author's `<a>` tag as Markdown.
+      if (
+        linkPopoverState?.existingLink &&
+        nextHref === linkPopoverState.rawHref
+      ) {
+        return;
+      }
 
       editor
         .chain()
@@ -488,7 +495,7 @@ export function EditorContextMenu({
         })
         .run();
     },
-    [backend, editor, resolveLinkUrl],
+    [backend, editor, linkPopoverState, resolveLinkUrl],
   );
 
   useEffect(() => {
