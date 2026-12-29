@@ -17,6 +17,7 @@ export const detailsAttribute = "data-markdown-details";
 export const detailsSourceAttribute = "data-markdown-details-source";
 export const rawInlineHtmlAttribute = "data-markdown-raw-inline";
 export const sourceTagAttribute = "data-markdown-tag";
+export const sourceSectionAttribute = "data-markdown-section";
 export const sourceElementAttribute = "data-markdown-element";
 
 export interface MarkdownOptions {
@@ -314,16 +315,23 @@ const tagNamePattern = /^<[a-z][\w:-]*/i;
 
 /** Elements that hold text, or group elements that do. */
 const textElementNames =
-  "address|article|aside|center|div|footer|h[1-6]|header|main|nav|p|section";
+  "address|article|aside|center|d[dlt]|div|footer|h[1-6]|header|main|nav|p|section";
 const textElementPattern = new RegExp(
   `^<(/?)(${textElementNames})(?=[\\s/>])`,
   "i",
 );
+/** These retain their structure in the editor. Definition lists use paragraphs. */
+const structureNames = "li|ol|table|tbody|td|tfoot|th|thead|tr|ul";
+const structureNode = new RegExp(`^(?:${structureNames})$`, "i");
+const structurePattern = new RegExp(
+  `^<(/?)(${structureNames})(?=[\\s/>])`,
+  "i",
+);
 /** A whole opening or closing tag of such an element. */
-export const textElementTag = `</?(?:${textElementNames})(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>`;
-/** Elements with a structure of their own, which the editor reads as a whole. */
-const structuredElementPattern =
-  /^<\/?(?:blockquote|d[dlt]|details|dialog|fieldset|figcaption|figure|form|hr|iframe|legend|li|menu|ol|optgroup|option|pre|script|select|style|summary|svg|table|tbody|td|textarea|tfoot|th|thead|tr|ul|video)(?=[\s/>])/i;
+export const textElementTag = `</?(?:${textElementNames}|${structureNames})(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>`;
+/** Leave other structures to their existing block parsers. */
+const unsupportedElementPattern =
+  /^<\/?(?:blockquote|details|dialog|fieldset|figcaption|figure|form|hr|iframe|legend|menu|optgroup|option|pre|script|select|style|summary|svg|textarea|video)(?=[\s/>])/i;
 
 /** The tags around a paragraph's or heading's text, as the author wrote them. */
 interface SourceElement {
@@ -350,9 +358,14 @@ function readSourceElement(element: Element): SourceElement {
  * Splits HTML into the texts that become paragraphs and headings. A text gets
  * the tags right around it. Tags further out, such as a `<div>` around two
  * headings, are left to the source-preserving save, like other formatting.
+ * Emit table and list tags between the texts so the editor sees the native
+ * structure. Each outer table or list accounts for one document node.
  */
 function splitHtmlTexts(lexer: TokenizerThis["lexer"], html: string) {
-  const texts: Array<SourceElement & { content: string }> = [];
+  const parts: Array<(SourceElement & { content: string }) | { tag: string }> =
+    [];
+  const stack: Array<{ name: string; tag: string; opening: string }> = [];
+  let nodeCount = 0;
   let opening = "";
   let textStart = 0;
 
@@ -370,10 +383,14 @@ function splitHtmlTexts(lexer: TokenizerThis["lexer"], html: string) {
     const before = text.slice(0, contentStart);
     // An element that ends further down stays when its first line is deleted.
     const isOwnTag = closing || !before.includes("\n");
-    texts.push({
-      opening: opening && isOwnTag ? opening + before : "",
+    if (!stack.length) nodeCount += 1;
+    parts.push({
+      opening: (opening && isOwnTag) || stack.length ? opening + before : "",
       content,
-      closing: closing && text.slice(contentStart + content.length) + closing,
+      closing:
+        closing || stack.length
+          ? text.slice(contentStart + content.length) + closing
+          : "",
     });
   };
 
@@ -391,8 +408,40 @@ function splitHtmlTexts(lexer: TokenizerThis["lexer"], html: string) {
       position += 1;
       continue;
     }
-    if (structuredElementPattern.test(skipped)) return null;
+    if (unsupportedElementPattern.test(skipped)) return null;
 
+    const structure = structurePattern.exec(skipped);
+    if (structure) {
+      // A paragraph between items turns into an extra item. Between rows it
+      // moves outside the table. Keep comments there with the next tag, like
+      // indentation. Inside an item or cell they remain reviewable content.
+      const parent = stack.at(-1);
+      const gap = html.slice(textStart, position);
+      const keepGap =
+        parent &&
+        (!gap.trim() ||
+          (/^(?:ol|ul|table|thead|tbody|tfoot|tr)$/.test(parent.name) &&
+            !gap.replace(/<!--[\s\S]*?-->/g, "").trim()));
+      if (!keepGap) addText(position, "");
+      const source = keepGap ? gap + skipped : skipped;
+      const name = structure[2].toLowerCase();
+      if (structure[1]) {
+        const start = stack.pop();
+        if (start?.name !== name) return null;
+        start.tag = withSourceTag(
+          start.tag,
+          start.opening + sourceTagSeparator + source,
+        );
+        parts.push({ tag: skipped });
+      } else {
+        if (!stack.length) nodeCount += 1;
+        const start = { name, tag: skipped, opening: source };
+        stack.push(start);
+        parts.push(start);
+      }
+      opening = "";
+      textStart = position + skipped.length;
+    }
     const [, slash, name] = textElementPattern.exec(skipped) ?? [];
     if (name) {
       const closes =
@@ -406,7 +455,7 @@ function splitHtmlTexts(lexer: TokenizerThis["lexer"], html: string) {
     position += skipped.length;
   }
   addText(html.length, "");
-  return texts;
+  return stack.length ? null : { parts, nodeCount };
 }
 
 /** Stands before text from an HTML block, so that it is read as HTML. */
@@ -423,32 +472,38 @@ const htmlTextBlockExtension: TokenizerAndRendererExtension = {
     if (!/^ {0,3}<\/?[a-z]/i.test(src)) return undefined;
     const raw =
       this.lexer.options.tokenizer?.rules.block.html.exec(src)?.[0] ?? "";
-    const texts = raw && splitHtmlTexts(this.lexer, raw);
-    if (!texts) return undefined;
+    const block = raw && splitHtmlTexts(this.lexer, raw);
+    if (!block) return undefined;
 
     return {
       type: "htmlTextBlock",
       raw,
-      texts: texts.map(({ content, ...element }) => ({
-        type: "htmlText",
-        raw: content,
-        element,
-        // Marked reads inline text after all blocks, which keeps comments
-        // without an id from taking one that is used further down.
-        tokens: this.lexer.inline(htmlTextStart + content),
-      })),
+      nodeCount: block.nodeCount,
+      parts: block.parts.map((part) => {
+        if ("tag" in part) return { type: "structure", raw: part.tag };
+        const { content, ...element } = part;
+        return {
+          type: "htmlText",
+          raw: content,
+          element,
+          // Marked reads inline text after all blocks, which keeps comments
+          // without an id from taking one that is used further down.
+          tokens: this.lexer.inline(htmlTextStart + content),
+        };
+      }),
     };
   },
   renderer(token) {
-    return (token.texts as Tokens.Generic[])
-      .map(({ element, tokens }) => {
+    return (token.parts as Tokens.Generic[])
+      .map(({ type, raw, element, tokens }) => {
+        if (type === "structure") return raw;
         const tag = /^<(h[1-3])\b/i.exec(element.opening)?.[1] ?? "p";
         const source = encodeRawMarkdownBlock(JSON.stringify(element));
         return `<${tag} ${sourceElementAttribute}="${escapeHtml(source)}">${this.parser.parseInline(tokens ?? [])}</${tag}>\n`;
       })
       .join("");
   },
-  childTokens: ["texts"],
+  childTokens: ["parts"],
 };
 
 /**
@@ -1248,13 +1303,77 @@ function escapeHeadingTagStarts(text: string): string {
   return text.replace(tagStartPattern, "$1$1&lt;");
 }
 
+const htmlStructureSelector = ["table", "ol", "ul"]
+  .map((name) => `${name}[${sourceTagAttribute}]`)
+  .join(",");
+
+/** Tiptap flattens table sections into rows. Keep identical adjacent bodies distinct. */
+export function readSourceSection(row: HTMLElement) {
+  const section = row.parentElement;
+  if (!section?.matches("thead, tbody, tfoot")) return null;
+  const source = section.getAttribute(sourceTagAttribute);
+  if (!source) return row.getAttribute(sourceSectionAttribute);
+  const index = Array.from(section.parentElement?.children ?? []).indexOf(
+    section,
+  );
+  return source + encodeRawMarkdownBlock(sourceTagSeparator + index);
+}
+
+/** New rows between two authored rows don't split their section. */
+function adjacentSection(
+  row: Element,
+  direction: "previousElementSibling" | "nextElementSibling",
+) {
+  let sibling = row[direction];
+  while (sibling && !sibling.hasAttribute(sourceTagAttribute)) {
+    sibling = sibling[direction];
+  }
+  return sibling?.getAttribute(sourceSectionAttribute);
+}
+
+/** Keep new rows, cells and items in the same format as their parent. */
+function htmlStructureToMarkdown(content: string, element: Element) {
+  const name = element.nodeName.toLowerCase();
+  const source = element.getAttribute(sourceTagAttribute);
+  // Tiptap supplies a tbody even when the author didn't.
+  if (name === "tbody" && !source) return content;
+  const [opening, closing] = source
+    ? decodeRawMarkdownBlock(source).split(sourceTagSeparator)
+    : [`<${name}>`, `</${name}>`];
+  let html = `${opening}${content}${closing ?? ""}`;
+  const section = element.getAttribute(sourceSectionAttribute);
+  if (name === "tr" && section) {
+    const [start, end] =
+      decodeRawMarkdownBlock(section).split(sourceTagSeparator);
+    if (adjacentSection(element, "previousElementSibling") !== section)
+      html = start + html;
+    if (adjacentSection(element, "nextElementSibling") !== section)
+      html += end ?? "";
+  }
+  return element.parentElement?.closest(htmlStructureSelector)
+    ? html
+    : `\n\n${html}\n\n`;
+}
+
+function isHtmlStructure(element: Element) {
+  return (
+    structureNode.test(element.nodeName) &&
+    Boolean(element.closest(htmlStructureSelector))
+  );
+}
+
 export function createTurndownService(): TurndownService {
   const service = new TurndownService({
     headingStyle: "atx",
     codeBlockStyle: "fenced",
     bulletListMarker: "-",
     blankReplacement(content, node) {
-      const details = detailsToMarkdown(content, node as unknown as Element);
+      const element = node as unknown as Element;
+      if (isHtmlStructure(element))
+        return htmlStructureToMarkdown(content, element);
+      if (element.nodeName === "P" && element.closest(htmlStructureSelector))
+        return "";
+      const details = detailsToMarkdown(content, element);
       if (details !== null) return details;
 
       if (node.hasAttribute(rawMarkdownBlockAttribute)) {
@@ -1508,8 +1627,16 @@ export function createTurndownService(): TurndownService {
     },
   });
 
+  service.addRule("htmlStructure", {
+    filter: isHtmlStructure,
+    replacement: (content, node) =>
+      htmlStructureToMarkdown(content, node as HTMLElement),
+  });
+
   service.addRule("sourceElement", {
-    filter: (node) => node.hasAttribute(sourceElementAttribute),
+    filter: (node) =>
+      node.hasAttribute(sourceElementAttribute) ||
+      (node.nodeName === "P" && Boolean(node.closest(htmlStructureSelector))),
     replacement(content, node) {
       const element = node as HTMLElement;
       const source = readSourceElement(element);
@@ -1524,7 +1651,10 @@ export function createTurndownService(): TurndownService {
       try {
         const { opening, closing } = fitSourceElement(source, node.nodeName);
         const text = service.turndown(element.innerHTML);
-        return `\n\n${opening}${text}${closing}\n\n`;
+        const html = `${opening}${text}${closing}`;
+        return element.closest(htmlStructureSelector)
+          ? html
+          : `\n\n${html}\n\n`;
       } finally {
         service.escape = escapeText;
         inHtmlElement = false;

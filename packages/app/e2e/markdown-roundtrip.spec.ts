@@ -820,6 +820,71 @@ test.describe("markdown round-trips", () => {
     });
   }
 
+  test("keeps an HTML table intact when a cell is reviewed and reopened", async ({
+    page,
+  }) => {
+    const content =
+      '<table>\n  <tr><td align="left">Ship</td><td>b</td></tr>\n</table>\n';
+    const filePath = writeProjectFile(projectDir, "table.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const cell = richTextEditor(page).getByRole("cell", { name: "Ship" });
+    await expect(cell).toBeVisible();
+    await selectRichText(page, "Ship");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Ready?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    const read = () => readProjectFile(projectDir, "table.md");
+    await expect.poll(read).toContain("Ready?");
+    const saved = read();
+    logE2eEvent("markdown-roundtrip.html-table-save", {
+      table: saved.includes("<table>"),
+      anchored: saved.includes("{==Ship==}{>>Ready?<<}"),
+    });
+    expect(saved.replace(/\{==Ship==\}\{>>Ready\?<<\}\{[^}]*\}/, "Ship")).toBe(
+      content,
+    );
+
+    await page.reload();
+    await expect(cell).toBeVisible();
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Ready?",
+    );
+    logE2eEvent("markdown-roundtrip.html-table-reloaded");
+  });
+
+  test("suggests in an HTML list and edits a definition after reload", async ({
+    page,
+  }) => {
+    const content =
+      '<ol start="4">\n  <!-- keep -->\n  <li>Build</li><li class="next"><a href="notes.md">Ship it</a></li></ol>\n\n<dl><dt id="Publish">Publish</dt><dd>Go live</dd></dl>\n';
+    const filePath = writeProjectFile(projectDir, "lists.md", content);
+    const read = () => readProjectFile(projectDir, "lists.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const list = richTextEditor(page).getByRole("list");
+    await expect(list).toHaveAttribute("start", "4");
+    await expect(list.getByRole("listitem")).toHaveText(["Build", "Ship it"]);
+    await selectRichText(page, "Ship");
+    await page.keyboard.type("Send");
+    await expect.poll(read).toContain("{~~Ship~>Send~~}");
+    const suggested = read();
+    expect(suggested.replace(/\{~~Ship~>Send~~\}\{[^}]*\}/, "Ship")).toBe(
+      content,
+    );
+
+    await page.reload();
+    await expect(page.getByTestId("document-review-rail")).toBeVisible();
+    await expect(list).toHaveAttribute("start", "4");
+    await expect(list.getByRole("listitem")).toHaveCount(2);
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+    await selectRichText(page, "Publish");
+    await page.keyboard.type("Release");
+    await expect.poll(read).toBe(suggested.replace(">Publish<", ">Release<"));
+    logE2eEvent("markdown-roundtrip.html-list-suggestion-and-edit");
+  });
+
   test("comments on and edits a centered README header without losing its HTML @smoke", async ({
     page,
   }) => {
