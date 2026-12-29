@@ -329,6 +329,22 @@ export function validateRoughdraftMarkdown(
         continue;
       }
 
+      const nested = parseHighlightedFeedback(
+        markdown,
+        offset + 3,
+        end,
+        addDiagnostic,
+      );
+      for (const item of nested) {
+        const isSuggestion = "suggestionKind" in item;
+        summary[isSuggestion ? "suggestions" : "comments"] += 1;
+        validateMetadata(
+          item.metadata,
+          isSuggestion ? "suggestion" : "comment",
+          item.offset,
+        );
+      }
+
       let nextOffset = end + 3;
       let anchoredComments = 0;
       while (markdown.startsWith("{>>", nextOffset)) {
@@ -533,6 +549,16 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       }
 
       const anchorText = markdown.slice(offset + 3, end);
+      for (const item of parseHighlightedFeedback(
+        markdown,
+        offset + 3,
+        end,
+        noopDiagnostic,
+      )) {
+        if ("suggestionKind" in item) addSuggestion(item);
+        else addComment(item);
+      }
+
       let nextOffset = end + 3;
       let anchoredComments = 0;
       while (markdown.startsWith("{>>", nextOffset)) {
@@ -1017,6 +1043,37 @@ function parseSuggestion(
   }
 
   return null;
+}
+
+/**
+ * The suggestions inside commented text, and any comments beside them. Stops at
+ * the end of the highlight, so nothing opened inside can close after it.
+ */
+function parseHighlightedFeedback(
+  markdown: string,
+  start: number,
+  end: number,
+  addDiagnostic: Parameters<typeof parseComment>[2],
+): Array<ParsedComment | ParsedSuggestion> {
+  const text = markdown.slice(0, end);
+  const items: Array<ParsedComment | ParsedSuggestion> = [];
+  let offset = start;
+
+  while (offset < end) {
+    const codeSpanEnd = matchInlineCodeSpan(text, offset);
+    if (codeSpanEnd !== null) {
+      offset = codeSpanEnd;
+      continue;
+    }
+
+    const item = text.startsWith("{>>", offset)
+      ? parseComment(text, offset, addDiagnostic)
+      : parseSuggestion(text, offset, addDiagnostic);
+    if (item) items.push(item);
+    offset = item?.endOffset ?? offset + 1;
+  }
+
+  return items;
 }
 
 function parseWrappedMarker(

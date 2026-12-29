@@ -316,6 +316,39 @@ describe("extractRoughdraftReviewIndex", () => {
     });
   });
 
+  describe("when commented text holds a suggestion", () => {
+    const details = 'by="user" at="2026-04-28T12:00:00.000Z"';
+    const markdown = `{==Use one {++two++}{id="s1" ${details}} three.==}{>>Why?<<}{id="c1" ${details}}\n`;
+
+    it("lists both, in document order", () => {
+      expect(extractRoughdraftReviewIndex(markdown).items).toMatchObject([
+        { id: "s1", kind: "suggestion", text: "two" },
+        { id: "c1", kind: "comment", text: "Why?" },
+      ]);
+      expect(validateRoughdraftMarkdown(markdown)).toMatchObject({
+        ok: true,
+        summary: { comments: 1, suggestions: 1 },
+      });
+    });
+
+    it("resolves the suggestion", () => {
+      const resolved = markRoughdraftResolved(markdown, { targetId: "s1" });
+
+      expect(extractRoughdraftReviewIndex(resolved).items).toMatchObject([
+        { id: "s1", status: "resolved" },
+        { id: "c1", status: null },
+      ]);
+    });
+
+    it("doesn't pair a marker in the commented text with one after it", () => {
+      const { items } = extractRoughdraftReviewIndex(
+        `{==Use {++ here==}{>>Why?<<}{id="c1" ${details}} and {++two++}{id="s1" ${details}}.\n`,
+      );
+
+      expect(items.map((item) => item.id)).toEqual(["c1", "s1"]);
+    });
+  });
+
   it("extracts equivalent review items from YAML endmatter metadata", () => {
     const index = extractRoughdraftReviewIndex(
       [
