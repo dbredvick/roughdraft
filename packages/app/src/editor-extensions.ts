@@ -917,6 +917,13 @@ const SourceTag = Extension.create({
           "link",
           "hardBreak",
           "image",
+          "table",
+          "tableRow",
+          "tableHeader",
+          "tableCell",
+          "bulletList",
+          "orderedList",
+          "listItem",
         ],
         attributes: {
           sourceTag: {

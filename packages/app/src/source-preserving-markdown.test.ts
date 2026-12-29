@@ -815,6 +815,63 @@ suggestions:
     ["a heading the editor has no level for", '<h4 id="a">Ship it</h4>'],
     ["text on its own lines", '<p align="center">\n  Ship it\n</p>'],
     [
+      "a cell with indented text",
+      "<table>\n  <tr>\n    <td>\n      Ship\n    </td>\n    <td></td>\n  </tr>\n</table>",
+    ],
+    [
+      "a contributor grid",
+      '<table width="80%">\n<tr><td align="center"><a href="a"><img width="120" src="me.png"/></a><br /><b>Ship</b></td><td> B &amp; C</td></tr>\n</table>',
+    ],
+    [
+      "an item with another list inside it",
+      '<ul>\n  <li>Build\n    <ol start="3"><li>Ship now</li></ol>\n  </li>\n</ul>',
+    ],
+    [
+      "the first item with inline whitespace",
+      '<ol start="2"><li>  Ship  </li><li>Now</li></ol>',
+    ],
+    [
+      "a list item with an entity and hard spaces",
+      "<ul><li>Eat &amp; drink. Ship it&nbsp;now.</li></ul>",
+    ],
+    [
+      "the term in a definition list",
+      '<dl><dt id="action">Ship</dt><dd>Publish the release.</dd></dl>',
+    ],
+    [
+      "a row with multiple cells",
+      '<TABLE id="a">\n  <TR><TD>aaa</TD><TD title="a>b"> Ship </TD><TD>a</TD></TR>\n</TABLE>',
+    ],
+    ["a list with a comment", "<ul>\n  <!-- keep -->\n  <li>Ship</li>\n</ul>"],
+    [
+      "a table with a comment",
+      "<table>\n  <!-- keep -->\n  <tr><td>Ship</td></tr>\n</table>",
+    ],
+    [
+      "a cell with spaced text",
+      "<table><tr><td>Now   Ship    it</td></tr></table>",
+    ],
+    [
+      "a table without a header",
+      '<table>\n  <tr><td align="left">Ship</td><td>b</td></tr>\n</table>',
+    ],
+    [
+      "a table header above a screenshot",
+      '<table>\n  <thead><tr><th width="40%">Ship</th></tr></thead>\n  <tbody><tr><td><img src="a.png" width="180"></td></tr></tbody>\n</table>',
+    ],
+    [
+      "an unordered list",
+      '<ul>\n  <li>Build</li>\n  <li class="next">Ship it</li>\n</ul>',
+    ],
+    [
+      "an ordered list",
+      '<ol start="3"><li>Build</li><li value="5">Ship</li></ol>',
+    ],
+    [
+      "a definition list",
+      '<dl>\n  <dt id="release">Release</dt>\n  <dd>Ship it</dd>\n</dl>',
+    ],
+    [
       "linked badges",
       '<p align="center">\n  <a href="ci.md">\n    <img src="ci.svg">\n  </a>\n  <a href="b.md"><img src="b.svg" width="90"></a>\n  <br>\n  Ship it <sub>now</sub>\n</p>',
     ],
@@ -868,8 +925,53 @@ suggestions:
     it("is kept around a suggestion", () => {
       const saved = saveWithFeedback(source, "Ship", "Send");
 
+      expect(saved).toContain("~>Send~~}");
       expect(saved.replace(/\{~~(.*?)~>Send~~\}/, "$1")).toBe(source);
     });
+  });
+
+  it("keeps a single link around a contributor's avatar and reviewed name", () => {
+    const source =
+      '<table><tr><td><a href="a"><img width="120" src="me.png"/><br />Ship</a></td></tr></table>\n';
+    expect(saveWithFeedback(source, "Ship")).toBe(
+      source.replace("Ship", "{==Ship==}{>>Why?<<}"),
+    );
+  });
+
+  it("adds a row to an HTML table without inventing a header", () => {
+    const source = '<table>\n  <tr><td width="90">Build</td></tr>\n</table>\n';
+    const saved = save(source, (doc) => {
+      doc.content?.[0].content?.push({
+        type: "tableRow",
+        content: [{ type: "tableCell", content: [paragraph("Ship")] }],
+      });
+    });
+
+    expect(saved).toMatch(
+      /^<table>\n {2}<tr><td width="90">Build<\/td><\/tr>\s*<tr><td>Ship<\/td><\/tr>\n<\/table>\n$/,
+    );
+    expect(
+      criticMarkdownToEditorState(saved).doc.content?.[0].content,
+    ).toHaveLength(2);
+  });
+
+  it("removes a row without losing the surrounding table", () => {
+    const source =
+      '<table>\n  <tr><td>Build</td></tr>\n  <tr><td width="90">Ship</td></tr>\n</table>\n';
+    expect(
+      save(source, (doc) => {
+        doc.content?.[0].content?.shift();
+      }),
+    ).toBe(source.replace("  <tr><td>Build</td></tr>\n", ""));
+  });
+
+  it("changes a definition term without changing its matching id", () => {
+    const source =
+      '<dl><dt id="Ship">Ship</dt><dd>Publish the release.</dd></dl>\n';
+
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      '<dl><dt id="Ship">Send</dt><dd>Publish the release.</dd></dl>\n',
+    );
   });
 
   it("writes new formatting in an HTML element as HTML", () => {
