@@ -73,6 +73,14 @@ comments:
 
 The highlighted text is the visible anchor. Implementations SHOULD attach all immediately following comment blocks to the same anchor until another token interrupts the sequence.
 
+Highlighted text MAY contain suggestions, each with its own metadata:
+
+```markdown
+{==Use one {++two++}{#s1} three.==}{>>Is this the right order?<<}{#c1}
+```
+
+Implementations MUST keep all of the highlighted text and read the suggestions inside it as they would anywhere else. A comment on a suggestion alone follows the suggestion directly, without a highlight.
+
 A standalone highlight is valid CriticMarkup. Roughdraft 0.1 reserves it as review syntax, but standalone highlights are not required to produce a review-thread item unless an implementation explicitly supports highlight-only annotations.
 
 ## Suggestions

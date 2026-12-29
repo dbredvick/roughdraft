@@ -38,7 +38,7 @@ function isInPageAnchor(path: string): boolean {
   return path.startsWith("#");
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -111,7 +111,7 @@ const formattedTagPattern =
   /^<(a|b|strong|i|em|s|del|strike|u|code)(?=[\s>])[\s\S]*(?<!\/)>$/i;
 
 /** The editor holds each kind of formatting once, nested in this order. */
-const formattingOrder = ["link", "strong", "em", "del", "u"];
+const formattingOrder = ["link", "strong", "em", "del", "u", "codespan"];
 const formattingByTag: Record<string, string> = {
   a: "link",
   b: "strong",
@@ -120,10 +120,8 @@ const formattingByTag: Record<string, string> = {
   strike: "del",
   code: "codespan",
 };
-/** Never kept inside other formatting without breaking it up. */
-const unnestable = [
-  "codespan",
-  "image",
+/** Always held around formatting, so one inside a tag breaks it up. */
+const feedbackTypes = [
   "criticCommentAnchor",
   "criticStandaloneComment",
   "criticChange",
@@ -131,14 +129,13 @@ const unnestable = [
 
 function formattingOf(token: Tokens.Generic): string {
   if (token.type !== "inlineHtml") return token.type;
-  if (token.name) return formattingByTag[token.name] ?? token.name;
-  return /^<img\b/i.test(token.raw) ? "image" : "";
+  return formattingByTag[token.name] ?? token.name ?? "";
 }
 
 function fitsInside(inner: Tokens.Generic, outer: Tokens.Generic): boolean {
   const kind = formattingOf(inner);
   if (formattingOf(outer) === "codespan") return inner.type === "text";
-  if (unnestable.includes(kind)) return false;
+  if (feedbackTypes.includes(kind)) return false;
   const position = formattingOrder.indexOf(kind);
   return (
     position < 0 || position > formattingOrder.indexOf(formattingOf(outer))
@@ -165,7 +162,7 @@ function forEachNested(
 function keepConflictingTags(token: Tokens.Generic) {
   const kind = formattingOf(token);
   if (token.asWritten) return;
-  if (kind !== "codespan" && !formattingOrder.includes(kind)) return;
+  if (!formattingOrder.includes(kind)) return;
 
   forEachNested(token, (nested) => {
     if (token.asWritten || nested.asWritten || fitsInside(nested, token)) {
@@ -173,10 +170,8 @@ function keepConflictingTags(token: Tokens.Generic) {
     }
     // Of two tags, show the outer one: feedback inside it would split it, and
     // the pieces of a `<b>` around another `<b>` can't be told apart.
-    const keepOuter =
-      !token.name || (nested.name === "code" && token.name !== "code");
-    if (nested.name && keepOuter) nested.asWritten = true;
-    else if (token.name) token.asWritten = true;
+    if (token.name) token.asWritten = true;
+    else if (nested.name) nested.asWritten = true;
   });
 }
 
@@ -275,6 +270,8 @@ function withSourceTag(tag: string, source: string): string {
   );
 }
 
+const plainRenderer = new marked.Renderer();
+
 /**
  * HTML in the middle of a line. The editor keeps each tag as written: on its
  * own formatting where it has some, and otherwise as a small piece of text.
@@ -329,7 +326,13 @@ const inlineHtmlExtension: TokenizerAndRendererExtension = {
       return withSourceTag(this.parser.renderer.link(link), token.tag);
     }
     if (token.tag) {
-      const content = this.parser.parseInline(token.tokens ?? []);
+      // Code can't mark which characters the author escaped, and only holds text.
+      const content =
+        token.name === "code"
+          ? (token.tokens as Tokens.Text[])
+              .map((text) => plainRenderer.text(text))
+              .join("")
+          : this.parser.parseInline(token.tokens ?? []);
       return `${withSourceTag(token.tag, token.tag)}${content}</${token.name}>`;
     }
     if (
@@ -698,6 +701,14 @@ export function createMarkedRenderer(options?: MarkdownOptions) {
     return `<img src="${escapeHtml(renderedHref)}" alt="${escapeHtml(alt)}"${titleAttr}${markdownSrcAttr}>`;
   };
 
+  // Tiptap drops text that is only a line break, which would join the words,
+  // links or badges on either side of it.
+  renderer.text = function (token) {
+    return /^\s*\n\s*$/.test(token.raw)
+      ? " "
+      : baseRenderer.text.call(this, token);
+  };
+
   renderer.list = function (token) {
     const hasTaskItems = token.items.some((item) => item.task);
     if (!hasTaskItems) {
@@ -849,6 +860,17 @@ export function createTurndownService(): TurndownService {
 
   // Turndown escapes far more than it needs to, which makes edits noisy.
   service.escape = escapeTagStarts;
+
+  // The editor already restored these backslashes. Treating them as typed
+  // text would turn an authored \< into \\\<. Adjacent escapes can merge.
+  service.addRule("escapedTagStart", {
+    filter: (node) =>
+      node.nodeName === "SPAN" &&
+      node.getAttribute("data-markdown-escape") === "\\<" &&
+      !node.childElementCount &&
+      /^(?:\\<)+$/.test(node.textContent ?? ""),
+    replacement: (_content, node) => node.textContent ?? "",
+  });
 
   service.addRule("markdownAwareLinks", {
     filter: "a",

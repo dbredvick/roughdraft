@@ -1171,6 +1171,51 @@ const command = "{==roughdraft open==}{>>test<<}{id="c1" by="user" at="2026-04-2
     expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
   });
 
+  const by = 'by="user" at="2024-01-15T10:30:00.000Z"';
+  it.each([
+    [
+      "a suggestion among other words",
+      `{==Use one {++two++}{id="s1" ${by}} three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+    ],
+    [
+      "a whole replacement among other words",
+      `{==Use {~~one~>two~~}{id="s1" ${by}} three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+    ],
+    [
+      "two suggestions side by side",
+      `Use {=={--one--}{id="s1" ${by}}{++two++}{id="s2" ${by}}==}{>>Why?<<}{id="c1" ${by}} three.\n`,
+    ],
+    [
+      "a suggestion among other words, with details in YAML",
+      `{==Use one {++two++}{#s1} three.==}{>>Why?<<}{#c1}
+
+---
+comments:
+  c1:
+    by: user
+    at: "2024-01-15T10:30:00.000Z"
+suggestions:
+  s1:
+    by: user
+    at: "2024-01-15T10:30:00.000Z"
+`,
+    ],
+  ])("keeps all the text under a comment that covers %s", (_, input) => {
+    const { doc, comments } = criticMarkdownToEditorState(input);
+
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
+  });
+
+  it("keeps a comment beside its suggestion when it also covers the space after it", () => {
+    const { doc, comments } = criticMarkdownToEditorState(
+      `{=={++two++}{id="s1" ${by}} ==}{>>Why?<<}{id="c1" ${by}}three.\n`,
+    );
+
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(
+      `{++two++}{id="s1" ${by}}{>>Why?<<}{id="c1" ${by}} three.\n`,
+    );
+  });
+
   it("preserves suggested changes in headings and list items", () => {
     const input = `## Use {++new title++}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"}
 
@@ -1245,6 +1290,29 @@ const command = "{==roughdraft open==}{>>test<<}{id="c1" by="user" at="2026-04-2
     } finally {
       acceptEditor.destroy();
       rejectEditor.destroy();
+    }
+  });
+
+  it.each([
+    ["accepts", "acceptCriticChange", "Remove here.\n"],
+    ["rejects", "rejectCriticChange", "Remove ![Logo](./l.png) here.\n"],
+  ] as const)("%s a suggested image deletion", (_name, command, expected) => {
+    const { doc, comments } = criticMarkdownToEditorState(
+      'Remove {--![Logo](./l.png)--}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"} here.\n',
+    );
+    const editor = new Editor({
+      extensions: createEditorExtensions(""),
+      content: doc,
+    });
+
+    try {
+      editor.commands[command]("s1");
+
+      expect(editorStateToCriticMarkdown(editor.getJSON(), comments)).toBe(
+        expected,
+      );
+    } finally {
+      editor.destroy();
     }
   });
 
@@ -1352,6 +1420,25 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
+  it.each([
+    ["a comment", "{==![Logo](./l.png)==}{>>Which one?<<}"],
+    ["a suggested deletion", "{--![Logo](./l.png)--}"],
+  ])("preserves %s on an image", (_name, markup) => {
+    const input = `See ${markup}{id="x1" by="user" at="2026-01-01T10:00:00.000Z"} here.\n`;
+
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it.each([
+    ["badges", "[![a](./a.svg)](https://a.b)", "[![b](./b.svg)](https://c.d)"],
+    ["linked code", "[`a`](https://a.b)", "[`b`](https://c.d)"],
+    ["bold words", "**a**", "**b**"],
+  ])("keeps %s on neighboring lines apart", (_name, first, second) => {
+    expect(richTextRoundTrip(`${first}\n${second}\n`)).toBe(
+      `${first} ${second}\n`,
+    );
+  });
+
   it("preserves image titles", () => {
     const input = '![Alt text](./image.png "Image title")\n';
 
@@ -1407,6 +1494,14 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
+  const cellTexts = (markdown: string, row: number) =>
+    criticMarkdownToEditorState(markdown).doc.content?.[0]?.content?.[
+      row
+    ]?.content?.map(
+      (cell) =>
+        cell.content?.[0]?.content?.map((node) => node.text).join("") ?? "",
+    );
+
   // What a cell holds, and how it is written when its row is saved.
   it.each([
     ["an escaped pipe", String.raw`a \| b`, "a | b"],
@@ -1417,24 +1512,13 @@ describe("Markdown rich-text round-trip regressions", () => {
   ])("shows a table cell with %s", (_name, cell, text, saved = cell) => {
     const row = (value: string) =>
       `| One | Two |\n| --- | --- |\n| ${value} | end |\n`;
-    const { doc } = criticMarkdownToEditorState(row(cell));
-    const cells = doc.content?.[0]?.content?.[1]?.content ?? [];
-
-    expect(cells.map((node) => node.content?.[0]?.content?.[0]?.text)).toEqual([
-      text,
-      "end",
-    ]);
+    expect(cellTexts(row(cell), 1)).toEqual([text, "end"]);
     expect(richTextRoundTrip(row(cell))).toBe(row(saved));
   });
 
-  const cellTexts = (markdown: string, row: number) =>
-    criticMarkdownToEditorState(markdown).doc.content?.[0]?.content?.[
-      row
-    ]?.content?.map((cell) => cell.content?.[0]?.content?.[0]?.text ?? "");
-
   it.each([
     ["code", "`x | y`", "x | y"],
-    ["code after a backslash", "C:\\\\`x` or `y`", "C:\\"],
+    ["code after a backslash", "C:\\\\`x` or `y`", "C:\\x or y"],
     [
       "a comment",
       '{==Day==}{>>Fri | Mon?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}',

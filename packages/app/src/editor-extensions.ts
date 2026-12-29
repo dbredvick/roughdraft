@@ -22,6 +22,7 @@ import {
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
+import { MarkdownEscape } from "./markdown-escapes";
 import {
   decodeRawMarkdownBlock,
   rawInlineHtmlAttribute,
@@ -62,6 +63,11 @@ export interface CriticChangeAttrs {
 }
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
+
+/** What a comment or suggestion can cover: text, images and HTML in a line. */
+export function isReviewable(node: ProseMirrorNode): boolean {
+  return node.isText || ["image", "rawInlineHtml"].includes(node.type.name);
+}
 
 const CommentRef = Mark.create({
   name: "commentRef",
@@ -763,8 +769,9 @@ const MarkdownLink = Link.extend({
   },
 });
 
+/** Code can be linked, bold and commented on, as it can in Markdown. */
 const MarkdownCode = Code.extend({
-  excludes: "bold italic strike link",
+  excludes: "",
 });
 
 const MarkdownCodeBlock = CodeBlock.extend({
@@ -903,16 +910,12 @@ const SourceTag = Extension.create({
   },
 });
 
-/** What comments and suggestions can cover: text, and HTML shown within it. */
-export function isReviewable(node: ProseMirrorNode): boolean {
-  return node.isText || node.type.name === "rawInlineHtml";
-}
-
 /** Comments and suggestions attach to text, not to a selected image or block. */
 export function selectsText(selection: Selection): boolean {
   return (
     !selection.empty &&
-    (!(selection instanceof NodeSelection) || isReviewable(selection.node))
+    (!(selection instanceof NodeSelection) ||
+      selection.node.type.name === "rawInlineHtml")
   );
 }
 
@@ -935,6 +938,7 @@ export function createEditorExtensions(placeholder: string) {
       linkOnPaste: true,
     }),
     MarkdownCode,
+    MarkdownEscape,
     Table.configure({
       resizable: true,
     }),
@@ -955,7 +959,7 @@ export function createEditorExtensions(placeholder: string) {
     CriticChangeHighlight,
     MarkdownImage.configure({
       allowBase64: true,
-      inline: false,
+      inline: true,
     }),
   ];
 }
