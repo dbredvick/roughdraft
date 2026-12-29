@@ -669,6 +669,51 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  for (const [name, link] of [
+    ["an HTML link", '<a href="my file.md">one <!-- ask Sam --> two</a>'],
+    ["a Markdown link", "[one <!-- ask Sam --> two](my.md)"],
+  ]) {
+    test(`selects an HTML comment inside ${name} with either mouse button`, async ({
+      page,
+    }) => {
+      const content = `Before.\n\nShip ${link}.\n\nAfter.\n`;
+      const filePath = writeProjectFile(projectDir, "linked.md", content);
+
+      await openMarkdownFile(page, filePath, "rich-text");
+      const editor = richTextEditor(page);
+      const comment = editor.getByText("<!-- ask Sam -->");
+      const linkInput = page.getByTestId("link-url-input");
+
+      await comment.click({ button: "right" });
+      const addComment = page.getByTestId(
+        "editor-context-menu-action-add-comment",
+      );
+      await expect(addComment).toBeEnabled();
+      await expect(linkInput).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(addComment).toHaveCount(0);
+
+      // The link's own text still opens it, and the comment then takes over.
+      await editor.getByText("one").click({ position: { x: 4, y: 8 } });
+      await expect(linkInput).toBeVisible();
+      await comment.click();
+      await expect(linkInput).toHaveCount(0);
+      await expect(
+        page.getByTestId("selection-menu-action-comment"),
+      ).toBeVisible();
+
+      await page.keyboard.press("Backspace");
+      await expect
+        .poll(() => readProjectFile(projectDir, "linked.md"))
+        .toMatch(/\{--(?:<a [^>]*>|\[)?<!-- ask Sam -->[^}]*--\}/);
+      await expect(page.getByTestId("document-review-rail")).toContainText(
+        'Delete: "<!-- ask Sam -->"',
+      );
+
+      logE2eEvent("markdown-roundtrip.linked-html-comment", { link });
+    });
+  }
+
   test("keeps an escaped tag on screen after its line is edited @smoke", async ({
     page,
   }) => {

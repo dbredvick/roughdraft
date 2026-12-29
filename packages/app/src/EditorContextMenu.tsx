@@ -27,7 +27,7 @@ import {
   TooltipTrigger,
 } from "./components/ui/tooltip";
 import { selectsText } from "./editor-extensions";
-import { toHtml } from "./markdown";
+import { rawInlineHtmlAttribute, toHtml } from "./markdown";
 import type { StorageBackend } from "./storage";
 
 interface EditorContextMenuProps {
@@ -672,6 +672,12 @@ export function EditorContextMenu({
           !(anchor instanceof HTMLAnchorElement) ||
           !containerRef.current.contains(anchor)
         ) {
+          return;
+        }
+
+        // HTML shown as written is selected by a click, so it can be reviewed.
+        if (candidate?.closest(`[${rawInlineHtmlAttribute}]`)) {
+          closeLinkPopover();
           return;
         }
 
