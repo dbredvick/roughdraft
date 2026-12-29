@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { Editor } from "@tiptap/core";
+import { Editor, type JSONContent } from "@tiptap/core";
 import {
   createCriticChange,
   createCriticComment,
@@ -66,26 +66,49 @@ describe("CriticMarkup comments", () => {
     ).toBe(false);
     expect(
       criticMarkdownHasReviewRail(
-        [
-          "<details>",
-          "<summary>Literal examples</summary>",
-          "",
-          '{==example==}{>>literal HTML comment example<<}{id="c60" by="AI" at="2026-05-24T18:50:00.000Z"}',
-          "",
-          "</details>",
-          "",
-        ].join("\n"),
-      ),
-    ).toBe(false);
-
-    expect(
-      criticMarkdownHasReviewRail(
         'This is {==anchored text==}{>>a threaded comment<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}.\n',
       ),
     ).toBe(true);
     expect(criticMarkdownHasReviewRail("This is {++inserted++} text.\n")).toBe(
       true,
     );
+  });
+
+  it("finds the same feedback in a details block as the CLI does", () => {
+    const input = [
+      "<details>",
+      '<summary>{==Costs==}{>>Whose?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}</summary>',
+      "",
+      'Lunch is {==forty==}{>>Put this in a <details> block?<<}{id="c2" by="user" at="2026-04-23T18:00:00.000Z"} dollars.',
+      "",
+      "Write `{==this==}{>>example<<}` or:",
+      "",
+      "```md",
+      "</details>",
+      "{>>example<<}",
+      "```",
+      "",
+      "</details>",
+      "",
+    ].join("\n");
+    const { doc, comments } = criticMarkdownToEditorState(input);
+
+    // Code still holds examples, but a details block is part of the document.
+    expect(
+      extractRoughdraftReviewIndex(input).items.map(({ id }) => id),
+    ).toEqual(["c1", "c2"]);
+    expect([...comments.keys()].sort()).toEqual(["c1", "c2"]);
+    expect(doc.content?.map((node) => node.type)).toEqual(["details"]);
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
+  });
+
+  it("keeps the rest of a commented phrase when part of it is a suggestion", () => {
+    const details = (id: string) =>
+      `{id="${id}" by="user" at="2026-04-23T18:00:00.000Z"}`;
+    const input = `Say {==one {--two--}${details("s1")} and {~~three~>four~~}${details("s2")} now==}{>>Why?<<}${details("c1")} here.\n`;
+    const { doc, comments } = criticMarkdownToEditorState(input);
+
+    expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
   });
 
   it("round-trips a highlighted comment anchor", () => {
@@ -1361,6 +1384,33 @@ suggestions:
     }
   });
 
+  it.each([
+    ["accepts", "acceptCriticChange", "Costs now"],
+    ["rejects", "rejectCriticChange", 'Costs <img src="a.png"> now'],
+  ] as const)("%s a suggested deletion of a badge in a details heading", (_name, command, expected) => {
+    const block = (heading: string) =>
+      `<details>\n<summary>${heading}</summary>\n\nBody\n\n</details>\n`;
+    const { doc, comments } = criticMarkdownToEditorState(
+      block(
+        'Costs {--<img src="a.png">--}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"} now',
+      ),
+    );
+    const editor = new Editor({
+      extensions: createEditorExtensions(""),
+      content: doc,
+    });
+
+    try {
+      editor.commands[command]("s1");
+
+      expect(editorStateToCriticMarkdown(editor.getJSON(), comments)).toBe(
+        block(expected),
+      );
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it("accepts and rejects substitution suggestions", () => {
     const input =
       'Use {~~old~>new~~}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"} here.\n';
@@ -1509,18 +1559,186 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
-  it("preserves raw details HTML blocks", () => {
+  const textOf = (node: JSONContent): string =>
+    (node.text ?? "") + (node.content ?? []).map(textOf).join("");
+
+  it.each([
+    [
+      "a heading",
+      "<details>\n<summary>More</summary>\n\n**x**\n\n</details>\n",
+    ],
+    [
+      "attributes",
+      '<details open class="a">\n<summary id="b">More</summary>\n\n**x**\n\n</details>\n',
+    ],
+    [
+      "its tags on one line",
+      "<details><summary>More</summary>\n\n**x**\n\n</details>\n",
+    ],
+    [
+      "tags around the heading",
+      "<details>\n<summary><h3>More</h3></summary>\n\n**x**\n\n</details>\n",
+    ],
+    [
+      "a Markdown heading",
+      "<details>\n<summary>### More</summary>\n\n**x**\n\n</details>\n",
+    ],
+    [
+      "tags in the heading",
+      '<details>\n<summary><b>M</b><code>o</code><a href="x"><i>r</i></a>e</summary>\n\n**x**\n\n</details>\n',
+    ],
+    [
+      "Markdown in the heading",
+      "<details>\n<summary>**M**`or`e</summary>\n\n**x**\n\n</details>\n",
+    ],
+    [
+      "a section heading first",
+      "<details>\n<summary>More</summary>\n\n## x\n</details>\n",
+    ],
+  ])("reads and preserves a details block with %s", (_name, input) => {
+    const { doc } = criticMarkdownToEditorState(input);
+    const [details] = doc.content ?? [];
+
+    expect(details?.type).toBe("details");
+    expect(details?.content?.map(textOf)).toEqual(["More", "x"]);
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it("reads a details block inside a list item and another details block", () => {
+    const input = [
+      "- Item",
+      "",
+      "  <details>",
+      "  <summary>Outer</summary>",
+      "",
+      "  <details>",
+      "  <summary>Inner</summary>",
+      "",
+      "  Deep.",
+      "",
+      "  </details>",
+      "",
+      "  Last.",
+      "",
+      "  </details>",
+      "",
+    ].join("\n");
+    const { doc } = criticMarkdownToEditorState(input);
+    const details = doc.content?.[0]?.content?.[0]?.content?.[1];
+
+    expect(details?.content?.map((node) => node.type)).toEqual([
+      "detailsSummary",
+      "details",
+      "paragraph",
+    ]);
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it.each([
+    ["without a heading", "<details>\n\nx\n\n</details>\n"],
+    ["without a body", "<details>\n<summary>More</summary>\n\n</details>\n"],
+    ["without anything", "<details>\n\n</details>\n"],
+  ])("preserves a details block %s", (_name, input) => {
+    const { doc } = criticMarkdownToEditorState(input);
+
+    expect(doc.content?.[0]?.type).toBe("details");
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it.each([
+    ["an image", '<img src="a.png" alt="A"> More', ["image", "text"]],
+    [
+      "a linked badge",
+      "[![CI](https://a.test/b.svg)](https://a.test) More",
+      ["image", "text"],
+    ],
+    [
+      "tags the editor doesn't have",
+      "Press <kbd>K</kbd>",
+      ["text", "rawInlineHtml", "text", "rawInlineHtml"],
+    ],
+    ["an HTML comment", "More <!-- todo -->", ["text", "rawInlineHtml"]],
+    ["several blocks", "<h3>More</h3>\n\nAnd *more*", ["rawInlineHtml"]],
+  ])("keeps a details block readable when its heading has %s", (_name, heading, headingNodes) => {
+    const comment = (text: string, id: string) =>
+      `{==${text}==}{>>Why?<<}{id="${id}" by="user" at="2026-04-23T18:00:00.000Z"}`;
+    const input = `<details>\n<summary>${heading}</summary>\n\nLunch is ${comment("forty", "c1")}.\n\n</details>\n`;
+    const { doc, comments } = criticMarkdownToEditorState(input);
+    const [summary, body] = doc.content?.[0]?.content ?? [];
+
+    expect(summary?.content?.map((node) => node.type)).toEqual(headingNodes);
+    expect(textOf(body ?? {})).toBe("Lunch is forty.");
+    expect([...comments.keys()]).toEqual(["c1"]);
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it.each([
+    "1. ",
+    "- ",
+    "> - ",
+  ])("reads past a closing tag in code that starts a %slist item", (marker) => {
+    const indent = marker.replace(/[^>]/g, " ");
+    const input = `<details>\n<summary>Steps</summary>\n\n${marker}\`\`\`html\n${indent}</details>\n${indent}\`\`\`\n\nLast.\n\n</details>\n`;
+    const { doc } = criticMarkdownToEditorState(input);
+
+    expect(doc.content?.map((node) => node.type)).toEqual(["details"]);
+    expect(textOf(doc.content?.[0]?.content?.at(-1) ?? {})).toBe("Last.");
+    expect(richTextRoundTrip(input)).toBe(input);
+  });
+
+  it("reads past closing tags in indented code to the end of a details block", () => {
     const input = [
       "<details>",
       "<summary>More</summary>",
       "",
-      "Hidden **markdown** body.",
+      "- Item",
+      "",
+      "    <details>",
+      "    <summary>In the list</summary>",
+      "",
+      "    Nested.",
+      "",
+      "    </details>",
+      "",
+      "Write:",
+      "",
+      "    <details>",
+      "    </details>",
+      "",
+      "    </details>",
+      "",
+      'Then {==stop==}{>>Why?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}.',
       "",
       "</details>",
       "",
+      "After.",
+      "",
     ].join("\n");
+    const { doc, comments } = criticMarkdownToEditorState(input);
+    const [details, after] = doc.content ?? [];
 
-    expect(richTextRoundTrip(input)).toBe(input);
+    expect(details?.content?.map((node) => node.type)).toEqual([
+      "detailsSummary",
+      "bulletList",
+      "paragraph",
+      "codeBlock",
+      "paragraph",
+    ]);
+    expect(details?.content?.[1]?.content?.[0]?.content?.[1]?.type).toBe(
+      "details",
+    );
+    expect(textOf(after ?? {})).toBe("After.");
+    expect([...comments.keys()]).toEqual(["c1"]);
+  });
+
+  it("keeps the text of a details block that is never closed", () => {
+    const { doc } = criticMarkdownToEditorState(
+      "Before.\n\n<details>\n<summary>More</summary>\n\nBody.\n",
+    );
+
+    expect(textOf(doc)).toContain("Before.");
+    expect(textOf(doc)).toContain("More");
+    expect(textOf(doc)).toContain("Body.");
   });
 
   it.each([

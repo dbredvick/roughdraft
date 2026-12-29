@@ -62,6 +62,18 @@ interface CommentAnchorElementLike {
   };
 }
 
+/** Where an anchor is, or the closed details block it is hidden in. */
+export function getVisibleAnchorRect(anchor: HTMLElement): DOMRect {
+  const closedDetails = '[data-markdown-details][data-open="false"]';
+  let visible = anchor;
+  let closed = anchor.closest<HTMLElement>(closedDetails);
+  while (closed) {
+    visible = closed;
+    closed = closed.parentElement?.closest<HTMLElement>(closedDetails) ?? null;
+  }
+  return visible.getBoundingClientRect();
+}
+
 export function normalizeCommentMeasurement(
   value: number,
   measurementScale = 1,

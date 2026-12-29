@@ -1445,4 +1445,177 @@ test.describe("CriticMarkup review flows", () => {
       file: "suggestions.md",
     });
   });
+
+  test.describe("details blocks", () => {
+    const source = [
+      "# Offsite",
+      "",
+      "Before.",
+      "",
+      "<details><summary><b>Budget notes</b></summary>",
+      "",
+      "Lunch costs **forty** dollars.",
+      "",
+      "* Room",
+      "* Van",
+      "",
+      "</details>",
+      "",
+      "After.",
+      "",
+    ].join("\n");
+
+    test("takes a comment on a word inside, and keeps it after a reload @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(projectDir, "details.md", source);
+      const read = () => readProjectFile(projectDir, "details.md");
+      const rail = page.getByTestId("document-review-rail");
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor.getByText("Budget notes")).toBeVisible();
+      await expect(editor.getByRole("listitem")).toHaveCount(2);
+      await expect(editor).not.toContainText("<");
+      await expect(editor).not.toContainText("*");
+
+      await selectRichText(page, "dollars");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await page.getByTestId("comment-rail-c1-editor").fill("Per person?");
+      await page.getByTestId("comment-rail-c1-action-save").click();
+
+      await expect
+        .poll(read)
+        .toMatch(/\{==dollars==\}\{>>Per person\?<<\}\{id="c1"[^}]*\}/);
+      // Taking the comment out again gives back the file as it was.
+      expect(read().replace(/\{==(.*?)==\}\{>>.*?<<\}\{[^}]*\}/, "$1")).toBe(
+        source,
+      );
+
+      await page.reload();
+      await expect(rail).toContainText("Per person?");
+      await expect(
+        editor.locator(".comment-anchor[data-comment-ids]"),
+      ).toHaveText("dollars");
+      logE2eEvent("criticmarkup-review.details-comment", {
+        file: "details.md",
+      });
+    });
+
+    test("folds without changing the file, and opens for a comment picked in the rail @smoke", async ({
+      page,
+    }) => {
+      const commented = source.replace(
+        "Van",
+        '{==Van==}{>>Whose?<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"}',
+      );
+      const filePath = writeProjectFile(projectDir, "fold.md", commented);
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      const van = editor.getByText("Van");
+      const thread = page.getByTestId("comment-thread-c1");
+      const toggle = page.getByTestId("details-toggle");
+      await expect(van).toBeVisible();
+      await expect(thread).toBeVisible();
+      const heading = editor.getByText("Budget notes");
+      const gapTo = async (text: Locator) =>
+        Math.round(
+          ((await thread.boundingBox())?.y ?? 0) -
+            ((await text.boundingBox())?.y ?? 0),
+        );
+      // Cards slide into place.
+      await page.waitForTimeout(500);
+      const gapWhenOpen = await gapTo(van);
+
+      await toggle.click();
+      await expect(van).toBeHidden();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      // The comment waits beside the closed block, not at the top of the page.
+      await page.waitForTimeout(500);
+      await expect
+        .poll(async () => Math.abs((await gapTo(heading)) - gapWhenOpen))
+        .toBeLessThan(20);
+
+      await thread.click();
+      await expect(van).toBeVisible();
+      await page.waitForTimeout(1_500);
+      expect(readProjectFile(projectDir, "fold.md")).toBe(commented);
+    });
+
+    test("takes comments and replies around a badge in the heading @smoke", async ({
+      page,
+    }) => {
+      const badge = '<img src="https://a.test/ci.svg" alt="CI">';
+      const badged = source.replace(
+        "<b>Budget notes</b>",
+        `Budget ${badge} notes`,
+      );
+      const filePath = writeProjectFile(projectDir, "badge.md", badged);
+      const read = () => readProjectFile(projectDir, "badge.md");
+      const withoutComments = () =>
+        read().replace(/\{==(.*?)==\}(?:\{>>.*?<<\}\{[^}]*\})+/g, "$1");
+      const rail = page.getByTestId("document-review-rail");
+      const write = async (id: string, text: string) => {
+        await page.getByTestId(`comment-rail-${id}-editor`).fill(text);
+        await page.getByTestId(`comment-rail-${id}-action-save`).click();
+        await expect.poll(read).toContain(`{>>${text}<<}`);
+      };
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor.getByRole("img", { name: "CI" })).toBeVisible();
+      await expect(editor.getByRole("listitem")).toHaveCount(2);
+
+      await selectRichText(page, "dollars");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await write("c1", "Per person?");
+      await editor
+        .getByText("Budget")
+        .click({ clickCount: 3, position: { x: 20, y: 8 } });
+      await page.getByTestId("selection-menu-action-comment").click();
+      await write("c2", "Whose?");
+      await page.getByTestId("comment-rail-c2-action-reply").click();
+      await write("c3", "Ours.");
+
+      // One anchor around the badge, not one on each side of it.
+      expect(read()).toContain(`<summary>{==Budget ${badge} notes==}{>>Whose?`);
+      expect(read().match(/>>Whose\?</g)).toHaveLength(1);
+      expect(withoutComments()).toBe(badged);
+
+      await page.reload();
+      await expect(rail).toContainText("Per person?");
+      await expect(rail).toContainText("Ours.");
+      await page.getByTestId("comment-thread-c2").click();
+      await page.getByTestId("comment-rail-c2-action-delete-thread").click();
+      await expect.poll(read).not.toContain("Whose?");
+      expect(withoutComments()).toBe(badged);
+    });
+
+    test("takes suggestions in the heading and the body @smoke", async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(projectDir, "suggest.md", source);
+      const read = () => readProjectFile(projectDir, "suggest.md");
+
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await editor.getByText("Budget notes").click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" (draft)");
+      await expect
+        .poll(read)
+        .toMatch(
+          /<b>Budget notes \{\+\+\(draft\)\+\+\}\{[^}]*\}<\/b><\/summary>\n\nLunch/,
+        );
+
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("Ask Sam.");
+      await expect
+        .poll(read)
+        .toMatch(
+          /<\/summary>\n\n\{\+\+\W*Ask Sam\.\+\+\}\{[^}]*\}\n\nLunch costs/,
+        );
+    });
+  });
 });

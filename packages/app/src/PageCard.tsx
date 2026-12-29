@@ -28,6 +28,7 @@ import {
   getDocumentThreads,
   getPreferredCommentId,
   getResolvedThreadCommentIds,
+  getVisibleAnchorRect,
   isInDocumentThread,
   parseCommentIds,
 } from "./document-comments";
@@ -39,6 +40,7 @@ import {
   criticChangeHighlightPluginKey,
   isReviewable,
   SUGGESTED_PARAGRAPH_SENTINEL,
+  revealInDetails,
   selectsText,
   touchesCode,
 } from "./editor-extensions";
@@ -292,6 +294,18 @@ function findCommentAnchorElement(editor: Editor | null, commentId: string) {
   );
 }
 
+function findCriticChangeElement(editor: Editor | null, changeId: string) {
+  const elements = editor?.view.dom.querySelectorAll<HTMLElement>(
+    ".critic-change[data-critic-change-id]",
+  );
+
+  return (
+    [...(elements ?? [])].find(
+      (element) => element.dataset.criticChangeId === changeId,
+    ) ?? null
+  );
+}
+
 function addCommentIdsToAnchor(
   editor: Editor,
   anchorCommentId: string,
@@ -356,7 +370,7 @@ function getDocumentCriticChangeRailItems(
     const changeId = element.dataset.criticChangeId;
     if (!changeId) continue;
 
-    const rect = element.getBoundingClientRect();
+    const rect = getVisibleAnchorRect(element);
     const existing = anchors.get(changeId);
     const anchorTop = rect.top - editorRect.top;
     const anchorBottom = rect.bottom - editorRect.top;
@@ -876,7 +890,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               existingChanges: getDocumentCriticChanges(view.state.doc),
             });
             const mark = view.state.schema.marks.criticChange.create(change);
-            const tr = view.state.tr.split(selection.from);
+            // A details block has one heading, so what follows it is body text.
+            const tr = view.state.tr.split(
+              selection.from,
+              1,
+              $from.parent.type.name === "detailsSummary"
+                ? [{ type: view.state.schema.nodes.paragraph }]
+                : undefined,
+            );
             const insertPos = tr.selection.from;
 
             tr.insert(
@@ -957,6 +978,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           view.dispatch(tr);
           return true;
         },
+      },
+      onCreate: ({ editor: currentEditor }) => {
+        currentEditor.on("detailsToggle", refreshCriticChanges);
       },
       onUpdate: ({ transaction }) => {
         if (suppressNextMarkdownUpdateRef.current) {
@@ -1654,6 +1678,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     );
   }, []);
 
+  const revealAnchor = useCallback((id: string) => {
+    const currentEditor = editorRef.current;
+    const anchor =
+      findCommentAnchorElement(currentEditor, id) ??
+      findCriticChangeElement(currentEditor, id);
+    if (anchor) revealInDetails(anchor);
+  }, []);
+
   const hasReviewRail = comments.size > 0 || criticChanges.length > 0;
   const documentShellRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(hasReviewRail);
@@ -1842,6 +1874,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           onSetSuggestionResolved={setSuggestionResolved}
           onSelectSuggestion={selectSuggestion}
           onFocusSuggestion={focusSuggestion}
+          onRevealAnchor={revealAnchor}
           onHoverSuggestion={setHoveredChangeId}
           pendingFocusCommentId={pendingFocusCommentId}
           newCommentDraftIds={newCommentDraftIds}
