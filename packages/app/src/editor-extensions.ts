@@ -457,6 +457,8 @@ const CriticChange = Mark.create({
 interface CommentHighlightMeta {
   selectedCommentId: string | null;
   hoveredCommentId: string | null;
+  /** Comments whose thread is done, so their text no longer asks for attention. */
+  resolvedCommentIds: string[];
 }
 
 interface CommentHighlightPluginState extends CommentHighlightMeta {
@@ -481,6 +483,7 @@ function createCommentHighlightDecorations(
   doc: ProseMirrorNode,
   selectedCommentId: string | null,
   hoveredCommentId: string | null,
+  resolvedCommentIds: string[],
 ) {
   const commentMarkType = doc.type.schema.marks.commentRef;
   const changeMarkType = doc.type.schema.marks.criticChange;
@@ -515,6 +518,8 @@ function createCommentHighlightDecorations(
       classNames.push("comment-decoration-active");
     } else if (isHovered) {
       classNames.push("comment-decoration-hovered");
+    } else if (commentIds.every((id) => resolvedCommentIds.includes(id))) {
+      classNames.push("comment-decoration-resolved");
     }
 
     if (
@@ -550,10 +555,12 @@ const CommentHighlight = Extension.create({
           init: (_, state) => ({
             selectedCommentId: null,
             hoveredCommentId: null,
+            resolvedCommentIds: [],
             decorations: createCommentHighlightDecorations(
               state.doc,
               null,
               null,
+              [],
             ),
           }),
           apply: (tr, pluginState) => {
@@ -573,14 +580,20 @@ const CommentHighlight = Extension.create({
               meta !== undefined
                 ? meta.hoveredCommentId
                 : pluginState.hoveredCommentId;
+            const resolvedCommentIds =
+              meta !== undefined
+                ? meta.resolvedCommentIds
+                : pluginState.resolvedCommentIds;
 
             return {
               selectedCommentId,
               hoveredCommentId,
+              resolvedCommentIds,
               decorations: createCommentHighlightDecorations(
                 tr.doc,
                 selectedCommentId,
                 hoveredCommentId,
+                resolvedCommentIds,
               ),
             };
           },

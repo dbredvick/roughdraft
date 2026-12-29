@@ -34,7 +34,7 @@ export interface CriticComment {
   authorId?: string | null;
   parentCommentId?: string | null;
   scope?: "document";
-  /** Inline details the editor doesn't interpret, such as `status`. */
+  /** Details beyond id, author, time and parent, such as `status`. */
   extraMetadata?: Record<string, string> | null;
 }
 
@@ -44,6 +44,27 @@ export interface CriticCommentThread {
 }
 
 export type { CriticChangeAttrs, CriticChangeKind };
+
+type ExtraMetadata = Record<string, string> | null | undefined;
+
+export function isResolved(metadata: ExtraMetadata): boolean {
+  return metadata?.status === "resolved";
+}
+
+/** The one-line summary left by whoever resolved the item. */
+export function getResolution(metadata: ExtraMetadata): string | null {
+  return (isResolved(metadata) && metadata?.resolved?.trim()) || null;
+}
+
+/** An open item has no status at all, so reopening leaves no trace of one. */
+export function withResolved(
+  metadata: ExtraMetadata,
+  resolved: boolean,
+): Record<string, string> | null {
+  const { status: _status, resolved: _resolved, ...rest } = metadata ?? {};
+  if (resolved) return { ...rest, status: "resolved" };
+  return Object.keys(rest).length > 0 ? rest : null;
+}
 
 interface CriticCommentToken {
   type: "criticCommentAnchor";
@@ -161,21 +182,19 @@ function parseAttributeMetadata(
 
 function commentPartialFromEndmatterEntry(
   id: string,
-  entry?: Record<string, unknown>,
+  entry: Record<string, unknown> = {},
   options?: { includeParent?: boolean },
 ): Partial<Omit<CriticComment, "content">> {
-  const author = typeof entry?.by === "string" ? entry.by : "user";
-  const includeParent = options?.includeParent ?? true;
+  const fields = new Map(
+    Object.entries(entry).filter(
+      (field): field is [string, string] =>
+        typeof field[1] === "string" && field[0] !== "body",
+    ),
+  );
+  fields.set("id", id);
+  if (options?.includeParent === false) fields.delete("re");
 
-  return {
-    id,
-    createdAt:
-      typeof entry?.at === "string" ? entry.at : new Date().toISOString(),
-    authorType: author.toUpperCase() === "AI" ? "ai" : "user",
-    authorId: author.toUpperCase() === "AI" ? null : author,
-    parentCommentId:
-      includeParent && typeof entry?.re === "string" ? entry.re : null,
-  };
+  return commentPartialFromFields(fields);
 }
 
 function parseMetadata(
@@ -328,14 +347,39 @@ function areEndmatterMapsEqual(
   return true;
 }
 
+/**
+ * Keeps whatever the YAML already says, including values the editor can't
+ * represent, except for a status the reviewer has changed in the app.
+ */
+function mergeEndmatterEntry(
+  extraMetadata: ExtraMetadata,
+  existing: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...existing };
+  for (const [key, value] of Object.entries(extraMetadata ?? {})) {
+    merged[key] ??= value;
+  }
+  if ((merged.status === "resolved") === isResolved(extraMetadata)) {
+    return merged;
+  }
+
+  delete merged.status;
+  delete merged.resolved;
+  if (isResolved(extraMetadata)) {
+    merged.status = "resolved";
+    const resolution = getResolution(extraMetadata);
+    if (resolution) merged.resolved = resolution;
+  }
+  return merged;
+}
+
 function endmatterEntryForComment(
   comment: CriticComment,
   existing: Record<string, unknown> = {},
 ): Record<string, unknown> {
   const by = comment.authorType === "ai" ? "AI" : comment.authorId || "user";
   const next: Record<string, unknown> = {
-    ...comment.extraMetadata,
-    ...existing,
+    ...mergeEndmatterEntry(comment.extraMetadata, existing),
     by,
     at: comment.createdAt,
   };
@@ -361,8 +405,7 @@ function endmatterEntryForChange(
   const by = change.authorType === "ai" ? "AI" : change.authorId || "user";
 
   return {
-    ...change.extraMetadata,
-    ...existing,
+    ...mergeEndmatterEntry(change.extraMetadata, existing),
     by,
     at: change.createdAt,
   };
@@ -492,20 +535,10 @@ function parseChangeMetadata(
   metadataText?: string,
   endmatter?: ParsedEndmatter,
 ): Partial<CriticChangeAttrs> {
-  const reference = metadataText?.match(metadataReferencePattern);
-  if (reference) {
-    const id = reference[1] ?? "";
-    const entry = endmatter?.suggestions.get(id);
-    const parsed = commentPartialFromEndmatterEntry(id, entry);
-    return {
-      changeId: parsed.id,
-      createdAt: parsed.createdAt,
-      authorType: parsed.authorType,
-      authorId: parsed.authorId,
-    };
-  }
-
-  const parsed = parseAttributeMetadata(metadataText);
+  const id = metadataText?.match(metadataReferencePattern)?.[1];
+  const parsed = id
+    ? commentPartialFromEndmatterEntry(id, endmatter?.suggestions.get(id))
+    : parseAttributeMetadata(metadataText);
 
   return {
     changeId: parsed.id,

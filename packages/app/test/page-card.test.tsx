@@ -1709,6 +1709,49 @@ describe("PageCard editor integration", () => {
     expect(rendered.onSave).not.toHaveBeenCalled();
   });
 
+  it("offers Reopen instead of a reply in a resolved thread", async () => {
+    const rendered = await renderPageCard({
+      page: {
+        id: "doc-resolved-thread-1",
+        title: "Doc Resolved Thread 1",
+        content:
+          '{==alpha==}{>>Root comment<<}{id="root" by="user" at="2026-04-25T23:56:00.000Z" status="resolved" resolved="Reworded."}{>>Nested reply<<}{id="child" by="AI" at="2026-04-25T23:57:00.000Z" re="root"}\n\nParagraph',
+      },
+      selected: true,
+    });
+    await selectText(rendered.getEditor(), "alpha");
+    const thread = getByTestId(rendered.container, "comment-banner-root");
+    const has = (action: string) =>
+      queryByTestId(
+        rendered.container,
+        `comment-banner-${action.replace(" ", "-action-")}`,
+      ) !== null;
+
+    expect(thread.textContent).toContain("Resolved: Reworded.");
+    expect(has("root reopen")).toBe(true);
+    expect(has("root reply")).toBe(false);
+    expect(has("child reply")).toBe(false);
+
+    await act(async () => {
+      thread.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "r", bubbles: true }),
+      );
+    });
+    expect(
+      queryByTestId(rendered.container, "comment-banner-c1-editor"),
+    ).toBeNull();
+
+    await act(async () => {
+      getByTestId(
+        rendered.container,
+        "comment-banner-root-action-reopen",
+      ).click();
+    });
+    expect(thread.textContent).not.toContain("Resolved");
+    expect(has("root reopen")).toBe(false);
+    expect(has("child reply")).toBe(true);
+  });
+
   it("deletes a whole root comment thread from the thread action", async () => {
     const rendered = await renderPageCard({
       page: {

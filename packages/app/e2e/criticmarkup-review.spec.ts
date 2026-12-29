@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
 import {
   createMarkdownProject,
   logE2eEvent,
@@ -63,6 +64,81 @@ test.describe("CriticMarkup review flows", () => {
       file: "comment.md",
     });
   });
+
+  const at = "2026-12-28T10:00:00.000Z";
+  const resolvedDocuments = {
+    inline: [
+      `Cap at {==five==}{>>Why five?<<}{id="done" by="user" at="${at}" status="resolved" resolved="Now eight."} people.`,
+      "",
+      `Close at {==six==}{>>Why six?<<}{id="open" by="user" at="${at}"} daily.`,
+      "",
+      `Send {++calendar++}{id="s1" by="AI" at="${at}" status="resolved" resolved="Kept."} invites.`,
+      "",
+    ],
+    YAML: [
+      "Cap at {==five==}{>>Why five?<<}{#done} people.",
+      "",
+      "Close at {==six==}{>>Why six?<<}{#open} daily.",
+      "",
+      "Send {++calendar++}{#s1} invites.",
+      "",
+      "---",
+      "comments:",
+      `  done: { by: user, at: "${at}", status: resolved, resolved: Now eight. }`,
+      `  open: { by: user, at: "${at}" }`,
+      "suggestions:",
+      `  s1: { by: AI, at: "${at}", status: resolved, resolved: Kept. }`,
+      "",
+    ],
+  };
+
+  for (const [format, lines] of Object.entries(resolvedDocuments)) {
+    test(`folds resolved feedback with ${format} details and reopens it on disk @smoke`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        "resolved.md",
+        lines.join("\n"),
+      );
+      const openIds = () =>
+        extractRoughdraftReviewIndex(readProjectFile(projectDir, "resolved.md"))
+          .items.filter((item) => item.status !== "resolved")
+          .map((item) => item.id)
+          .sort();
+      expect(openIds()).toEqual(["open"]);
+
+      await openMarkdownFile(page, filePath, "rich-text");
+
+      const done = page.getByTestId("comment-rail-done-resolved");
+      await expect(done).toContainText("Why five?");
+      await expect(done).toContainText("Resolved: Now eight.");
+      await expect(page.getByTestId("comment-rail-s1-resolved")).toContainText(
+        "Resolved: Kept.",
+      );
+      await expect(
+        page.getByTestId("comment-rail-open-action-reply"),
+      ).toBeVisible();
+      await expect(page.getByTestId("comment-rail-open-resolved")).toBeHidden();
+
+      await page.getByTestId("comment-thread-done").click();
+      await page.getByTestId("comment-rail-done-action-reopen").click();
+      await expect(
+        page.getByTestId("comment-rail-done-action-reply"),
+      ).toBeVisible();
+      await expect.poll(openIds).toEqual(["done", "open"]);
+
+      await page.getByTestId("suggestion-thread-s1").click();
+      await page.getByTestId("comment-rail-s1-action-reopen").click();
+      await expect.poll(openIds).toEqual(["done", "open", "s1"]);
+
+      await page.reload();
+      await expect(
+        page.getByTestId("comment-rail-done-action-reply"),
+      ).toBeVisible();
+      await expect(page.getByTestId("comment-rail-done-resolved")).toBeHidden();
+    });
+  }
 
   test("creates a new root comment and saves it to disk @smoke", async ({
     page,

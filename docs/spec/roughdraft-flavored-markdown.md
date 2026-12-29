@@ -211,7 +211,7 @@ Known metadata attributes:
 | `by` | Comments and suggestions | Yes | Author or agent label. `AI` identifies an agent author. |
 | `at` | Comments and suggestions | Yes | ISO 8601 timestamp. |
 | `re` | Comments | No | Parent comment or suggestion id for threaded replies. |
-| `status` | Comments and suggestions | No | Review state. Roughdraft currently writes `resolved` when an item has been addressed. |
+| `status` | Comments and suggestions | No | Review state. Roughdraft currently writes `resolved` when an item has been addressed. An item without a `status` is open, and reopening one removes both `status` and `resolved`. |
 | `resolved` | Comments and suggestions | No | Optional short resolution summary for an item whose `status` is `resolved`. |
 
 Example:
@@ -250,6 +250,8 @@ comments:
 ```
 
 A reply whose `re` points to a missing id SHOULD be treated as a top-level comment. A comment MUST NOT be its own parent.
+
+A thread is resolved when the comment or suggestion it starts from is resolved. Its replies SHOULD then be treated as resolved too, whatever their own `status` says.
 
 ## Parsing And Round Trips
 

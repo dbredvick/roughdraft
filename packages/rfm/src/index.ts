@@ -583,6 +583,8 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
     });
   }
 
+  resolveRepliesWithTheirThread(items);
+
   return {
     format: "roughdraft-flavored-markdown",
     version: RFM_VERSION,
@@ -595,6 +597,26 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       unresolved: items.filter((item) => item.status !== "resolved").length,
     },
   };
+}
+
+/**
+ * Only the item a thread starts from is marked resolved in the file. Its
+ * replies are settled with it, so they must not read as open feedback.
+ */
+function resolveRepliesWithTheirThread(items: RfmReviewItem[]): void {
+  const itemsById = new Map(items.map((item) => [item.id, item]));
+
+  for (const item of items) {
+    const seen = new Set<RfmReviewItem>();
+    let ancestor: RfmReviewItem | undefined = item;
+    while (ancestor?.parentId && !seen.has(ancestor)) {
+      seen.add(ancestor);
+      ancestor = itemsById.get(ancestor.parentId);
+    }
+    if (ancestor && !ancestor.parentId && ancestor.status === "resolved") {
+      item.status = "resolved";
+    }
+  }
 }
 
 export function appendRoughdraftDocumentComment(

@@ -88,6 +88,33 @@ suggestions:
     by: AI
     at: "2026-04-28T12:05:00.000Z"
 ```
+### Resolved Document
+```markdown
+# Meeting room limits
+
+Cap bookings at {==five people==}{>>Why five? The big room fits eight.<<}{#done} per room.
+
+Rooms close at {==six in the evening==}{>>Can we stretch this to seven on Thursdays?<<}{#open} on weekdays.
+
+Send a {++calendar++}{#s1} reminder the day before.
+
+---
+comments:
+  done:
+    by: user
+    at: "2026-12-28T10:00:00.000Z"
+    status: resolved
+    resolved: Raised the cap to eight for the big room.
+  open:
+    by: user
+    at: "2026-12-28T10:01:00.000Z"
+suggestions:
+  s1:
+    by: AI
+    at: "2026-12-28T10:03:00.000Z"
+    status: resolved
+    resolved: Kept, matches the invite copy.
+```
 ### Fenced CriticMarkup Document
 ```markdown
 # Fenced examples This page should not show a review rail just because examples appear inside code fences. ```text {==example==}{>>comment<<}{#c1} {++inserted++} {--deleted--} {~~old~>new~~} ```
@@ -137,6 +164,8 @@ suggestions:
 | Editor | Context menu | Right-click in rich editor | `editor-context-menu` | Capture comment, suggestion, paste, and paste-markdown actions. |
 | Review rail | Comments | Open review fixture in rich mode | `document-review-rail`, `comment-thread-root` | Thread containers use `data-comment-thread-container="true"`. |
 | Review rail | Suggestions | Open review fixture in rich mode | `suggestion-thread-s1`, `suggestion-thread-s2`, `suggestion-thread-s3` | Thread containers use `data-suggestion-thread-container="true"`. |
+| Review rail | Resolved threads | Open the resolved fixture in rich mode, then again with the same details written inline | `comment-rail-done-resolved`, `comment-rail-s1-resolved`, `comment-thread-open` | Each resolved thread stays beside its text as a muted check, the first line of the comment and `Resolved: <summary>`. Its highlight becomes a dotted underline, while the open comment keeps its yellow one. Capture in light and dark. |
+| Review rail | Resolved thread opened | Click a resolved thread, then choose Reopen | `comment-resolution-done`, `comment-rail-done-action-reopen` | The full thread ends with the summary and Reopen, with no Reply or Edit. A resolved suggestion also keeps Accept and Reject. Reopening brings back the yellow highlight and the usual actions. Capture at 390 px too, where the thread opens above the document after tapping its text. |
 | Review rail | Draft suggestion | Select text and choose a suggestion action | `draft-suggestion-thread`, `draft-suggestion-editor` | Capture dismiss/cancel/apply actions. |
 | Comment editor | New root comment draft | Select text and choose Add comment | `comment-rail-c1-editor`, `comment-rail-c1-action-save` | Save uses the popover-style button; footer Cancel is absent because the thread trash action dismisses the draft. |
 | Comment editor | Root comment editing | Use a comment card edit action | `comment-rail-root-editor` | Comment test IDs follow `comment-${variant}-${id}-...`. |

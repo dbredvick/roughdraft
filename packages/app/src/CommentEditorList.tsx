@@ -1,4 +1,13 @@
-import { Bot, Check, Pencil, Reply, Trash2, User, X } from "lucide-react";
+import {
+  Bot,
+  Check,
+  Pencil,
+  Reply,
+  RotateCcw,
+  Trash2,
+  User,
+  X,
+} from "lucide-react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -20,6 +29,8 @@ import {
   buildCommentThreads,
   type CriticComment,
   type CriticCommentThread,
+  getResolution,
+  isResolved,
 } from "./critic-markup";
 import { cn } from "./lib/utils";
 
@@ -31,12 +42,15 @@ interface CommentEditorListProps {
   className?: string;
   testId?: string;
   interactive?: boolean;
+  /** Fold resolved threads down to what was asked and how it was settled. */
+  collapseResolved?: boolean;
   onDeleteComment: (commentId: string) => void;
   onUpdateComment: (commentId: string, nextContent: string) => void;
   onSelectComment?: (commentId: string) => void;
   onHoverComment?: (commentId: string | null) => void;
   onFocusComment?: (commentId: string) => void;
   onReplyComment?: (commentId: string) => void;
+  onSetCommentResolved?: (commentId: string, resolved: boolean) => void;
   pendingFocusCommentId?: string | null;
   newCommentDraftIds?: string[];
   onAutoFocusComment?: (commentId: string) => void;
@@ -98,12 +112,14 @@ export function CommentEditorList({
   className,
   testId,
   interactive = true,
+  collapseResolved = false,
   onDeleteComment,
   onUpdateComment,
   onSelectComment,
   onHoverComment,
   onFocusComment,
   onReplyComment,
+  onSetCommentResolved,
   pendingFocusCommentId = null,
   newCommentDraftIds = [],
   onAutoFocusComment,
@@ -134,6 +150,9 @@ export function CommentEditorList({
     );
     const rootCommentId = rootThread?.dataset.commentThreadRootId;
     if (!rootCommentId) return;
+    // A resolved thread takes no replies until it's reopened.
+    const rootComment = commentMap.get(rootCommentId);
+    if (isResolved(rootComment?.extraMetadata)) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -277,6 +296,8 @@ export function CommentEditorList({
         <CommentThreadNode
           key={thread.comment.id}
           thread={thread}
+          threadResolved={isResolved(thread.comment.extraMetadata)}
+          collapseResolved={collapseResolved}
           depth={0}
           index={index}
           isLast={index === threads.length - 1}
@@ -296,6 +317,7 @@ export function CommentEditorList({
           onHoverComment={onHoverComment}
           onFocusComment={onFocusComment}
           onReplyComment={onReplyComment}
+          onSetCommentResolved={onSetCommentResolved}
           onStartEditingComment={startEditingComment}
           onSubmitEditingComment={submitEditingComment}
           onCancelEditingComment={cancelEditingComment}
@@ -315,6 +337,8 @@ export function CommentEditorList({
 
 interface CommentThreadNodeProps {
   thread: CriticCommentThread;
+  threadResolved: boolean;
+  collapseResolved: boolean;
   depth: number;
   index: number;
   isLast: boolean;
@@ -334,6 +358,7 @@ interface CommentThreadNodeProps {
   onHoverComment?: (commentId: string | null) => void;
   onFocusComment?: (commentId: string) => void;
   onReplyComment?: (commentId: string) => void;
+  onSetCommentResolved?: (commentId: string, resolved: boolean) => void;
   onStartEditingComment: (commentId: string) => void;
   onSubmitEditingComment: (commentId: string) => void;
   onCancelEditingComment: (commentId: string) => void;
@@ -342,6 +367,28 @@ interface CommentThreadNodeProps {
     context: CommentActionsRenderContext,
   ) => CommentActionDefinition[];
   onChangeDraft: (commentId: string, nextContent: string) => void;
+}
+
+function ResolvedNote({
+  comment,
+  className,
+}: {
+  comment: CriticComment;
+  className?: string;
+}) {
+  const resolution = getResolution(comment.extraMetadata);
+  return (
+    <span
+      data-testid={`comment-resolution-${comment.id}`}
+      className={cn(
+        "block text-[12px] leading-5 text-stone-500 dark:text-slate-400",
+        resolution && "italic",
+        className,
+      )}
+    >
+      {resolution ? `Resolved: ${resolution}` : "Resolved"}
+    </span>
+  );
 }
 
 const COMMENT_TREE_INDENT = 16;
@@ -409,6 +456,8 @@ function CommentActionButton({
 
 function CommentThreadNode({
   thread,
+  threadResolved,
+  collapseResolved,
   depth,
   index,
   isLast,
@@ -428,6 +477,7 @@ function CommentThreadNode({
   onHoverComment,
   onFocusComment,
   onReplyComment,
+  onSetCommentResolved,
   onStartEditingComment,
   onSubmitEditingComment,
   onCancelEditingComment,
@@ -483,60 +533,91 @@ function CommentThreadNode({
       isEditing,
       defaultContent,
     }) ?? defaultContent;
-  const defaultActions: CommentActionDefinition[] = isEditing
-    ? [
-        {
-          key: "save",
-          label: "Save",
-          presentation: isNewRootCommentDraft ? "popover" : "default",
-          icon: <Check className="size-3.5" />,
-          onClick: (event) => {
-            event.stopPropagation();
-            onSubmitEditingComment(comment.id);
+  const commentResolved = isResolved(comment.extraMetadata);
+  const reopenAction: CommentActionDefinition = {
+    key: "reopen",
+    label: "Reopen",
+    icon: <RotateCcw className="size-3.5" />,
+    onClick: (event) => {
+      event.stopPropagation();
+      onSetCommentResolved?.(comment.id, false);
+    },
+  };
+  const openActions: CommentActionDefinition[] = [
+    {
+      key: "reply",
+      label: "Reply",
+      icon: <Reply className="size-3.5" />,
+      compact: true,
+      onClick: (event) => {
+        event.stopPropagation();
+        onReplyComment?.(comment.id);
+      },
+    },
+    {
+      key: "edit",
+      label: "Edit",
+      icon: <Pencil className="size-3.5" />,
+      compact: true,
+      onClick: (event) => {
+        event.stopPropagation();
+        onStartEditingComment(comment.id);
+      },
+    },
+    ...(isRootThread
+      ? [
+          {
+            key: "resolve",
+            label: "Resolve",
+            icon: <Check className="size-3.5" />,
+            compact: true,
+            onClick: (event: MouseEvent) => {
+              event.stopPropagation();
+              onSetCommentResolved?.(comment.id, true);
+            },
           },
-        },
-        {
-          key: "cancel",
-          label: "Cancel",
-          icon: <X className="size-3.5" />,
-          onClick: (event) => {
-            event.stopPropagation();
-            onCancelEditingComment(comment.id);
-          },
-        },
-      ]
+        ]
+      : []),
+    {
+      key: "delete",
+      label: "Delete",
+      tone: "danger",
+      icon: <Trash2 className="size-3.5" />,
+      compact: true,
+      onClick: (event) => {
+        event.stopPropagation();
+        onDeleteComment(comment.id);
+      },
+    },
+  ];
+  const editingActions: CommentActionDefinition[] = [
+    {
+      key: "save",
+      label: "Save",
+      presentation: isNewRootCommentDraft ? "popover" : "default",
+      icon: <Check className="size-3.5" />,
+      onClick: (event) => {
+        event.stopPropagation();
+        onSubmitEditingComment(comment.id);
+      },
+    },
+    {
+      key: "cancel",
+      label: "Cancel",
+      icon: <X className="size-3.5" />,
+      onClick: (event) => {
+        event.stopPropagation();
+        onCancelEditingComment(comment.id);
+      },
+    },
+  ];
+  const defaultActions = isEditing
+    ? editingActions
     : [
-        {
-          key: "reply",
-          label: "Reply",
-          icon: <Reply className="size-3.5" />,
-          compact: true,
-          onClick: (event) => {
-            event.stopPropagation();
-            onReplyComment?.(comment.id);
-          },
-        },
-        {
-          key: "edit",
-          label: "Edit",
-          icon: <Pencil className="size-3.5" />,
-          compact: true,
-          onClick: (event) => {
-            event.stopPropagation();
-            onStartEditingComment(comment.id);
-          },
-        },
-        {
-          key: "delete",
-          label: "Delete",
-          tone: "danger",
-          icon: <Trash2 className="size-3.5" />,
-          compact: true,
-          onClick: (event) => {
-            event.stopPropagation();
-            onDeleteComment(comment.id);
-          },
-        },
+        // An agent can resolve a single reply, so any comment can be reopened.
+        ...(commentResolved ? [reopenAction] : []),
+        // Nothing else to do in a resolved thread until it's reopened.
+        ...(threadResolved ? [] : openActions),
       ];
   const defaultVisibleActions = isNewRootCommentDraft
     ? defaultActions.filter((action) => action.key !== "cancel")
@@ -557,6 +638,54 @@ function CommentThreadNode({
     },
     [],
   );
+
+  const footer = (
+    <>
+      {commentResolved ? (
+        <ResolvedNote comment={comment} className="mt-1" />
+      ) : null}
+      {actions.length > 0 ? (
+        <div className="mt-2 flex flex-wrap items-center gap-1">
+          {actions.map((action) => (
+            <CommentActionButton
+              key={action.key}
+              label={action.label}
+              testId={`comment-${variant}-${comment.id}-action-${action.key}`}
+              tone={action.tone}
+              presentation={action.presentation}
+              icon={action.icon}
+              compact={action.compact}
+              onClick={action.onClick}
+            />
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+  // How a thread was settled reads as its last word, after the discussion.
+  const footerFollowsReplies = isRootThread && threadResolved && hasReplies;
+
+  if (isRootThread && threadResolved && collapseResolved) {
+    // The card around it opens the thread on click.
+    return (
+      <button
+        type="button"
+        data-testid={`comment-${variant}-${comment.id}-resolved`}
+        aria-expanded={false}
+        className="grid w-full cursor-pointer grid-cols-[1.5rem_minmax(0,1fr)] gap-x-1.5 rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-300 dark:focus-visible:ring-slate-600"
+      >
+        <span className="mx-auto flex size-5 items-center justify-center rounded-full bg-stone-200 text-stone-600 dark:bg-slate-700 dark:text-slate-300">
+          <Check className="size-3" />
+        </span>
+        <span className="block min-w-0 px-0.5">
+          <span className="block truncate text-[13px] leading-5 text-stone-500 dark:text-slate-400 [&_span]:text-inherit!">
+            {renderedContent}
+          </span>
+          <ResolvedNote comment={comment} className="line-clamp-2" />
+        </span>
+      </button>
+    );
+  }
 
   return (
     <div
@@ -753,20 +882,7 @@ function CommentThreadNode({
                   }}
                 />
               ) : null}
-              <div className="mt-2 flex flex-wrap items-center gap-1">
-                {actions.map((action) => (
-                  <CommentActionButton
-                    key={action.key}
-                    label={action.label}
-                    testId={`comment-${variant}-${comment.id}-action-${action.key}`}
-                    tone={action.tone}
-                    presentation={action.presentation}
-                    icon={action.icon}
-                    compact={action.compact}
-                    onClick={action.onClick}
-                  />
-                ))}
-              </div>
+              {footerFollowsReplies ? null : footer}
             </div>
           </div>
         </div>
@@ -777,6 +893,8 @@ function CommentThreadNode({
             <CommentThreadNode
               key={reply.comment.id}
               thread={reply}
+              threadResolved={threadResolved}
+              collapseResolved={collapseResolved}
               depth={depth + 1}
               index={replyIndex}
               isLast={replyIndex === replies.length - 1}
@@ -796,6 +914,7 @@ function CommentThreadNode({
               onHoverComment={onHoverComment}
               onFocusComment={onFocusComment}
               onReplyComment={onReplyComment}
+              onSetCommentResolved={onSetCommentResolved}
               onStartEditingComment={onStartEditingComment}
               onSubmitEditingComment={onSubmitEditingComment}
               onCancelEditingComment={onCancelEditingComment}
@@ -805,6 +924,9 @@ function CommentThreadNode({
             />
           ))}
         </div>
+      ) : null}
+      {footerFollowsReplies ? (
+        <div className="mt-2.5 pl-8">{footer}</div>
       ) : null}
     </div>
   );
