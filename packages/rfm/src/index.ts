@@ -378,18 +378,26 @@ export function validateRoughdraftMarkdown(
         );
       }
 
-      let nextOffset = end + 3;
-      let anchoredComments = 0;
-      while (markdown.startsWith("{>>", nextOffset)) {
-        const parsed = parseComment(markdown, nextOffset, addDiagnostic);
+      offset = end + 3;
+      for (const reference of parseHighlightReferences(markdown, offset)) {
+        const id = reference.attrs.get("id") ?? "";
+        if (ids.get(id)?.kind !== "comment") {
+          addDiagnostic(
+            "warning",
+            "missing-continued-comment",
+            `Highlight continues comment \`${id}\`, which isn't written before it.`,
+            reference.offset,
+          );
+        }
+        offset = reference.endOffset;
+      }
+      while (markdown.startsWith("{>>", offset)) {
+        const parsed = parseComment(markdown, offset, addDiagnostic);
         if (!parsed) break;
         summary.comments += 1;
-        anchoredComments += 1;
-        validateMetadata(parsed.metadata, "comment", nextOffset);
-        nextOffset = parsed.endOffset;
+        validateMetadata(parsed.metadata, "comment", offset);
+        offset = parsed.endOffset;
       }
-
-      offset = anchoredComments > 0 ? nextOffset : end + 3;
       continue;
     }
 
@@ -582,6 +590,8 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
 
   let offset = 0;
   const scanEndOffset = endmatter.offset ?? markdown.length;
+  // Where the last highlight of each comment ends, with its feedback.
+  const highlightEnds = new Map<string, number>();
   let fence: FenceState | null = null;
   let codeStart = 0;
   // The code block just passed, and where the comments on it are.
@@ -634,6 +644,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
         continue;
       }
 
+      const highlightStart = offset;
       const anchor = {
         text: markdown.slice(offset + 3, end),
         line: locationForOffset(lineStarts, offset).line,
@@ -648,32 +659,29 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
         else addComment(item, metadataOf(item));
       }
 
-      let nextOffset = end + 3;
-      let anchoredComments = 0;
-      while (markdown.startsWith("{>>", nextOffset)) {
-        const parsed = parseComment(markdown, nextOffset, noopDiagnostic);
-        if (!parsed) break;
-        addComment(parsed, metadataOf(parsed), anchor);
-        anchoredComments += 1;
-        nextOffset = parsed.endOffset;
-      }
-
-      // A highlight can continue a thread across an HTML tag. The comment
-      // itself stays at its original offset for replies and resolution.
-      if (!anchoredComments) {
-        let ref = parseIdReference(markdown, nextOffset);
-        while (ref) {
-          const id = ref.attrs.get("id");
-          const thread = items.find(
-            (item) => item.id === id && item.kind === "comment",
-          );
-          if (thread?.anchorText === undefined) break;
-          thread.anchorText += anchor.text;
-          nextOffset = ref.endOffset;
-          ref = parseIdReference(markdown, nextOffset);
+      offset = end + 3;
+      // The comment itself stays at its original offset for replies and
+      // resolution.
+      const ids: string[] = [];
+      for (const reference of parseHighlightReferences(markdown, offset)) {
+        const id = reference.attrs.get("id") ?? "";
+        const comment = items.find((item) => item.id === id);
+        if (comment?.anchorText !== undefined) {
+          const between = markdown.slice(highlightEnds.get(id), highlightStart);
+          comment.anchorText += isWithinText(between)
+            ? anchor.text
+            : `\n${anchor.text}`;
         }
+        ids.push(id);
+        offset = reference.endOffset;
       }
-      offset = nextOffset;
+      for (const parsed of parseCommentRun(markdown, offset)) {
+        const attrs = metadataOf(parsed);
+        addComment(parsed, attrs, anchor);
+        ids.push(attrs.get("id") ?? "");
+        offset = parsed.endOffset;
+      }
+      for (const id of ids) highlightEnds.set(id, offset);
       continue;
     }
 
@@ -1661,6 +1669,33 @@ function parseIdReference(markdown: string, offset: number): Metadata | null {
     offset,
     endOffset: offset + match[0].length,
   };
+}
+
+/**
+ * Whether two highlights with this between them are one stretch of text, split
+ * only by a tag such as `</b>`, and not in separate paragraphs, items or cells.
+ */
+function isWithinText(between: string): boolean {
+  return /^(?:<\/?(?!(?:p|div|h[1-6]|li|[uo]l|d[ltd]|t[rdh])\b)[^<>]*>)*$/i.test(
+    between,
+  );
+}
+
+/**
+ * The references right after a highlight. Each continues a comment that started
+ * in an earlier one, across an HTML tag or the edge of another comment.
+ */
+function parseHighlightReferences(
+  markdown: string,
+  offset: number,
+): Metadata[] {
+  const references: Metadata[] = [];
+  let reference = parseIdReference(markdown, offset);
+  while (reference) {
+    references.push(reference);
+    reference = parseIdReference(markdown, reference.endOffset);
+  }
+  return references;
 }
 
 function parseCanonicalMetadata(

@@ -41,7 +41,7 @@ it("keeps a comment on the code in the first numbered item after reopening", () 
   const from = editor.state.selection.from;
   editor.commands.setTextSelection({ from, to: from + "open".length });
   comments.set("c1", createCriticComment({ id: "c1", content: "Why?" }));
-  editor.commands.setCommentRef({ commentIds: ["c1"] });
+  editor.commands.addCommentId("c1");
 
   const saved = save();
   expect(saved).toMatch(/^1\. ```ts\n/);

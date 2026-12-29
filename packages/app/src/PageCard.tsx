@@ -1320,7 +1320,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     const currentEditor = editorRef.current;
     if (!currentEditor || !selectsText(currentEditor.state.selection)) return;
 
-    const existingIds = getSelectionCommentIds(currentEditor);
     const comment = createCriticComment(undefined, {
       existingComments: getExistingComments(),
     });
@@ -1335,9 +1334,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     suppressNextMarkdownUpdateRef.current = true;
     // Don't focus the editor here. Tiptap does that a frame later, which would
     // take focus back from the comment box.
-    currentEditor.commands.setCommentRef({
-      commentIds: [...existingIds, comment.id],
-    });
+    currentEditor.commands.addCommentId(comment.id);
     if (suppressNextMarkdownUpdateRef.current) {
       suppressNextMarkdownUpdateRef.current = false;
     }

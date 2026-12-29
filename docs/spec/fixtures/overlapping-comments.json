@@ -1,0 +1,28 @@
+{
+  "format": "roughdraft-flavored-markdown",
+  "version": "0.2",
+  "source": {
+    "markdown": "Use {==one ==}{>>Why?<<}{#c1}{==two==}{#c1}{>>How?<<}{#c2}{== three==}{#c2}.\n\n---\ncomments:\n  c1:\n    by: user\n    at: \"2026-04-28T12:00:00.000Z\"\n  c2:\n    by: user\n    at: \"2026-04-28T12:05:00.000Z\"\n"
+  },
+  "comments": [
+    {
+      "id": "c1",
+      "body": "Why?",
+      "by": "user",
+      "at": "2026-04-28T12:00:00.000Z",
+      "anchor": {
+        "text": "one two"
+      }
+    },
+    {
+      "id": "c2",
+      "body": "How?",
+      "by": "user",
+      "at": "2026-04-28T12:05:00.000Z",
+      "anchor": {
+        "text": "two three"
+      }
+    }
+  ],
+  "suggestions": []
+}
