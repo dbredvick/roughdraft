@@ -28,7 +28,9 @@ import {
   detailsSourceAttribute,
   rawInlineHtmlAttribute,
   rawMarkdownBlockAttribute,
+  readSourceSection,
   sourceElementAttribute,
+  sourceSectionAttribute,
   sourceTagAttribute,
 } from "./markdown";
 
@@ -782,7 +784,9 @@ const MarkdownCode = Code.extend({
 });
 
 const MarkdownCodeBlock = CodeBlock.extend({
-  marks: "commentRef criticChange",
+  // Markup in a fence is literal, so a suggestion in code could not be saved
+  // where agents read it. A comment is saved below the code instead.
+  marks: "commentRef",
 
   addKeyboardShortcuts() {
     const shortcuts = this.parent?.();
@@ -917,6 +921,13 @@ const SourceTag = Extension.create({
           "link",
           "hardBreak",
           "image",
+          "table",
+          "tableRow",
+          "tableHeader",
+          "tableCell",
+          "bulletList",
+          "orderedList",
+          "listItem",
         ],
         attributes: {
           sourceTag: {
@@ -925,6 +936,19 @@ const SourceTag = Extension.create({
             renderHTML: (attributes) =>
               attributes.sourceTag
                 ? { [sourceTagAttribute]: attributes.sourceTag }
+                : {},
+          },
+        },
+      },
+      {
+        types: ["tableRow"],
+        attributes: {
+          sourceSection: {
+            default: null,
+            parseHTML: readSourceSection,
+            renderHTML: (attributes) =>
+              attributes.sourceSection
+                ? { [sourceSectionAttribute]: attributes.sourceSection }
                 : {},
           },
         },

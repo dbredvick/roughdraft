@@ -32,7 +32,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "./components/ui/tooltip";
-import { selectsText } from "./editor-extensions";
+import { selectsText, touchesCode } from "./editor-extensions";
 import { rawInlineHtmlAttribute, toHtml } from "./markdown";
 import type { DocumentInteractionMode } from "./PageCard";
 import type { StorageBackend } from "./storage";
@@ -269,6 +269,9 @@ export function EditorContextMenu({
       isOrderedListActive: currentEditor?.isActive("orderedList") ?? false,
       isBlockquoteActive: currentEditor?.isActive("blockquote") ?? false,
       isLinkActive: currentEditor?.isActive("link") ?? false,
+      isInCode: currentEditor
+        ? touchesCode(currentEditor.state.doc, currentEditor.state.selection)
+        : false,
       activeCriticChangeId:
         (currentEditor?.getAttributes("criticChange").changeId as
           | string
@@ -294,6 +297,7 @@ export function EditorContextMenu({
     isOrderedListActive: false,
     isBlockquoteActive: false,
     isLinkActive: false,
+    isInCode: false,
     activeCriticChangeId: null,
     canToggleBold: false,
     canToggleItalic: false,
@@ -995,7 +999,9 @@ export function EditorContextMenu({
             type="button"
             data-testid="editor-context-menu-action-suggest-insertion"
             className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || !onSuggestInsertion}
+            disabled={
+              !editor || !onSuggestInsertion || selectionMenuState.isInCode
+            }
             onClick={() => {
               onSuggestInsertion?.();
               close();
@@ -1007,7 +1013,11 @@ export function EditorContextMenu({
             type="button"
             data-testid="editor-context-menu-action-suggest-deletion"
             className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || !selectsText(editor.state.selection)}
+            disabled={
+              !editor ||
+              !selectsText(editor.state.selection) ||
+              selectionMenuState.isInCode
+            }
             onClick={() => {
               onSuggestDeletion?.();
               close();
@@ -1019,7 +1029,11 @@ export function EditorContextMenu({
             type="button"
             data-testid="editor-context-menu-action-suggest-replacement"
             className="block w-full rounded-xl px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={!editor || !selectsText(editor.state.selection)}
+            disabled={
+              !editor ||
+              !selectsText(editor.state.selection) ||
+              selectionMenuState.isInCode
+            }
             onClick={() => {
               onSuggestReplacement?.();
               close();

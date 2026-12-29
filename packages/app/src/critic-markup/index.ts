@@ -1182,52 +1182,6 @@ function addCriticCommentRule(
   });
 }
 
-/** Code is written exactly as it is, apart from its suggestions. */
-function serializeCodeWithFeedback(
-  service: TurndownService,
-  codeElement: HTMLElement,
-): string {
-  // Turndown trims the ends of its output, so mark where the code begins.
-  const edge = "\u2060";
-  const escapeText = service.escape;
-  service.escape = (text) => text;
-  try {
-    return service
-      .turndown(`<pre>${edge}${codeElement.innerHTML}</pre>`)
-      .slice(edge.length)
-      .trimEnd();
-  } finally {
-    service.escape = escapeText;
-  }
-}
-
-function addCriticCodeBlockRule(service: TurndownService) {
-  service.addRule("criticCodeBlock", {
-    filter: (node) => {
-      if (node.nodeName !== "PRE") return false;
-      const codeElement = (node as HTMLElement).firstElementChild;
-      return (
-        codeElement?.nodeName === "CODE" &&
-        Boolean(codeElement.querySelector("span[data-critic-change-kind]"))
-      );
-    },
-    replacement(_content, node) {
-      const codeElement = (node as HTMLElement)
-        .firstElementChild as HTMLElement | null;
-
-      if (!codeElement) return "";
-
-      const language =
-        [...codeElement.classList]
-          .find((className) => className.startsWith("language-"))
-          ?.slice("language-".length) ?? "";
-      const content = serializeCodeWithFeedback(service, codeElement);
-
-      return `\n\n\`\`\`${language}\n${content}\n\`\`\`\n\n`;
-    },
-  });
-}
-
 function getElementChangeAttrs(element: HTMLElement): CriticChangeAttrs | null {
   const kind = element.getAttribute("data-critic-change-kind");
   const changeId = element.getAttribute("data-critic-change-id");
@@ -1617,10 +1571,11 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
       continue;
     }
 
-    // HTML can hold several paragraphs and headings, or only tags.
+    // HTML can hold several paragraphs and headings, or only tags. A whole
+    // table or list is one node.
     const nodeCount =
-      token.type === "htmlTextBlock" && "texts" in token
-        ? token.texts.length
+      token.type === "htmlTextBlock" && "nodeCount" in token
+        ? token.nodeCount
         : 1;
     if (nodeCount === 0) continue;
 
@@ -1634,7 +1589,9 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
       const nodes = doc.content?.slice(index, index + nodeCount) ?? [];
       if (
         nodes.length !== nodeCount ||
-        nodes.some((text) => !text.attrs?.sourceElement)
+        nodes.some(
+          (block) => !block.attrs?.sourceElement && !block.attrs?.sourceTag,
+        )
       ) {
         return null;
       }
@@ -1987,7 +1944,6 @@ export function editorStateToCriticBody(
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, useEndmatter);
-  addCriticCodeBlockRule(service);
   return normalizeBlockSpacing(`${service.turndown(html).trimEnd()}\n`);
 }
 
