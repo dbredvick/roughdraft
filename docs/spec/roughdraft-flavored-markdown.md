@@ -55,9 +55,12 @@ comments:
 An anchored comment is a highlight immediately followed by one or more comment blocks:
 
 ```ebnf
-anchored-comment = highlight 1*comment
+anchored-comment = highlight *reference 1*comment
+continuation     = highlight 1*reference
 highlight        = "{==" anchor-text "==}"
 ```
+
+A `reference` here is `{#id}`, and continues a comment written earlier. See [Comments That Overlap](#comments-that-overlap).
 
 Example:
 
@@ -85,6 +88,35 @@ comments:
     at: "2026-04-28T12:00:00.000Z"
 ```
 
+### Comments That Overlap
+
+A highlight ends at the first `==}`, so highlights MUST NOT be nested. When one comment is inside another's text, or runs past the edge of it, split the text into highlights wherever a comment starts or ends. Write each comment once, after the first highlight it covers, and follow its later highlights with a reference. References come before any new comments.
+
+Here `c1` is about `Use one two three.` and `c2` is about `two`:
+
+```markdown
+{==Use one ==}{>>Is this the right order?<<}{#c1}{==two==}{#c1}{>>Is two needed?<<}{#c2}{== three.==}{#c1}
+
+---
+comments:
+  c1:
+    by: user
+    at: "2026-04-28T12:00:00.000Z"
+  c2:
+    by: user
+    at: "2026-04-28T12:05:00.000Z"
+```
+
+Comments that partly overlap are written the same way. Here `c1` is about `one two` and `c2` is about `two three`:
+
+```markdown
+Use {==one ==}{>>Why?<<}{#c1}{==two==}{#c1}{>>How?<<}{#c2}{== three==}{#c2}.
+```
+
+Readers MUST read a comment's anchor as the text of all its highlights, in order. The reference is the same when the comment keeps its details in an inline attribute block. A reference to a comment that isn't written before it has no meaning. Readers SHOULD skip it and keep the other comments on that highlight.
+
+### Suggestions In Commented Text
+
 Highlighted text MAY contain suggestions, each with its own metadata:
 
 ```markdown
@@ -97,7 +129,7 @@ Implementations MUST keep all of the highlighted text and read the suggestions i
 {==Use one {++two++}{#s1}{>>Is two needed?<<}{#c2} three.==}{>>Is this the right order?<<}{#c1}
 ```
 
-Writers SHOULD write a comment once, even when suggestions or replies are added inside it. One highlight goes around all of its text, unless an HTML tag boundary splits it as shown above.
+Writers MUST write a comment once, even when suggestions, replies or other comments are added inside it. One highlight goes around all of its text, unless an HTML tag boundary or another comment splits it as shown above.
 
 A standalone highlight is valid CriticMarkup. Roughdraft 0.1 reserves it as review syntax, but standalone highlights are not required to produce a review-thread item unless an implementation explicitly supports highlight-only annotations.
 

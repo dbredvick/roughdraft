@@ -1345,6 +1345,11 @@ function printCriticMarkupHelp(log: (message: string) => void) {
   log("      by: AI");
   log('      at: "2026-04-28T12:00:00.000Z"');
   log("");
+  log("Comments that overlap:");
+  log("  {==Use one ==}{>>Why?<<}{#c1}{==two==}{#c1}{>>Which two?<<}{#c2}");
+  log("  `{#c1}` right after a highlight continues comment c1, so c1 is about");
+  log("  `Use one two`. Each comment is written once. Highlights don't nest.");
+  log("");
   log("Suggested changes with ids:");
   log("  Add {++one concrete example++}{#s1}.");
   log("  Replace {~~vague phrasing~>specific wording~~}{#s2}.");

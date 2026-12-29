@@ -60,7 +60,7 @@ function commentOnCode(
 
     comments.set(id, createCriticComment({ id, content, createdAt: at }));
     editor.commands.setTextSelection({ from, to: from + code.length });
-    editor.commands.setCommentRef({ commentIds: [id] });
+    editor.commands.addCommentId(id);
   });
 }
 
@@ -224,9 +224,9 @@ describe("comments on code", () => {
       const start = editor.state.doc.child(0).nodeSize + 1;
       const end = start + code.textContent.indexOf(";");
       editor.commands.setTextSelection({ from: start, to: end });
-      editor.commands.setCommentRef({ commentIds: ["c3"] });
+      editor.commands.addCommentId("c3");
       editor.commands.setTextSelection({ from: start + 5, to: start + 9 });
-      editor.commands.setCommentRef({ commentIds: ["c3", "c4"] });
+      editor.commands.addCommentId("c4");
     });
 
     expect(
@@ -387,7 +387,7 @@ describe("comments on code", () => {
           if (!end && node.type.name === "codeBlock") end = position + 5;
         });
         editor.commands.setTextSelection({ from: start, to: end });
-        editor.commands.setCommentRef({ commentIds: ["c1"] });
+        editor.commands.addCommentId("c1");
       });
 
       expect(saved).toContain("```ts\nopen(a);\nclose(a);\n```\n\n* One");

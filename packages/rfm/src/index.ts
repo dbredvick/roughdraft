@@ -383,18 +383,26 @@ export function validateRoughdraftMarkdown(
         );
       }
 
-      let nextOffset = end + 3;
-      let anchoredComments = 0;
-      while (markdown.startsWith("{>>", nextOffset)) {
-        const parsed = parseComment(markdown, nextOffset, addDiagnostic);
+      offset = end + 3;
+      for (const reference of parseHighlightReferences(markdown, offset)) {
+        const id = reference.attrs.get("id") ?? "";
+        if (ids.get(id)?.kind !== "comment") {
+          addDiagnostic(
+            "warning",
+            "missing-continued-comment",
+            `Highlight continues comment \`${id}\`, which isn't written before it.`,
+            reference.offset,
+          );
+        }
+        offset = reference.endOffset;
+      }
+      while (markdown.startsWith("{>>", offset)) {
+        const parsed = parseComment(markdown, offset, addDiagnostic);
         if (!parsed) break;
         summary.comments += 1;
-        anchoredComments += 1;
-        validateMetadata(parsed.metadata, "comment", nextOffset);
-        nextOffset = parsed.endOffset;
+        validateMetadata(parsed.metadata, "comment", offset);
+        offset = parsed.endOffset;
       }
-
-      offset = anchoredComments > 0 ? nextOffset : end + 3;
       continue;
     }
 
@@ -653,32 +661,21 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
         else addComment(item, metadataOf(item));
       }
 
-      let nextOffset = end + 3;
-      let anchoredComments = 0;
-      while (markdown.startsWith("{>>", nextOffset)) {
-        const parsed = parseComment(markdown, nextOffset, noopDiagnostic);
-        if (!parsed) break;
-        addComment(parsed, metadataOf(parsed), anchor);
-        anchoredComments += 1;
-        nextOffset = parsed.endOffset;
-      }
-
-      // A highlight can continue a thread across an HTML tag. The comment
-      // itself stays at its original offset for replies and resolution.
-      if (!anchoredComments) {
-        let ref = parseIdReference(markdown, nextOffset);
-        while (ref) {
-          const id = ref.attrs.get("id");
-          const thread = items.find(
-            (item) => item.id === id && item.kind === "comment",
-          );
-          if (thread?.anchorText === undefined) break;
-          thread.anchorText += anchor.text;
-          nextOffset = ref.endOffset;
-          ref = parseIdReference(markdown, nextOffset);
+      offset = end + 3;
+      // The comment itself stays at its original offset for replies and
+      // resolution.
+      for (const reference of parseHighlightReferences(markdown, offset)) {
+        const id = reference.attrs.get("id");
+        const comment = items.find((item) => item.id === id);
+        if (comment?.anchorText !== undefined) {
+          comment.anchorText += anchor.text;
         }
+        offset = reference.endOffset;
       }
-      offset = nextOffset;
+      for (const parsed of parseCommentRun(markdown, offset)) {
+        addComment(parsed, metadataOf(parsed), anchor);
+        offset = parsed.endOffset;
+      }
       continue;
     }
 
@@ -1657,6 +1654,23 @@ function parseIdReference(markdown: string, offset: number): Metadata | null {
     offset,
     endOffset: offset + match[0].length,
   };
+}
+
+/**
+ * The references right after a highlight. Each continues a comment that started
+ * in an earlier one, across an HTML tag or the edge of another comment.
+ */
+function parseHighlightReferences(
+  markdown: string,
+  offset: number,
+): Metadata[] {
+  const references: Metadata[] = [];
+  let reference = parseIdReference(markdown, offset);
+  while (reference) {
+    references.push(reference);
+    reference = parseIdReference(markdown, reference.endOffset);
+  }
+  return references;
 }
 
 function parseCanonicalMetadata(
