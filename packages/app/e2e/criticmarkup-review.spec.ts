@@ -55,9 +55,22 @@ test.describe("CriticMarkup review flows", () => {
     await expect(threads).toContainText("Say who pays.");
     await expect(threads).not.toContainText("Is that early enough?");
 
-    await page.getByTestId("comment-banner-c2-action-reply").click();
-    await expect(page.getByTestId("comment-banner-c3-editor")).toBeFocused();
-    await page.getByTestId("comment-banner-c3-editor").fill("The team budget.");
+    // One line until it's opened.
+    const toggle = page.getByTestId("document-thread-c2-toggle");
+    const reply = page.getByTestId("comment-banner-c2-action-reply");
+    const replyEditor = page.getByTestId("comment-banner-c3-editor");
+    await expect(reply).toBeHidden();
+    await toggle.click();
+    await reply.click();
+    await expect(replyEditor).toBeFocused();
+    await replyEditor.fill("The team budget.");
+
+    // Going back to the document keeps what was typed.
+    await toggle.click();
+    await expect(replyEditor).toBeHidden();
+    await expect(toggle).toContainText("Unsaved reply");
+    await toggle.click();
+    await expect(replyEditor).toHaveValue("The team budget.");
     await page.getByTestId("comment-banner-c3-action-save").click();
     await expect
       .poll(() => readProjectFile(projectDir, "whole-document.md"))
@@ -67,11 +80,11 @@ test.describe("CriticMarkup review flows", () => {
     await richTextEditor(page)
       .getByRole("heading", { name: "Team lunch" })
       .click();
-    await expect(page.getByTestId("comment-banner-c2-resolved")).toBeVisible();
-    await expect(threads).not.toContainText("The team budget.");
+    await expect(reply).toBeHidden();
+    await expect(toggle).toContainText("Say who pays.");
+    await expect(toggle).toContainText("Resolved · 1 reply");
 
-    await page.getByTestId("comment-banner-c2-resolved").click();
-    await expect(threads).toContainText("The team budget.");
+    await toggle.click();
     await page.getByTestId("comment-banner-c2-action-reopen").click();
 
     await expect

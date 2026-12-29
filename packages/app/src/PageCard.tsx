@@ -14,7 +14,6 @@ import {
   criticMarkdownHasReviewRail,
   criticMarkdownToEditorState,
   editorStateToCriticMarkdown,
-  flattenCommentThreads,
   getCommentDescendantIds,
   withResolved,
 } from "./critic-markup";
@@ -29,6 +28,7 @@ import {
   isInDocumentThread,
   parseCommentIds,
 } from "./document-comments";
+import { DocumentThreadList } from "./DocumentThreadList";
 import { EditorContextMenu } from "./EditorContextMenu";
 import {
   commentHighlightPluginKey,
@@ -2014,32 +2014,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       >
         <div className={documentMainClass}>
           {documentThreads.length > 0 ? (
-            <div
-              className={cn(fallbackClass, "space-y-2")}
-              data-testid="document-threads"
-            >
-              {documentThreads.map((thread) => {
-                const threadComments = flattenCommentThreads([thread]);
-                const isSelected = threadComments.some(
-                  (comment) => comment.id === selectedCommentId,
-                );
-                return (
-                  <div
-                    key={thread.comment.id}
-                    onClick={() => {
-                      if (!isSelected) focusComment(thread.comment.id);
-                    }}
-                  >
-                    <CommentEditorList
-                      {...bannerCommentProps}
-                      comments={threadComments}
-                      wholeDocument
-                      collapseResolved={!isSelected}
-                    />
-                  </div>
-                );
-              })}
-            </div>
+            <DocumentThreadList
+              className={fallbackClass}
+              threads={documentThreads}
+              commentProps={bannerCommentProps}
+              onOpenThread={focusComment}
+              onCloseThread={() => setSelectedCommentId(null)}
+            />
           ) : null}
           {activeComments.length > 0 ? (
             <CommentEditorList

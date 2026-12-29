@@ -107,6 +107,20 @@ function isReplyShortcut(event: KeyboardEvent) {
   );
 }
 
+export function WholeDocumentLabel({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-1.5 text-[11px] leading-4 font-medium text-stone-500 dark:text-slate-400",
+        className,
+      )}
+    >
+      <FileText aria-hidden="true" className="size-3 shrink-0" />
+      Whole document
+    </div>
+  );
+}
+
 export function CommentEditorList({
   comments,
   wholeDocument = false,
@@ -296,12 +310,7 @@ export function CommentEditorList({
       )}
       onKeyDownCapture={handleKeyDownCapture}
     >
-      {wholeDocument ? (
-        <div className="flex items-center gap-1.5 pl-1 text-[11px] leading-4 font-medium text-stone-500 dark:text-slate-400">
-          <FileText aria-hidden="true" className="size-3 shrink-0" />
-          Whole document
-        </div>
-      ) : null}
+      {wholeDocument ? <WholeDocumentLabel className="pl-1" /> : null}
       {threads.map((thread, index) => (
         <CommentThreadNode
           key={thread.comment.id}
