@@ -387,6 +387,17 @@
     @apply bg-transparent p-0 text-inherit;
   }
 
+  .tiptap [data-markdown-raw-block] {
+    @apply my-4 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 px-3 py-2 font-mono text-[0.85em] text-slate-600 dark:text-slate-400;
+    /* biome-ignore lint/complexity/noImportantStyles: override Tiptap's white-space on uneditable nodes */
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+  }
+
+  .tiptap [data-markdown-raw-block].ProseMirror-selectednode {
+    @apply border-solid border-sky-500 dark:border-sky-400;
+  }
+
   .tiptap blockquote {
     @apply border-l-4 border-slate-300 dark:border-slate-600 pl-4 text-slate-600 dark:text-slate-400;
     margin: 1.3em 0;

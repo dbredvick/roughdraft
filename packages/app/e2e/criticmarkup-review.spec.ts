@@ -369,6 +369,39 @@ test.describe("CriticMarkup review flows", () => {
     expect(saved).toContain("resolved: Friday | Monday");
   });
 
+  test("keeps a table and its new comment after a reload when the comment has a pipe @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "table-comment.md",
+      "Before.\n\n| Phase | Date |\n| --- | --- |\n| Launch | Friday |\n\nAfter.\n",
+    );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const table = richTextEditor(page).getByRole("table");
+    await expect(table).toBeVisible();
+    await selectRichText(page, "Friday");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Friday | Monday?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "table-comment.md"))
+      .toContain("Friday \\| Monday?");
+
+    await page.reload();
+    await expect(richTextEditor(page).getByText("After.")).toBeVisible();
+    await expect(table).toBeVisible();
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Friday | Monday?",
+    );
+
+    logE2eEvent("criticmarkup.pipe-comment-reloaded", {
+      file: "table-comment.md",
+    });
+  });
+
   test("creates a new root comment and saves it to disk @smoke", async ({
     page,
   }) => {

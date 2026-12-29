@@ -10,6 +10,10 @@ Roughdraft should preserve user-authored Markdown unless an edit requires a mini
 
 The rich text editor does not keep the author's formatting, so a save does not simply write its output over the file. `source-preserving-markdown.ts` works out which lines the reader's edit changed and applies those to the original. Formatting next to an edit is normalized only when keeping it would change what the document means. If nothing changed, nothing is saved.
 
+A reader must not approve a file without knowing what is in it. `<details>` blocks and HTML comments on their own lines, which rich text can't edit, are shown as written.
+
+A table row can have more cells than its table because of a pipe with no backslash in a code span or comment. GFM would split the cell and drop the extra text. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.
+
 ## Consequences
 
 Round-trip tests are part of the product contract. New Markdown support should add fixture coverage before broad parser refactors.

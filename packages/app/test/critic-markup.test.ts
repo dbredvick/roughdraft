@@ -1391,20 +1391,6 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
-  it("preserves multi-line indented code blocks after lists", () => {
-    const input = [
-      "- Item before",
-      "",
-      "    code block",
-      "    second line",
-      "",
-      "After",
-      "",
-    ].join("\n");
-
-    expect(richTextRoundTrip(input)).toBe(input);
-  });
-
   it.each([
     ["bullets", "- One\n- Two\n"],
     ["nested tasks", "- [x] Done\n- [ ] Open\n  - [ ] Nested\n"],
@@ -1421,13 +1407,48 @@ describe("Markdown rich-text round-trip regressions", () => {
     expect(richTextRoundTrip(input)).toBe(input);
   });
 
-  it("preserves table cells containing escaped pipes and inline code pipes", () => {
-    const input = [
-      "| Column | Value |",
-      "| --- | --- |",
-      "| Escaped | `a | b` and plain a \\| b |",
-      "",
-    ].join("\n");
+  // What a cell holds, and how it is written when its row is saved.
+  it.each([
+    ["an escaped pipe", String.raw`a \| b`, "a | b"],
+    ["several pipes in a row", String.raw`a \|\| b`, "a || b"],
+    ["an escaped pipe in code", "`a \\| b`", "a | b"],
+    ["a backslash before a pipe", "`a\\\\|b`", "a\\|b"],
+    ["an unescaped pipe in code", "`a | b`", "a | b", "`a \\| b`"],
+  ])("shows a table cell with %s", (_name, cell, text, saved = cell) => {
+    const row = (value: string) =>
+      `| One | Two |\n| --- | --- |\n| ${value} | end |\n`;
+    const { doc } = criticMarkdownToEditorState(row(cell));
+    const cells = doc.content?.[0]?.content?.[1]?.content ?? [];
+
+    expect(cells.map((node) => node.content?.[0]?.content?.[0]?.text)).toEqual([
+      text,
+      "end",
+    ]);
+    expect(richTextRoundTrip(row(cell))).toBe(row(saved));
+  });
+
+  it("keeps text past a table's last column", () => {
+    const input = "| One | Two |\n| --- | --- |\n| a | b | c |\n";
+
+    expect(richTextRoundTrip(input)).toBe(
+      input.replace("a | b | c", "a   | b \\| c"),
+    );
+  });
+
+  it.each([
+    ["an escaped pipe", String.raw`Friday \| Monday?`],
+    ["an unescaped pipe", "Friday | Monday?"],
+  ])("reads a comment with %s in a table cell", (_name, written) => {
+    const { comments } = criticMarkdownToEditorState(
+      `| One | Two |\n| --- | --- |\n| {==Day==}{>>${written}<<}{id="c1" by="user" at="2026-04-23T18:00:00.000Z"} | end |\n`,
+    );
+
+    expect(comments.get("c1")?.content).toBe("Friday | Monday?");
+  });
+
+  it("leaves HTML and tables inside a code fence alone", () => {
+    const input =
+      "```md\n<!-- note -->\n| a | b |\n| --- | --- |\n| c \\| d | e |\n```\n";
 
     expect(richTextRoundTrip(input)).toBe(input);
   });

@@ -34,6 +34,7 @@ import {
   createEditorExtensions,
   criticChangeHighlightPluginKey,
   SUGGESTED_PARAGRAPH_SENTINEL,
+  selectsText,
 } from "./editor-extensions";
 import { keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
@@ -1504,7 +1505,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
   const handleAddComment = useCallback(() => {
     const currentEditor = editorRef.current;
-    if (!currentEditor || currentEditor.state.selection.empty) return;
+    if (!currentEditor || !selectsText(currentEditor.state.selection)) return;
 
     const existingIds = getSelectionCommentIds(currentEditor);
     const comment = createCriticComment(undefined, {
