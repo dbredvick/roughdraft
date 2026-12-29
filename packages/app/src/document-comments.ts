@@ -237,7 +237,7 @@ export function buildCommentThreadRailItems(
   groups: CommentGroupAnchor[],
   comments: ReadonlyMap<string, CriticComment>,
 ): CommentThreadRailItem[] {
-  const items: CommentThreadRailItem[] = [];
+  const items = new Map<string, CommentThreadRailItem>();
 
   for (const group of groups) {
     const visibleComments = group.commentIds
@@ -251,18 +251,33 @@ export function buildCommentThreadRailItems(
 
       if (threadComments.length === 0) continue;
 
-      items.push({
+      const commentIds = threadComments.map((comment) => comment.id);
+      const existing = items.get(thread.comment.id);
+      // A comment inside a wider one puts the wider one in several groups.
+      if (existing) {
+        existing.commentIds = [
+          ...new Set([...existing.commentIds, ...commentIds]),
+        ];
+        existing.anchorTop = Math.min(existing.anchorTop, group.anchorTop);
+        existing.anchorBottom = Math.max(
+          existing.anchorBottom,
+          group.anchorBottom,
+        );
+        continue;
+      }
+
+      items.set(thread.comment.id, {
         key: thread.comment.id,
         anchorGroupKey: group.key,
         rootCommentId: thread.comment.id,
-        commentIds: threadComments.map((comment) => comment.id),
+        commentIds,
         anchorTop: group.anchorTop,
         anchorBottom: group.anchorBottom,
       });
     }
   }
 
-  return items;
+  return [...items.values()];
 }
 
 export function resolveCommentRailLayouts(

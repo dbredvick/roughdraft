@@ -2,7 +2,7 @@ import { generateJSON, getSchema, type JSONContent } from "@tiptap/core";
 import {
   DOMSerializer,
   Fragment,
-  type Mark,
+  Mark,
   type Node as EditorNode,
 } from "@tiptap/pm/model";
 import {
@@ -1833,73 +1833,179 @@ export function editorStateToCriticMarkdown(
   );
 }
 
+function getMarkAttrs(node: JSONContent, type: string) {
+  return node.marks?.find((mark) => mark.type === type)?.attrs;
+}
+
+/**
+ * The editor gives each piece of text one list of its comments, so a comment on
+ * a suggestion breaks up the list of a wider comment around it. Give the
+ * suggestion's own comments a mark inside the wider one, which then stays in
+ * one piece and is written once.
+ */
+function nestSuggestionComments(
+  node: JSONContent,
+  comments: ReadonlyMap<string, CriticComment>,
+): JSONContent {
+  const content = node.content;
+  if (!content) return node;
+  if (!content.some((child) => getMarkAttrs(child, "commentRef"))) {
+    return {
+      ...node,
+      content: content.map((child) => nestSuggestionComments(child, comments)),
+    };
+  }
+
+  // A suggestion is written as one piece, so a comment on any of it is on all
+  // of it. A comment without a highlight is a piece of its own as well.
+  const pieces: Array<{ key: unknown; nodes: JSONContent[]; ids: string[] }> =
+    [];
+  for (const child of content) {
+    const key =
+      getMarkAttrs(child, "criticChange")?.changeId ??
+      (child.text === unanchoredCommentSentinel ? child : null);
+    const ids = (
+      (getMarkAttrs(child, "commentRef")?.commentIds ?? []) as string[]
+    ).filter((id) => comments.has(id));
+    const previous = pieces.at(-1);
+    if (key && previous && previous.key === key) {
+      previous.nodes.push(child);
+      previous.ids = [...new Set([...previous.ids, ...ids])];
+    } else {
+      pieces.push({ key, nodes: [child], ids });
+    }
+  }
+
+  let lastShared: string[] = [];
+  return {
+    ...node,
+    content: pieces.flatMap(({ key, nodes, ids }, index) => {
+      const before = pieces[index - 1]?.ids ?? [];
+      const after = pieces[index + 1]?.ids ?? [];
+      const own = key
+        ? ids.filter((id) => !before.includes(id) && !after.includes(id))
+        : [];
+      let shared = ids.filter((id) => !own.includes(id));
+      // Neighbors with the same comments only join up if the order matches.
+      if (
+        shared.length === lastShared.length &&
+        shared.every((id) => lastShared.includes(id))
+      ) {
+        shared = lastShared;
+      }
+      lastShared = shared;
+
+      const commentMarks = [shared, own]
+        .filter((commentIds) => commentIds.length > 0)
+        .map((commentIds) => ({ type: "commentRef", attrs: { commentIds } }));
+      return nodes.map((child) => ({
+        ...child,
+        marks: [
+          ...commentMarks,
+          ...(child.marks ?? []).filter((mark) => mark.type !== "commentRef"),
+        ],
+      }));
+    }),
+  };
+}
+
 function isFeedback(mark: Mark) {
   return mark.type.name === "commentRef" || mark.type.name === "criticChange";
+}
+
+function startsSameFeedback(first: Mark, next: Mark | undefined) {
+  return first.type.name === "criticChange"
+    ? next?.type === first.type && next.attrs.changeId === first.attrs.changeId
+    : next !== undefined && first.eq(next);
 }
 
 /**
  * A tag continuing into a selection must stay outside its highlight. Follow
  * each such tag from the edge until it ends. Keep suggestions (including
  * both halves of a replacement) together even when they span formats.
+ *
+ * Takes the marks on each of a line's nodes, and returns them in the order to
+ * nest them. What is inside a comment is a line of its own: a suggestion there
+ * can cover part of a tag that the comment covers whole.
  */
-function nestFeedbackInTags(parent: EditorNode): EditorNode {
-  if (parent.isLeaf) return parent;
-  const children = parent.content.content.map(nestFeedbackInTags);
-  for (let start = 0; start < children.length; start++) {
-    const first = children[start].marks[0];
-    if (!first || !isFeedback(first)) continue;
-
-    let end = start + 1;
-    while (end < children.length) {
-      const next = children[end].marks[0];
-      if (!next || next.type !== first.type) break;
-      if (
-        first.type.name === "criticChange"
-          ? first.attrs.changeId !== next.attrs.changeId
-          : !first.eq(next)
-      )
-        break;
-      end++;
+function orderFeedbackMarks(line: Array<readonly Mark[]>): Mark[][] {
+  const ordered: Mark[][] = [];
+  for (let start = 0; start < line.length; start = ordered.length) {
+    const first = line[start][0];
+    if (!first || !isFeedback(first)) {
+      ordered.push([...line[start]]);
+      continue;
     }
 
-    const range = children.slice(start, end);
+    let end = start + 1;
+    while (end < line.length && startsSameFeedback(first, line[end][0])) end++;
+
+    const range = line.slice(start, end);
     const changeAt = (i: number) =>
-      range[i]?.marks.find((mark) => mark.type.name === "criticChange");
+      range[i]?.find((mark) => mark.type.name === "criticChange");
     const depths = range.map(() => 0);
     function followTags(
-      neighbor: EditorNode | undefined,
+      neighbor: readonly Mark[] | undefined,
       from: number,
       step: number,
     ) {
-      for (const tag of neighbor?.marks ?? []) {
+      for (const tag of neighbor ?? []) {
         if (!tag.attrs.sourceTag) continue;
         let edge = from;
-        while (range[edge] && tag.isInSet(range[edge].marks)) edge += step;
+        while (range[edge] && tag.isInSet(range[edge])) edge += step;
         // A comment may include a suggestion. Only a cut through the
         // suggestion itself would break its delimiters.
         const id = changeAt(edge)?.attrs.changeId;
         if (id && id === changeAt(edge - step)?.attrs.changeId) continue;
         for (let i = from; i !== edge; i += step) {
-          const index = range[i].marks.findIndex((mark) => mark.eq(tag));
+          const index = range[i].findIndex((mark) => mark.eq(tag));
           depths[i] = Math.max(depths[i], index + 1);
         }
       }
     }
-    followTags(children[start - 1], 0, 1);
-    followTags(children[end], range.length - 1, -1);
+    followTags(line[start - 1], 0, 1);
+    followTags(line[end], range.length - 1, -1);
 
-    for (const [i, node] of range.entries()) {
-      if (!depths[i]) continue;
-      const outer = node.marks.slice(0, depths[i]);
-      children[start + i] = node.mark([
-        ...outer.filter((mark) => !isFeedback(mark)),
-        ...outer.filter(isFeedback),
-        ...node.marks.slice(depths[i]),
-      ]);
+    // The marks that go outermost on each node, and those left inside them.
+    const split = range.map((marks, i) => {
+      const outer = marks.slice(0, depths[i]);
+      return depths[i]
+        ? {
+            outer: outer.filter((mark) => !isFeedback(mark)),
+            inner: [...outer.filter(isFeedback), ...marks.slice(depths[i])],
+          }
+        : { outer: [marks[0]], inner: marks.slice(1) };
+    });
+    for (let from = 0; from < split.length; ) {
+      const { outer } = split[from];
+      let to = from + 1;
+      while (
+        to < split.length &&
+        (depths[from] && depths[to]
+          ? Mark.sameSet(outer, split[to].outer)
+          : !depths[from] && !depths[to])
+      ) {
+        to++;
+      }
+      const inner = orderFeedbackMarks(
+        split.slice(from, to).map((marks) => marks.inner),
+      );
+      ordered.push(
+        ...inner.map((marks, i) => [...split[from + i].outer, ...marks]),
+      );
+      from = to;
     }
-    start = end - 1;
   }
-  return parent.copy(Fragment.fromArray(children));
+  return ordered;
+}
+
+function nestFeedbackInTags(parent: EditorNode): EditorNode {
+  if (parent.isLeaf) return parent;
+  const children = parent.content.content.map(nestFeedbackInTags);
+  const marks = orderFeedbackMarks(children.map((child) => child.marks));
+  return parent.copy(
+    Fragment.fromArray(children.map((child, i) => child.mark(marks[i]))),
+  );
 }
 
 /** Put the delimiters inside split spans so Turndown won't move a selected
@@ -1909,6 +2015,8 @@ function linkSplitHighlights(root: ParentNode) {
   for (const span of root.querySelectorAll<HTMLElement>(
     "span[data-comment-ids]",
   )) {
+    // A suggestion's own comment sits inside a wider one without ending it.
+    if (span.parentElement?.closest("span[data-comment-ids]")) continue;
     const first = previous;
     previous = span;
     if (
@@ -1935,7 +2043,9 @@ export function editorStateToCriticBody(
 ): string {
   const { doc, comments } = placeCommentsBelowCode(editorDoc, editorComments);
   const schema = getSchema(extensions);
-  const root = schema.nodeFromJSON(convertMarkdownEscapes(doc, "source"));
+  const root = schema.nodeFromJSON(
+    nestSuggestionComments(convertMarkdownEscapes(doc, "source"), comments),
+  );
   const html = DOMSerializer.fromSchema(schema).serializeFragment(
     nestFeedbackInTags(root).content,
   );
