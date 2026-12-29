@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
 import { createEventStreamReader } from "./live-events.js";
 
-const MISSING = { path: "plan.md", exists: false, version: null };
+const PLAN = "notes/plan.md";
+const MISSING = { path: PLAN, exists: false, version: null };
+
+// Taking away permissions stops neither root nor Windows from reading.
+const permissionsApply =
+  process.platform !== "win32" && process.getuid?.() !== 0;
 
 describe("changes to an open Markdown file", () => {
   let projectDir: string;
@@ -20,7 +25,8 @@ describe("changes to an open Markdown file", () => {
 
   beforeEach(async () => {
     projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "roughdraft-events-"));
-    planPath = path.join(projectDir, "plan.md");
+    planPath = path.join(projectDir, PLAN);
+    fs.mkdirSync(path.dirname(planPath));
     fs.writeFileSync(planPath, "# Plan\n");
 
     // An error nobody catches ends the real server, so keep it for the test.
@@ -28,6 +34,7 @@ describe("changes to an open Markdown file", () => {
     process.setUncaughtExceptionCaptureCallback((error) => {
       crash ??= error;
     });
+    vi.spyOn(console, "error").mockImplementation(() => {});
 
     server = http.createServer(createApp({ projectDir }).app);
     await new Promise<void>((resolve) =>
@@ -40,7 +47,7 @@ describe("changes to an open Markdown file", () => {
       changes.push(JSON.parse(data)),
     );
     await new Promise<void>((resolve, reject) => {
-      stream = http.get(documentUrl("plan.md", "/events"), { agent: false });
+      stream = http.get(documentUrl(PLAN, "/events"), { agent: false });
       stream.on("error", reject);
       stream.on("response", (response) => {
         response.setEncoding("utf8").on("data", read);
@@ -57,6 +64,7 @@ describe("changes to an open Markdown file", () => {
     await new Promise((resolve) => server.close(resolve));
     fs.unwatchFile(planPath);
     process.setUncaughtExceptionCaptureCallback(null);
+    fs.chmodSync(path.dirname(planPath), 0o755); // Or it cannot be emptied.
     fs.rmSync(projectDir, { recursive: true, force: true });
   });
 
@@ -64,28 +72,32 @@ describe("changes to an open Markdown file", () => {
     return `${origin}/api/markdown-file${route}?${new URLSearchParams({ projectPath: projectDir, path: file })}`;
   }
 
-  async function versionFromApi() {
-    const response = await fetch(documentUrl("plan.md"));
-    return (await response.json()).version;
+  /** The change event for the file as the API returns it now. */
+  async function currentChange() {
+    const response = await fetch(documentUrl(PLAN));
+    const { version } = await response.json();
+    return { path: PLAN, exists: true, version };
   }
 
   /**
    * Edits the file and runs `interfere` in place of the read the watcher
-   * answers with. The watcher takes its first look at the file in its own
-   * time and misses edits made before that, so keep editing until it reads.
+   * answers with, and of the reads after it until it has run `times` times.
+   * The watcher takes its first look at the file in its own time and misses
+   * edits made before that, so keep editing until it reads.
    */
   async function interfereWithWatcherRead(
     interfere: (read: () => string | Buffer) => string | Buffer,
+    times = 1,
   ) {
-    let interfered = false;
+    let interfered = 0;
     const readFileSync = fs.readFileSync;
     vi.spyOn(fs, "readFileSync").mockImplementation(((
       file: fs.PathOrFileDescriptor,
       options?: BufferEncoding,
     ) => {
       const read = () => readFileSync(file, options);
-      if (interfered || file !== planPath) return read();
-      interfered = true;
+      if (interfered >= times || file !== planPath) return read();
+      interfered += 1;
       return interfere(read);
     }) as typeof fs.readFileSync);
 
@@ -109,13 +121,32 @@ describe("changes to an open Markdown file", () => {
       },
       { timeout: 4000 },
     );
-    if (crash) {
-      throw new Error(
-        `An uncaught error in the file watcher would stop the server: ${crash.message}`,
-        { cause: crash },
-      );
-    }
+    expectNoCrash();
     return changes;
+  }
+
+  function expectNoCrash() {
+    if (!crash) return;
+    throw new Error(
+      `An uncaught error in the file watcher would stop the server: ${crash.message}`,
+      { cause: crash },
+    );
+  }
+
+  async function expectOtherDocumentsServed() {
+    expectNoCrash();
+    const status = await fetch(`${origin}/api/status`);
+    expect(status.status).toBe(200);
+
+    const otherPath = path.join(projectDir, "other.md");
+    fs.writeFileSync(otherPath, "# Other\n");
+    const saved = await fetch(documentUrl("other.md"), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "# Other, saved\n" }),
+    });
+    expect(saved.status).toBe(200);
+    expect(fs.readFileSync(otherPath, "utf8")).toBe("# Other, saved\n");
   }
 
   /** Listeners run in order, so the server has heard about it by then too. */
@@ -148,10 +179,7 @@ describe("changes to an open Markdown file", () => {
     await seenGone;
     fs.writeFileSync(planPath, "# Plan, again\n");
 
-    expect(await firstChanges(2)).toEqual([
-      MISSING,
-      { path: "plan.md", exists: true, version: await versionFromApi() },
-    ]);
+    expect(await firstChanges(2)).toEqual([MISSING, await currentChange()]);
   });
 
   it("reports the same file coming back after it was moved away during a read", async () => {
@@ -166,42 +194,60 @@ describe("changes to an open Markdown file", () => {
     // Back before the next poll, with the size and mtime the watcher last saw.
     fs.renameSync(elsewhere, planPath);
 
-    expect(await firstChanges(2)).toEqual([
-      MISSING,
-      { path: "plan.md", exists: true, version: await versionFromApi() },
-    ]);
+    expect(await firstChanges(2)).toEqual([MISSING, await currentChange()]);
   });
 
   it("keeps serving other documents after a file disappears during a read", async () => {
-    const otherPath = path.join(projectDir, "other.md");
-    fs.writeFileSync(otherPath, "# Other\n");
     await interfereWithWatcherRead(deleteAfter);
     await firstChanges(1);
 
-    const status = await fetch(`${origin}/api/status`);
-    expect(status.status).toBe(200);
-
-    const saved = await fetch(documentUrl("other.md"), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: "# Other, saved\n" }),
-    });
-    expect(saved.status).toBe(200);
-    expect(fs.readFileSync(otherPath, "utf8")).toBe("# Other, saved\n");
+    await expectOtherDocumentsServed();
   });
 
-  it("does not report a file it is not allowed to read as missing", async () => {
-    await interfereWithWatcherRead(() => {
-      throw Object.assign(new Error("EACCES: permission denied"), {
-        code: "EACCES",
+  it.runIf(permissionsApply)(
+    "keeps running while a file is not readable, then reports the edit it could not read",
+    async () => {
+      await interfereWithWatcherRead((read) => {
+        fs.chmodSync(planPath, 0o000);
+        return read(); // Really fails.
       });
-    });
+      await expectOtherDocumentsServed();
+      expect(changes).toEqual([]);
 
-    fs.appendFileSync(planPath, "Readable again.\n");
-    await vi.waitUntil(() => changes.length > 0, { timeout: 4000 });
+      fs.chmodSync(planPath, 0o644);
+      const readable = await currentChange();
+      expect(await firstChanges(1)).toEqual([readable]);
 
-    expect(changes).toEqual([
-      { path: "plan.md", exists: true, version: await versionFromApi() },
-    ]);
+      // The next event is for the next edit, so the last one was sent once.
+      fs.appendFileSync(planPath, "Edited again.\n");
+      expect(await firstChanges(2)).toEqual([readable, await currentChange()]);
+    },
+  );
+
+  it("reports an edit once reads stop failing, though the file has not changed since", async () => {
+    await interfereWithWatcherRead(() => {
+      throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+    }, 2);
+
+    expect(await firstChanges(1)).toEqual([await currentChange()]);
+    expect(console.error).toHaveBeenCalledTimes(1);
   });
+
+  it.runIf(permissionsApply)(
+    "does not report a file as missing when its folder is not readable",
+    async () => {
+      // Once it has read the file, the watcher notices the folder closing.
+      await interfereWithWatcherRead((read) => read());
+      await firstChanges(1);
+
+      const seenGone = watcherSeesFileGone();
+      fs.chmodSync(path.dirname(planPath), 0o000);
+      await seenGone;
+      fs.chmodSync(path.dirname(planPath), 0o755);
+      fs.appendFileSync(planPath, "Edited again.\n");
+
+      expect(await firstChanges(2)).not.toContainEqual(MISSING);
+      expect(changes.at(-1)).toEqual(await currentChange());
+    },
+  );
 });
