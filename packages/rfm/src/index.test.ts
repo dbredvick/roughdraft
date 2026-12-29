@@ -280,6 +280,14 @@ describe("validateRoughdraftMarkdown", () => {
 });
 
 describe("extractRoughdraftReviewIndex", () => {
+  it("reads the full phrase when a highlight continues outside an HTML tag", () => {
+    const markdown =
+      'Ship <b id="tag">one {==two==}{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}</b>{== now==}{#c1}.\n';
+    const { items, diagnostics } = extractRoughdraftReviewIndex(markdown);
+    expect(diagnostics).toEqual([]);
+    expect(items).toMatchObject([{ id: "c1", anchorText: "two now" }]);
+  });
+
   it("extracts comments, anchored comments, replies, and suggestions", () => {
     const index = extractRoughdraftReviewIndex(
       [

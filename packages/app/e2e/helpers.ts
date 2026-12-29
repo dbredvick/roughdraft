@@ -78,13 +78,16 @@ export function richTextPoint(
   return richTextEditor(page).evaluate(
     (editor, { targetText, select }) => {
       const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-      let node = walker.nextNode();
-      while (node) {
-        const index = node.textContent?.indexOf(targetText) ?? -1;
-        if (index >= 0) {
-          const range = document.createRange();
-          range.setStart(node, index);
-          range.setEnd(node, index + targetText.length);
+      const range = document.createRange();
+      const start = editor.textContent.indexOf(targetText);
+      const end = start + targetText.length;
+      let offset = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const next = offset + (node.textContent?.length ?? 0);
+        if (offset <= start && start < next)
+          range.setStart(node, start - offset);
+        if (start >= 0 && end <= next) {
+          range.setEnd(node, end - offset);
           if (select) {
             const selection = window.getSelection();
             selection?.removeAllRanges();
@@ -96,7 +99,7 @@ export function richTextPoint(
           const rect = range.getBoundingClientRect();
           return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
         }
-        node = walker.nextNode();
+        offset = next;
       }
       throw new Error(`Could not find text "${targetText}"`);
     },

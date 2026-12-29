@@ -714,8 +714,12 @@ export function EditorContextMenu({
           return;
         }
 
-        // HTML shown as written is selected by a click, so it can be reviewed.
-        if (candidate?.closest(`[${rawInlineHtmlAttribute}]`)) {
+        // Opening the link moves the cursor. Keep the selection for context
+        // menu actions and let clicks on literal HTML select it for review.
+        if (
+          event.button === 2 ||
+          candidate?.closest(`[${rawInlineHtmlAttribute}]`)
+        ) {
           closeLinkPopover();
           return;
         }
