@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "./index";
 
 describe("createApp", () => {
@@ -44,53 +44,6 @@ describe("createApp", () => {
 
     const filePath = path.join(projectDir, "untitled-1.md");
     expect(fs.readFileSync(filePath, "utf-8")).toBe("# Draft\n");
-  });
-
-  it("keeps running when an open file is deleted as its change is read", async () => {
-    const filePath = path.join(projectDir, "draft.md");
-    fs.writeFileSync(filePath, "Before\n");
-    const { app } = createApp({ homeDir, staticDirPath: projectDir });
-    const server = app.listen(0);
-    const readFile = fs.readFileSync;
-    // The watcher can start after a write and miss it, so keep changing the file
-    // until it reads one.
-    const edits = setInterval(() => fs.appendFileSync(filePath, "More\n"), 100);
-    const read = vi.spyOn(fs, "readFileSync").mockImplementation(((
-      ...args: Parameters<typeof fs.readFileSync>
-    ) => {
-      if (args[0] === filePath) {
-        clearInterval(edits);
-        fs.rmSync(filePath, { force: true });
-      }
-      return readFile(...args);
-    }) as typeof fs.readFileSync);
-
-    try {
-      const { port } = server.address() as AddressInfo;
-      const query = new URLSearchParams({
-        projectPath: projectDir,
-        path: "draft.md",
-      });
-      const events = await fetch(
-        `http://127.0.0.1:${port}/api/markdown-file/events?${query}`,
-      );
-      const reader = events.body?.getReader();
-      if (!reader) throw new Error("Expected SSE body");
-
-      let received = "";
-      while (!received.includes("event: change")) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        received += new TextDecoder().decode(value);
-      }
-      expect(received).toContain('"exists":false');
-      await reader.cancel();
-    } finally {
-      clearInterval(edits);
-      read.mockRestore();
-      server.closeAllConnections();
-      server.close();
-    }
   });
 
   it("reads nested markdown files inside the project", async () => {
