@@ -30,7 +30,7 @@ roughdraft open "$example_file"
 
 If `curl` is unavailable, create a short Markdown file yourself with a heading, one or two sentences, and an invitation for the user to leave a comment or question.
 
-After `roughdraft open` opens the document, leave the command running. Tell the user they can leave comments, suggested edits, or questions in the document, then finish with **I'm done** or **Approve**. When the command exits, read the Markdown file, reply inline to any comments or questions using Roughdraft-flavored CriticMarkup, save the file, and open it in Roughdraft again so the user can continue the conversation in the document.
+After `roughdraft open` opens the document, leave the command running. Tell the user they can leave comments, suggested edits, or questions in the document, then finish with **I'm done** or **Approve**. When the command exits, read the Markdown file, answer any comments or questions with `roughdraft reply <file> <comment-id> "..." --by <your name>`, and open it in Roughdraft again so the user can continue the conversation in the document.
 
 ## Update Your Persistent Instructions
 
@@ -145,7 +145,7 @@ If Roughdraft is not running, `roughdraft open` will start it automatically.
 
 After `roughdraft open` opens the document, leave the command running until the user finishes the review. That can take an hour, so run it in a way that outlives your usual command timeout: in Claude Code, `run_in_background` with the longest timeout, which wakes you when it exits; in Codex, keep waiting on the same session. If the wait is cut off anyway, `roughdraft watch <file>` picks it up again.
 
-For Markdown reviews, read the file from disk after the command exits and respond to any CriticMarkup comments or suggested changes. If the user left questions or comments in the document, reply inline in the Markdown file using Roughdraft-flavored CriticMarkup, save it, and open the file in Roughdraft again so the user can continue reviewing.
+For Markdown reviews, read the file from disk after the command exits and respond to any CriticMarkup comments or suggested changes. A comment on the whole document has no mark in the text; it is in the YAML at the end of the file. Make the edits, answer each comment with `roughdraft reply file.md c1 "..." --by <your name>`, resolve the ones you fully handled with `roughdraft resolve file.md c1 --summary "..."`, and open the file in Roughdraft again so the user can continue reviewing. Reply before you resolve: a resolved thread takes no replies.
 
 Use Roughdraft-flavored CriticMarkup when reading or writing inline review feedback in Markdown. The base markers are:
 

@@ -653,7 +653,9 @@ export function appendRoughdraftReply(
   markdown: string,
   options: AppendRoughdraftReplyOptions,
 ): string {
-  assertSafeCommentBodyText(options.message);
+  const message = options.message.trim();
+  if (!message) throw new Error("Reply text is empty.");
+  assertSafeCommentBodyText(message);
 
   const index = extractRoughdraftReviewIndex(markdown);
   const parent = index.items.find((item) => item.id === options.parentId);
@@ -670,11 +672,29 @@ export function appendRoughdraftReply(
   }
 
   const endmatter = parseRoughdraftEndmatter(markdown);
-  if (isEndmatterBackedItem(markdown, parent)) {
+  const parentSource = markdown.slice(parent.offset, parent.endOffset);
+  const isReference = parentSource.includes(`{#${parent.id}}`);
+  if (
+    isReference &&
+    !endmatter.comments.has(parent.id) &&
+    !endmatter.suggestions.has(parent.id)
+  ) {
+    throw new Error(
+      `${parent.id} has no readable details in the YAML at the end of the file. Run \`roughdraft doctor <file>\` to see what to fix, then reply again.`,
+    );
+  }
+
+  // An overall comment, or a reply kept in YAML, has no place in the text to
+  // reply beside. Next to an inline comment, a line break or a pipe would split
+  // the paragraph or table row, and a reply would sort above any kept in YAML.
+  const belongsInYaml =
+    parentSource.includes(`id="${parent.id}"`) &&
+    (endmatter.comments.size > 0 || /[\r\n|]/.test(message));
+  if (isEndmatterBackedItem(markdown, parent) || belongsInYaml) {
     const replyId = options.id ?? nextCommentId(index.items);
     const comments = new Map(endmatter.comments);
     comments.set(replyId, {
-      body: options.message,
+      body: message,
       by: options.author ?? "AI",
       at: options.at ?? new Date().toISOString(),
       re: options.parentId,
@@ -685,12 +705,14 @@ export function appendRoughdraftReply(
     });
   }
 
-  const reply = `{>>${options.message}<<}${serializeMetadataAttributes({
-    id: options.id ?? nextCommentId(index.items),
-    by: options.author ?? "AI",
-    at: options.at ?? new Date().toISOString(),
-    re: options.parentId,
-  })}`;
+  const reply = `{>>${message.replace(/\s*[\r\n]+\s*/g, " ")}<<}${serializeMetadataAttributes(
+    {
+      id: options.id ?? nextCommentId(index.items),
+      by: options.author ?? "AI",
+      at: options.at ?? new Date().toISOString(),
+      re: options.parentId,
+    },
+  )}`;
 
   return `${markdown.slice(0, parent.endOffset)}${reply}${markdown.slice(parent.endOffset)}`;
 }
@@ -708,6 +730,8 @@ export function markRoughdraftResolved(
   markdown: string,
   options: MarkRoughdraftResolvedOptions,
 ): string {
+  // Inline details can't hold a line break: the whole comment would stop parsing.
+  const summary = options.summary?.trim().replace(/\s+/g, " ");
   const index = extractRoughdraftReviewIndex(markdown);
   const target = index.items.find((item) => item.id === options.targetId);
   if (!target) {
@@ -729,7 +753,7 @@ export function markRoughdraftResolved(
     map.set(options.targetId, {
       ...current,
       status: "resolved",
-      ...(options.summary ? { resolved: options.summary } : {}),
+      ...(summary ? { resolved: summary } : {}),
     });
     return writeRoughdraftEndmatter(markdown, { comments, suggestions });
   }
@@ -747,8 +771,8 @@ export function markRoughdraftResolved(
   }
 
   metadata.attrs.set("status", "resolved");
-  if (options.summary) {
-    metadata.attrs.set("resolved", options.summary);
+  if (summary) {
+    metadata.attrs.set("resolved", summary);
   }
 
   return `${markdown.slice(0, metadata.offset)}${serializeMetadataAttributes(
@@ -1321,10 +1345,12 @@ function writeRoughdraftEndmatter(
   },
 ): string {
   const existing = parseRoughdraftEndmatter(markdown);
-  const body =
-    existing.offset === null
-      ? markdown.replace(/\s*$/, "\n")
-      : markdown.slice(0, existing.offset).replace(/\s*$/, "\n");
+  // Without data, whatever follows the last divider isn't review YAML. Keep it.
+  const documentText =
+    existing.data === null || existing.offset === null
+      ? markdown
+      : markdown.slice(0, existing.offset);
+  const body = documentText.replace(/\s*$/, "\n");
   const data: Record<string, unknown> = { ...(existing.data ?? {}) };
   if (endmatter.comments.size > 0) {
     data.comments = Object.fromEntries(endmatter.comments);
@@ -1341,6 +1367,8 @@ function writeRoughdraftEndmatter(
 }
 
 function isEndmatterBackedItem(markdown: string, item: RfmReviewItem): boolean {
+  // An item written only in the YAML takes up no room in the text.
+  if (item.offset === item.endOffset) return true;
   return markdown.slice(item.offset, item.endOffset).includes(`{#${item.id}}`);
 }
 
@@ -1368,6 +1396,22 @@ function serializeMetadataAttributes(attrs: Record<string, string>): string {
 
 function escapeMetadataAttributeValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
+/** The id of the comment or suggestion whose thread `itemId` belongs to. */
+export function findRoughdraftThreadId(
+  markdown: string,
+  itemId: string,
+): string {
+  const { items } = extractRoughdraftReviewIndex(markdown);
+  const item = items.find((entry) => entry.id === itemId);
+  if (!item) throw new Error(`Review item not found: ${itemId}`);
+  return findThreadRoot(item, items).id;
+}
+
+/** The next free `c` id, for callers that report the id they wrote. */
+export function nextRoughdraftCommentId(markdown: string): string {
+  return nextCommentId(extractRoughdraftReviewIndex(markdown).items);
 }
 
 function nextCommentId(items: RfmReviewItem[]): string {

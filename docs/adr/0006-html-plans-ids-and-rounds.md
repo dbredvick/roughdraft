@@ -15,7 +15,7 @@ The loop people actually run with an agent is a plan, revised over several round
 
 The agent guidance (`prompt.md`, the copy in `setup.md`, `roughdraft help plan`, `roughdraft help html`, the MCP tool descriptions) tells an agent asked for a plan to write one self-contained HTML document, put an `id` on every section, list item, table row, figure and option it may revise, keep each id across rewrites, retire an id with the thing it named, open the file and wait, and answer every thread before opening it again. `roughdraft help plan` prints the reasons and an example plan (`packages/app/public/example-plan.html`). Markdown plans are unchanged and still used whenever the user asks for Markdown or the plan is a `.md` file.
 
-`roughdraft reply` and `roughdraft resolve` give an agent without the MCP server a way to answer threads without hand-editing the review JSON. They accept HTML artifacts only; Markdown replies stay inline CriticMarkup.
+`roughdraft reply` and `roughdraft resolve` give an agent without the MCP server a way to answer threads without hand-editing the review JSON. They first accepted HTML artifacts only. They now take Markdown files too, where they write the reply or status into the file itself (ADR 0002), so an agent uses the same two commands for both formats.
 
 ### 2. A comment holds on to the nearest agent-written id
 

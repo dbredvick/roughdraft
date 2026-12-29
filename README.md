@@ -128,6 +128,15 @@ Experimental MCP clients can start the stdio server with:
 roughdraft mcp
 ```
 
+After a review, an agent can answer the comments from the shell, in a Markdown or an HTML file:
+
+```bash
+roughdraft reply ./draft.md c1 "Moved the launch to Friday." --by Claude
+roughdraft resolve ./draft.md c1 --summary "Launch is now Friday"
+```
+
+`c1` is the comment's id in the file. Both commands work on comments tied to text, suggested changes and overall comments, and leave the document's own text alone. If the file is open in Roughdraft, the reply or resolution shows up without a reload.
+
 The MCP server exposes tools to read the review index, list pending feedback, watch review events, append replies, and mark items resolved. CriticMarkup in the Markdown file remains the durable source of truth.
 ## Local development
 ```bash
@@ -246,6 +255,8 @@ start              Start or reuse the background server
 status             Show server status
 stop               Stop the managed background server
 watch <path>       Wait for a Done Reviewing event
+reply <path> <id> <message>  Reply to a comment
+resolve <path> <id>          Resolve a comment
 mcp                Start the experimental stdio MCP server
 doctor [path]      Diagnose setup or validate Markdown
 help agent         Print the agent setup prompt
@@ -275,6 +286,8 @@ roughdraft start --port <port>
 roughdraft status --json
 roughdraft stop --all
 roughdraft watch ./draft.md --json
+roughdraft reply ./draft.md c1 "Done" --by Claude
+roughdraft resolve ./draft.md c1 --summary "What changed"
 roughdraft doctor --json
 roughdraft doctor ./draft.md
 roughdraft doctor ./draft.md --json
