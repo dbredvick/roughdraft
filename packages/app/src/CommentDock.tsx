@@ -72,7 +72,7 @@ export function CommentDock({
         viewport && viewport.scale === 1
           ? window.innerHeight - viewport.height - viewport.offsetTop
           : 0;
-      dock.style.translate = hidden > 1 ? `0 ${-hidden}px` : "";
+      dock.style.setProperty("--keyboard", `${Math.max(0, hidden)}px`);
       keepTextClear();
     };
 
@@ -88,12 +88,14 @@ export function CommentDock({
   }, [editor]);
 
   return (
-    // As tall as the box can get, so the end of the document can always scroll
-    // clear of it and nothing shifts when it closes.
+    // As tall as the box can get plus any keyboard below it, so the end of the
+    // document can always scroll clear and nothing shifts when the box closes.
+    // The box gets at most half of what the keyboard leaves visible, and a long
+    // draft scrolls in its own field so Save stays in reach.
     <div
       ref={dockRef}
       className={cn(
-        "pointer-events-none sticky -bottom-5 z-40 -mx-5 -mt-24 flex h-[min(24rem,50svh)] items-end sm:mx-0",
+        "pointer-events-none sticky -bottom-5 z-40 -mx-5 -mt-24 -mb-5 flex h-[calc(var(--box)+var(--keyboard))] items-end pb-(--keyboard) [--box:min(24rem,50svh-var(--keyboard)/2)] [--keyboard:0px] sm:mx-0",
         className,
       )}
     >
@@ -102,7 +104,7 @@ export function CommentDock({
         hidden={!open}
         data-testid="document-comment-fallback"
         data-comment-thread-container="true"
-        className="pointer-events-auto max-h-full w-full cursor-auto overflow-y-auto overscroll-contain rounded-xl border border-[#DFDFDC] bg-white shadow-[0_20px_48px_rgba(57,47,38,0.14)] dark:border-slate-600 dark:bg-card dark:shadow-[0_20px_48px_rgba(0,0,0,0.4)]"
+        className="pointer-events-auto max-h-full [&_textarea]:max-h-[calc(var(--box)-6rem)] w-full cursor-auto overflow-y-auto overscroll-contain rounded-xl border border-[#DFDFDC] bg-white shadow-[0_20px_48px_rgba(57,47,38,0.14)] dark:border-slate-600 dark:bg-card dark:shadow-[0_20px_48px_rgba(0,0,0,0.4)]"
       >
         {onClose ? (
           <button

@@ -273,64 +273,84 @@ test.describe("CriticMarkup review flows", () => {
     await expect(box).toContainText("Who pays?");
   });
 
-  test("lifts the comment box above a phone's keyboard @smoke", async ({
-    page,
-  }) => {
-    // No desktop browser shows a keyboard, so stand in for what a phone reports.
-    await page.addInitScript(() => {
-      const viewport = Object.assign(new EventTarget(), {
-        height: 844,
-        offsetTop: 0,
-        scale: 1,
+  for (const { place, text } of [
+    { place: "mid-document", text: "Section 20" },
+    { place: "on the last line", text: "The last words." },
+  ]) {
+    test(`keeps the comment box and its text above a phone's keyboard ${place} @smoke`, async ({
+      page,
+    }) => {
+      // No desktop browser shows a keyboard, so stand in for what a phone reports.
+      await page.addInitScript(() => {
+        const viewport = Object.assign(new EventTarget(), {
+          height: 844,
+          offsetTop: 0,
+          scale: 1,
+        });
+        Object.defineProperty(window, "visualViewport", { value: viewport });
       });
-      Object.defineProperty(window, "visualViewport", { value: viewport });
-    });
-    const filePath = writeProjectFile(
-      projectDir,
-      "long-plan.md",
-      Array.from(
+      const sections = Array.from(
         { length: 40 },
         (_, index) => `## Section ${index + 1}\n`,
-      ).join("\n"),
-    );
-    await page.setViewportSize({ width: 390, height: 844 });
-    await openMarkdownFile(page, filePath);
-
-    const heading = richTextEditor(page).getByRole("heading", {
-      name: "Section 20",
-    });
-    const save = page.getByTestId("comment-banner-c1-action-save");
-    await heading.evaluate((element) =>
-      element.scrollIntoView({ block: "center" }),
-    );
-    await selectRichText(page, "Section 20");
-    await page.getByTestId("selection-menu-action-comment").click();
-    await expect(save).toBeVisible();
-
-    const visibleHeight = 420;
-    await page.evaluate((height) => {
-      const viewport = window.visualViewport;
-      if (!viewport) throw new Error("No visual viewport");
-      Object.assign(viewport, { height });
-      viewport.dispatchEvent(new Event("resize"));
-    }, visibleHeight);
-
-    await expect(async () => {
-      const saveBox = await save.boundingBox();
-      const commentBox = await page
-        .getByTestId("document-comment-fallback")
-        .boundingBox();
-      const headingBox = await heading.boundingBox();
-      if (!saveBox || !commentBox || !headingBox) {
-        throw new Error("Not on the page");
-      }
-      expect(saveBox.y + saveBox.height).toBeLessThanOrEqual(visibleHeight);
-      expect(headingBox.y).toBeGreaterThanOrEqual(0);
-      expect(headingBox.y + headingBox.height).toBeLessThanOrEqual(
-        commentBox.y,
       );
-    }).toPass({ timeout: 5_000 });
-  });
+      const filePath = writeProjectFile(
+        projectDir,
+        "long-plan.md",
+        [...sections, "The last words.\n"].join("\n"),
+      );
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openMarkdownFile(page, filePath);
+
+      const target = richTextEditor(page).getByText(text, { exact: true });
+      const lastLine = richTextEditor(page).getByText("The last words.");
+      const box = page.getByTestId("document-comment-fallback");
+      const visibleHeight = 420;
+      const expectAboveBox = (locator: Locator) =>
+        expect(async () => {
+          const textBox = await locator.boundingBox();
+          const commentBox = await box.boundingBox();
+          if (!textBox || !commentBox) throw new Error("Not on the page");
+          expect(textBox.y, "text top").toBeGreaterThanOrEqual(0);
+          expect(textBox.y + textBox.height, "text bottom").toBeLessThanOrEqual(
+            commentBox.y,
+          );
+          expect(
+            commentBox.y + commentBox.height,
+            "comment box bottom",
+          ).toBeLessThanOrEqual(visibleHeight);
+        }).toPass({ timeout: 5_000 });
+
+      await target.evaluate((element) =>
+        element.scrollIntoView({ block: "center" }),
+      );
+      await selectRichText(page, text);
+      await page.getByTestId("selection-menu-action-comment").click();
+      await expect(page.getByTestId("comment-banner-c1-editor")).toBeFocused();
+
+      await page.evaluate((height) => {
+        const viewport = window.visualViewport;
+        if (!viewport) throw new Error("No visual viewport");
+        Object.assign(viewport, { height });
+        viewport.dispatchEvent(new Event("resize"));
+      }, visibleHeight);
+      await expectAboveBox(target);
+
+      // Long enough that the box reaches its full height.
+      for (let line = 1; line <= 15; line += 1) {
+        await page.keyboard.type(`Line ${line}`);
+        await page.keyboard.press("Enter");
+      }
+      await expectAboveBox(target);
+      await expect(
+        page.getByTestId("comment-banner-c1-action-save"),
+      ).toBeInViewport({ ratio: 1 });
+
+      // The rest of the document can still be read while writing.
+      await page.mouse.move(200, 60);
+      await page.mouse.wheel(0, 100_000);
+      await expectAboveBox(lastLine);
+    });
+  }
 
   test("renders a comment thread and saves a reply @smoke", async ({
     page,
