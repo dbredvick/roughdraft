@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { RfmReviewItem } from "@roughdraft/rfm";
 import type { HtmlFeedbackItem } from "./html-review.js";
 
-export interface ReviewCompletedEventInput {
+interface ReviewCompletedEventDetails {
   documentPath: string;
   projectPath: string;
   relativePath: string;
@@ -14,18 +15,31 @@ export interface ReviewCompletedEventInput {
     unresolved: number;
   };
   overallComment?: string;
-  /** Present for HTML artifacts; Markdown events keep their original shape. */
-  format?: "html-artifact";
-  reviewPath?: string;
-  round?: number;
-  feedback?: HtmlFeedbackItem[];
 }
 
-export interface ReviewCompletedEvent extends ReviewCompletedEventInput {
+interface MarkdownReviewEventInput extends ReviewCompletedEventDetails {
+  format?: undefined;
+  /** What is still open, in document order. */
+  feedback: RfmReviewItem[];
+}
+
+interface HtmlReviewEventInput extends ReviewCompletedEventDetails {
+  format: "html-artifact";
+  reviewPath: string;
+  round?: number;
+  /** The threads that are still open. */
+  feedback: HtmlFeedbackItem[];
+}
+
+export type ReviewCompletedEventInput =
+  | MarkdownReviewEventInput
+  | HtmlReviewEventInput;
+
+export type ReviewCompletedEvent = ReviewCompletedEventInput & {
   type: "review.completed";
   sequence: number;
   createdAt: string;
-}
+};
 
 export interface WaitForReviewEventsOptions {
   documentPath?: string;

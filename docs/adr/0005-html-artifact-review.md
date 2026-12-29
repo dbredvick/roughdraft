@@ -102,7 +102,7 @@ How this is tested:
 
 ### 4. Same handoff as Markdown
 
-Done Reviewing on an artifact emits the same `review.completed` event through `roughdraft open`/`watch` and the MCP watch tool. HTML events add `format: "html-artifact"`, `reviewPath`, and `feedback`: the open threads, each with its `element` (the anchor above, or `null` for the whole page) and replies. Human-readable `roughdraft open` output prints each open comment with its tag, text and selector (a comment on selected words leads with the words; see section 5). The MCP tools accept `.html` paths: pending feedback and the review index read the sidecar; reply and resolve write it.
+Done Reviewing on an artifact emits the same `review.completed` event through `roughdraft open`/`watch` and the MCP watch tool. HTML events add `format: "html-artifact"`, `reviewPath`, and `feedback`: the open threads, each with its `element` (the anchor above, or `null` for the whole page) and replies. Human-readable `roughdraft open` output prints each open comment with its tag, text and selector (a comment on selected words leads with the words; see section 5). Since 2026-12-29 Markdown events carry `feedback` too, as the open items of the review index, and the command prints them the same way. The MCP tools accept `.html` paths: pending feedback and the review index read the sidecar; reply and resolve write it.
 
 ### 5. Comments on selected words (clarification, 2026-12-05)
 

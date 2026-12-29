@@ -1075,6 +1075,68 @@ describe("cli", () => {
     });
   });
 
+  it("prints the open feedback in a Markdown file once the review is done", async () => {
+    const test = createTestDependencies();
+    const documentPath = path.join(projectDir, "draft.md");
+    const details = (id: string, by = "user", extra = "") =>
+      `{id="${id}" by="${by}" at="2026-04-28T12:00:00.000Z"${extra}}`;
+    fs.writeFileSync(
+      documentPath,
+      [
+        `Run {==this\ncommand==}{>>Where?<<}${details("c1")}{>>In the repo.<<}${details("c2", "AI", ' re="c1"')}.`,
+        "",
+        "```ts",
+        "const retries = 3;",
+        "const delay = 500;",
+        "```",
+        "",
+        `{>>Why this delay?<<}${details("c3", "user", ' quote="const" occurrence="2"')}`,
+        "",
+        "```text",
+        `{==example==}{>>Not feedback<<}${details("c9")}`,
+        "```",
+        "",
+        `Then {~~wait~>stop~~}${details("s1")}{++ now++}${details("s2")}{-- please--}${details("s3")}.`,
+        "",
+        `{==Settled==}{>>Done?<<}${details("c4", "user", ' status="resolved"')}.`,
+        "",
+      ].join("\n"),
+    );
+    const { server } = await ensureServerRunning(test.deps, { projectDir });
+    await fetch(`${server.url}/api/review-events`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        projectPath: projectDir,
+        path: "draft.md",
+        overallComment: "Nearly there.",
+      }),
+    });
+
+    const exitCode = await runCli(
+      ["watch", documentPath, "--replay", "--timeout", "2"],
+      test.deps,
+    );
+
+    expect(exitCode).toBe(0);
+    expect(test.logs.slice(test.logs.indexOf("Open feedback:"))).toEqual([
+      "Open feedback:",
+      'c1  "this command" (line 2)',
+      "    user: Where?",
+      "    AI: In the repo.",
+      'c3  "const" (line 6)',
+      "    user: Why this delay?",
+      "s1  line 15",
+      '    user: replace "wait" with "stop"',
+      "s2  line 15",
+      '    user: add " now"',
+      "s3  line 15",
+      '    user: delete " please"',
+      "c10  whole document",
+      "    user: Nearly there.",
+    ]);
+  });
+
   it("opens an HTML artifact and prints its pinned comments after Done Reviewing", async () => {
     const test = createTestDependencies();
     const artifactPath = path.join(projectDir, "report.html");

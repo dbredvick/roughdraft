@@ -592,6 +592,37 @@ describe("extractRoughdraftReviewIndex", () => {
     const fence = (code: string, language = "ts") =>
       `\`\`\`${language}\n${code}\n\`\`\`\n`;
 
+    it.each([
+      ["a backtick fence", "```", "```"],
+      ["a tilde fence", "~~~", "~~~"],
+    ])("moves the listed comment, not an example with its id in %s", (_, open, close) => {
+      const example = `${open}markdown\n${mark("c1")}\n${close}\n\n`;
+
+      const moved = moveCommentOutOfCode(
+        `${example}${fence(`${mark("c1")}(b);`)}`,
+        "c1",
+      );
+
+      expect(moved.startsWith(`${example}${fence("open(b);")}`)).toBe(true);
+      expect(extractRoughdraftReviewIndex(moved).items).toMatchObject([
+        { id: "c1", text: "Why c1?", anchorText: "open", anchorLine: 6 },
+      ]);
+    });
+
+    it("moves the listed comment, not an example with its id in the same fence", () => {
+      const example = "// {==word==}{>>Example<<}{#c1}\n";
+
+      const moved = moveCommentOutOfCode(
+        fence(`${example}${mark("c1")}(b);`),
+        "c1",
+      );
+
+      expect(moved.startsWith(fence(`${example}open(b);`))).toBe(true);
+      expect(extractRoughdraftReviewIndex(moved).items).toMatchObject([
+        { id: "c1", text: "Why c1?", anchorText: "open" },
+      ]);
+    });
+
     it("is listed for the reader, and isn't feedback", () => {
       const markdown = fence(`open(a);\n${mark("c1")}(b);`);
 

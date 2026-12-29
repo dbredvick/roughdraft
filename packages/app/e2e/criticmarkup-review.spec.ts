@@ -13,6 +13,8 @@ import {
   writeProjectFile,
 } from "./helpers";
 
+const apiPort = Number(process.env.API_PORT ?? 4317);
+
 test.describe("CriticMarkup review flows", () => {
   let projectDir: string;
 
@@ -500,6 +502,32 @@ test.describe("CriticMarkup review flows", () => {
         ],
       });
 
+    // The command an agent waits on prints it when the review is sent.
+    const stateFile = writeProjectFile(
+      projectDir,
+      "server.json",
+      JSON.stringify({
+        port: apiPort,
+        pid: process.pid,
+        startedAt: at,
+        url: `http://127.0.0.1:${apiPort}`,
+      }),
+    );
+    const printed: string[] = [];
+    const waiting = runCli(["watch", filePath, "--timeout", "15"], {
+      env: { ...process.env, ROUGHDRAFT_STATE_FILE: stateFile },
+      log: (message) => printed.push(message),
+      spawnServerProcess: () => Promise.reject(new Error("No server to reuse")),
+    });
+    await expect(page.getByTestId("review-handoff-button")).toBeVisible();
+    await page.getByTestId("review-handoff-button").click();
+    expect(await waiting).toBe(0);
+    expect(printed.join("\n")).toContain(
+      'Open feedback:\nc1  "const" (line 4)\n    user: Why const?',
+    );
+    expect(printed.join("\n")).not.toContain("example");
+    expect(readProjectFile(projectDir, "code-comment.md")).toBe(saved);
+
     // The agent's answer shows up on the code without a reload.
     await runCli(["reply", filePath, "c1", "It never changes."]);
     const thread = page.getByTestId("comment-thread-c1");
@@ -523,7 +551,9 @@ test.describe("CriticMarkup review flows", () => {
   }) => {
     const oldComment = `{==const==}{>>Why const?<<}{id="c1" by="user" at="${at}"}`;
     const example = `\`\`\`text\n{==word==}{>>Your comment<<}{id="c2" by="user" at="${at}"}\n\`\`\``;
-    const source = `# Guide\n\n\`\`\`ts\n${oldComment} limit = 5;\n\`\`\`\n\nWrite comments like this:\n\n${example}\n`;
+    // Markdown examples are never offered, even one that shares an id.
+    const sameId = `\`\`\`markdown\n{==example==}{>>Example only<<}{id="c1" by="user" at="${at}"}\n\`\`\``;
+    const source = `# Guide\n\n${sameId}\n\n\`\`\`ts\n${oldComment} limit = 5;\n\`\`\`\n\nWrite comments like this:\n\n${example}\n`;
     const filePath = writeProjectFile(projectDir, "guide.md", source);
     const read = () => readProjectFile(projectDir, "guide.md");
 
@@ -531,6 +561,7 @@ test.describe("CriticMarkup review flows", () => {
     const notice = page.getByTestId("comments-in-code");
     await expect(notice).toContainText("Why const?");
     await expect(notice).toContainText("Your comment");
+    await expect(notice).not.toContainText("Example only");
     await expect(page.getByTestId("document-review-rail")).toBeHidden();
 
     // Moving reloads the document, so it waits for a comment being written.
@@ -556,6 +587,7 @@ test.describe("CriticMarkup review flows", () => {
     );
     await expect.poll(read).toContain("```ts\nconst limit = 5;\n```");
     expect(read()).toContain(example);
+    expect(read()).toContain(sameId);
     expect(read()).toContain("# Guide {++to comments++}");
     expect(extractRoughdraftReviewIndex(read()).items).toMatchObject([
       { id: "s1", kind: "suggestion" },

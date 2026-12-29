@@ -144,6 +144,9 @@ interface SourcedComment extends ParsedComment {
   source: string;
 }
 
+/** A comment and any replies written right after it. */
+type CommentRun = [SourcedComment, ...SourcedComment[]];
+
 interface ParsedSuggestion {
   suggestionKind: RfmSuggestionKind;
   text: string;
@@ -705,7 +708,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
 }
 
 /** The comment or suggestion a thread starts from. */
-function findThreadRoot(
+export function findThreadRoot(
   item: RfmReviewItem,
   items: RfmReviewItem[],
 ): RfmReviewItem {
@@ -974,7 +977,14 @@ const noCommentsInCode: CommentInCode[] = [];
 export function findCommentsInCode(markdown: string): CommentInCode[] {
   if (!markdown.includes("==}{>>")) return noCommentsInCode;
 
-  const endmatter = parseRoughdraftEndmatter(markdown);
+  return locateCommentsInCode(markdown).map(({ comment }) => comment);
+}
+
+/** The comments the reader may move, and exactly where each one is written. */
+function locateCommentsInCode(
+  markdown: string,
+  endmatter = parseRoughdraftEndmatter(markdown),
+): Array<{ comment: CommentInCode; block: CodeBlock; offset: number }> {
   const isComplete = (comment: ParsedComment) => {
     const attrs = hydrateMetadataAttrs(comment.metadata, endmatter, "comment");
     return requiredMetadataAttributes.every((name) => attrs.get(name));
@@ -988,25 +998,28 @@ export function findCommentsInCode(markdown: string): CommentInCode[] {
       markdown.slice(block.start, block.end),
       (run) => run.every(isComplete),
     );
-    return comments.map(({ start, end, run }) => {
-      const ids = run.map(commentId);
-      return {
-        id: ids[0] ?? "",
-        ids,
-        text: run[0]?.content ?? "",
+    return comments.map(({ start, end, run: [root, ...replies] }) => ({
+      comment: {
+        id: commentId(root),
+        ids: [root, ...replies].map(commentId),
+        text: root.content,
         code: code.slice(start, end),
-      };
-    });
+      },
+      block,
+      offset: root.offset,
+    }));
   });
 
   const uses = new Map<string, number>();
   for (const id of [
     ...extractRoughdraftReviewIndex(markdown).items.map((item) => item.id),
-    ...found.flatMap(({ ids }) => ids),
+    ...found.flatMap(({ comment }) => comment.ids),
   ]) {
     uses.set(id, (uses.get(id) ?? 0) + 1);
   }
-  return found.filter(({ ids }) => ids.every((id) => uses.get(id) === 1));
+  return found.filter(({ comment }) =>
+    comment.ids.every((id) => uses.get(id) === 1),
+  );
 }
 
 function commentId(comment: ParsedComment): string {
@@ -1018,70 +1031,65 @@ function commentId(comment: ParsedComment): string {
  * agents read it. Only do this when the reader has said it is a comment.
  */
 export function moveCommentOutOfCode(markdown: string, id: string): string {
-  if (!findCommentsInCode(markdown).some((comment) => comment.id === id)) {
-    return markdown;
-  }
-
   const endmatter = parseRoughdraftEndmatter(markdown);
-  for (const block of findCodeBlocks(
-    markdown,
-    endmatter.offset ?? markdown.length,
-  )) {
-    const { code, comments } = separateCommentsFromCode(
-      markdown.slice(block.start, block.end),
-      ([root]) => root !== undefined && commentId(root) === id,
-    );
-    const [comment] = comments;
-    const [root, ...replies] = comment?.run ?? [];
-    if (!comment || !root) continue;
+  // An example may use the same id, so go by where the comment is written.
+  const located = locateCommentsInCode(markdown, endmatter).find(
+    ({ comment }) => comment.id === id,
+  );
+  if (!located) return markdown;
 
-    const quote = createCodeQuote(code, comment.start, comment.end);
-    const isReference = root.metadata?.kind === "reference";
-    const details = isReference
-      ? `{#${id}}`
-      : serializeMetadataAttributes({
-          ...Object.fromEntries(root.metadata?.attrs ?? []),
+  const { block, offset } = located;
+  const { code, comments } = separateCommentsFromCode(
+    markdown.slice(block.start, block.end),
+    ([root]) => root.offset === offset,
+  );
+  const [comment] = comments;
+  if (!comment) return markdown;
+
+  const [root, ...replies] = comment.run;
+  const quote = createCodeQuote(code, comment.start, comment.end);
+  const isReference = root.metadata?.kind === "reference";
+  const details = isReference
+    ? `{#${id}}`
+    : serializeMetadataAttributes({
+        ...Object.fromEntries(root.metadata?.attrs ?? []),
+        ...quote,
+      });
+  const closingLine = markdown.slice(block.end, block.afterOffset);
+  const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const indent = closingLine.match(/^[ \t>]*/)?.[0] ?? "";
+  const blankLine = `${indent.trimEnd()}${lineBreak}`;
+  const rest = markdown.slice(block.afterOffset);
+  const moved = [
+    markdown.slice(0, block.start),
+    code,
+    closingLine.replace(/\r?\n$/, ""),
+    lineBreak,
+    blankLine,
+    `${indent}{>>${root.content}<<}${details}`,
+    ...replies.map((reply) => reply.source),
+    lineBreak,
+    // Text right below would otherwise join the comment's paragraph.
+    /^[ \t>]*[^\s>]/.test(rest) ? blankLine : "",
+    rest,
+  ].join("");
+
+  return isReference
+    ? writeRoughdraftEndmatter(moved, {
+        comments: new Map(endmatter.comments).set(id, {
+          ...endmatter.comments.get(id),
           ...quote,
-        });
-    const closingLine = markdown.slice(block.end, block.afterOffset);
-    const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
-    const indent = closingLine.match(/^[ \t>]*/)?.[0] ?? "";
-    const blankLine = `${indent.trimEnd()}${lineBreak}`;
-    const rest = markdown.slice(block.afterOffset);
-    const moved = [
-      markdown.slice(0, block.start),
-      code,
-      closingLine.replace(/\r?\n$/, ""),
-      lineBreak,
-      blankLine,
-      `${indent}{>>${root.content}<<}${details}`,
-      ...replies.map((reply) => reply.source),
-      lineBreak,
-      // Text right below would otherwise join the comment's paragraph.
-      /^[ \t>]*[^\s>]/.test(rest) ? blankLine : "",
-      rest,
-    ].join("");
-
-    return isReference
-      ? writeRoughdraftEndmatter(moved, {
-          comments: new Map(endmatter.comments).set(id, {
-            ...endmatter.comments.get(id),
-            ...quote,
-          }),
-          suggestions: endmatter.suggestions,
-        })
-      : moved;
-  }
-
-  return markdown;
+        }),
+        suggestions: endmatter.suggestions,
+      })
+    : moved;
 }
 
 function separateCommentsFromCode(
   source: string,
-  isComment: (run: ParsedComment[]) => boolean,
+  isComment: (run: CommentRun) => boolean,
 ) {
-  const comments: Array<{ start: number; end: number; run: SourcedComment[] }> =
-    [];
+  const comments: Array<{ start: number; end: number; run: CommentRun }> = [];
   let code = "";
   let offset = 0;
 
@@ -1090,11 +1098,14 @@ function separateCommentsFromCode(
     const close = open === -1 ? -1 : source.indexOf("==}", open + 3);
     if (close === -1) break;
 
-    const run = parseCommentRun(source, close + 3).map((comment) => ({
-      ...comment,
-      source: source.slice(comment.offset, comment.endOffset),
-    }));
-    if (run.length === 0 || !isComment(run)) {
+    const [root, ...replies] = parseCommentRun(source, close + 3).map(
+      (comment) => ({
+        ...comment,
+        source: source.slice(comment.offset, comment.endOffset),
+      }),
+    );
+    const run: CommentRun | null = root ? [root, ...replies] : null;
+    if (!run || !isComment(run)) {
       code += source.slice(offset, open + 3);
       offset = open + 3;
       continue;
