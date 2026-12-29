@@ -132,13 +132,51 @@ test.describe("CriticMarkup review flows", () => {
     });
   });
 
-  test("dragging selected text suggests both ends of the move @smoke", async ({
-    page,
-  }) => {
-    const source = "Move this word.\n\nPut it here.\n";
-    const path = writeProjectFile(projectDir, "move.md", source);
-    await openMarkdownFile(page, path, "rich-text");
-    const to = await richTextPoint(page, "here");
+  for (const gesture of ["paste", "drop"] as const) {
+    test(`blocks attachment ${gesture} before upload in Suggesting @smoke`, async ({
+      page,
+    }) => {
+      const source = "Ask before changing it.\n";
+      const path = writeProjectFile(projectDir, "attachment.md", source);
+      await openMarkdownFile(page, path);
+      const point = await selectRichText(page, "changing");
+      const uploads: string[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/assets")
+          uploads.push(request.method());
+      });
+      await richTextEditor(page).evaluate(
+        (editor, { gesture, point }) => {
+          const data = new DataTransfer();
+          const options = { bubbles: true, cancelable: true };
+          data.items.add(
+            new File(["image"], "shot.png", { type: "image/png" }),
+          );
+          editor.dispatchEvent(
+            gesture === "paste"
+              ? new ClipboardEvent("paste", { ...options, clipboardData: data })
+              : new DragEvent("drop", {
+                  ...options,
+                  dataTransfer: data,
+                  clientX: point.x,
+                  clientY: point.y,
+                }),
+          );
+        },
+        { gesture, point },
+      );
+      const hint = page.getByTestId("attachment-suggestion-hint");
+      await expect(hint).toBeVisible();
+      await expect(hint).toContainText(/switch to editing/i);
+      expect(uploads).toEqual([]);
+      expect(await page.evaluate(() => getSelection()?.toString())).toBe(
+        "changing",
+      );
+      expect(readProjectFile(projectDir, "attachment.md")).toBe(source);
+    });
+  }
+
+  async function dragWord(page: Page, to: { x: number; y: number }) {
     const from = await selectRichText(page, "word");
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
@@ -146,6 +184,15 @@ test.describe("CriticMarkup review flows", () => {
     await page.waitForTimeout(300);
     await page.mouse.move(to.x, to.y, { steps: 5 });
     await page.mouse.up();
+  }
+
+  test("dragging selected text suggests both ends of the move @smoke", async ({
+    page,
+  }) => {
+    const source = "Move this word.\n\nPut it here.\n";
+    const path = writeProjectFile(projectDir, "move.md", source);
+    await openMarkdownFile(page, path, "rich-text");
+    await dragWord(page, await richTextPoint(page, "here"));
     const read = () => readProjectFile(projectDir, "move.md");
     await expect.poll(read).not.toBe(source);
     logE2eEvent("drag.saved", {
@@ -159,6 +206,36 @@ test.describe("CriticMarkup review flows", () => {
     expect(suggestions[0].id).not.toBe(suggestions[1].id);
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(read).toBe(source);
+  });
+
+  test("dragging beside an addition keeps it independently reviewable @smoke", async ({
+    page,
+  }) => {
+    // Opening the review rail normally slides the drop target sideways.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const original = '{++key++}{id="s1" by="AI" at="2026-04-23T18:00:00.000Z"}';
+    const source = `Move this word.\n\nA ${original}\n`;
+    const path = writeProjectFile(projectDir, "move.md", source);
+    await openMarkdownFile(page, path, "rich-text");
+    await expect(
+      page.getByTestId("comment-rail-s1-action-reject"),
+    ).toBeVisible();
+    const to = await richTextEditor(page)
+      .locator('[data-critic-change-id="s1"]')
+      .evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { x: rect.right + 10, y: rect.top + rect.height / 2 };
+      });
+    await dragWord(page, to);
+    const read = () => readProjectFile(projectDir, "move.md");
+    await expect.poll(read).not.toBe(source);
+    expect(read()).toContain(`${original}{++word++}`);
+    const changes = extractRoughdraftReviewIndex(read()).items;
+    expect(changes).toHaveLength(3);
+    await page
+      .getByTestId(`comment-rail-${changes[2].id}-action-reject`)
+      .click();
+    await expect.poll(read).toContain(`A ${original}\n`);
   });
 
   test("answers, resolves and reopens a whole-document comment in a narrow window @smoke", async ({

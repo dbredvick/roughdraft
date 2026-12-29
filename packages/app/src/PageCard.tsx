@@ -47,7 +47,7 @@ import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
-import { CodeSuggestionHint } from "./CodeSuggestionHint";
+import { SuggestionHint, type SuggestionHintTarget } from "./SuggestionHint";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
   MarkdownFileConflictError,
@@ -474,10 +474,24 @@ function suggestInput(
     }
   }
 
+  insertSuggestedContent(
+    tr,
+    position,
+    nodes,
+    mark ?? getReusableSuggestionInputMark(doc, position),
+  );
+}
+
+function insertSuggestedContent(
+  tr: Transaction,
+  position: number,
+  nodes: ProseMirrorNode[],
+  mark?: ProseMirrorMark | null,
+) {
+  const { doc } = tr;
   const inputMark =
     mark ??
-    getReusableSuggestionInputMark(doc, position) ??
-    criticMark.create(
+    doc.type.schema.marks.criticChange.create(
       createCriticChange("addition", undefined, {
         existingChanges: getDocumentCriticChanges(doc),
       }),
@@ -770,11 +784,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     string | null
   >(null);
   const [newCommentDraftIds, setNewCommentDraftIds] = useState<string[]>([]);
-  const [showCodeSuggestionHint, setShowCodeSuggestionHint] = useState(false);
-  const hideCodeSuggestionHint = useCallback(
-    () => setShowCodeSuggestionHint(false),
-    [],
-  );
+  const [suggestionHint, setSuggestionHint] =
+    useState<SuggestionHintTarget | null>(null);
+  const hideSuggestionHint = useCallback(() => setSuggestionHint(null), []);
 
   const resolveFileUrl = useCallback(
     (path: string) => backend.resolveFileUrl(path),
@@ -812,6 +824,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
   useEffect(() => {
     interactionModeRef.current = interactionMode;
+    setSuggestionHint(null);
   }, [interactionMode]);
 
   useEffect(() => {
@@ -839,6 +852,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const assets = await Promise.all(
         files.map((file) => backend.saveAsset(file)),
       );
+      if (currentEditor.isDestroyed || interactionModeRef.current !== "editing")
+        return;
       const markdown = assets
         .map((asset, index) => {
           const file = files[index];
@@ -862,6 +877,16 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     },
     [backend, resolveFileUrl, resolveLinkUrl],
   );
+
+  function handleAttachments(files: FileList | undefined, position?: number) {
+    if (!files?.length) return false;
+    if (interactionModeRef.current === "suggesting") {
+      setSuggestionHint({ kind: "attachment", position });
+    } else if (interactionModeRef.current === "editing") {
+      void insertFiles(Array.from(files));
+    }
+    return true;
+  }
 
   const refreshCriticChanges = useCallback(() => {
     if (criticChangeFrameRef.current != null) {
@@ -918,68 +943,52 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           },
         },
         handleDrop: (view, event, slice, moved) => {
-          if (interactionModeRef.current === "suggesting") {
-            const { doc, selection } = view.state;
-            const target = view.posAtCoords({
-              left: event.clientX,
-              top: event.clientY,
-            })?.pos;
-            if (target === undefined) return true;
-            const dropsInCode = touchesCode(doc, { from: target, to: target });
-            if (dropsInCode || (moved && touchesCode(doc, selection))) {
-              event.preventDefault();
-              // The hint opens at the cursor, so bring it to the code.
-              if (dropsInCode) {
-                view.dispatch(
-                  view.state.tr.setSelection(TextSelection.create(doc, target)),
-                );
-              }
-              view.focus();
-              setShowCodeSuggestionHint(true);
-              return true;
-            }
+          const target = view.posAtCoords({
+            left: event.clientX,
+            top: event.clientY,
+          })?.pos;
+          if (handleAttachments(event.dataTransfer?.files, target)) return true;
+          if (interactionModeRef.current !== "suggesting") return false;
+          if (target === undefined) return true;
 
-            if (!event.dataTransfer?.files.length) {
-              // A move is a cut and paste in one undoable transaction.
-              if (moved && target >= selection.from && target <= selection.to)
-                return true;
-              const pasted = getPastedContent(slice);
-              if (!pasted.length || !doc.resolve(target).parent.inlineContent)
-                return true;
-              const tr = view.state.tr;
-              if (moved) suggestDeletion(tr, selection.from, selection.to);
-              const position = tr.mapping.map(target);
-              suggestInput(tr, position, position, pasted);
-              view.dispatch(tr.scrollIntoView());
-              view.focus();
-              return true;
+          const { doc, selection } = view.state;
+          const dropsInCode = touchesCode(doc, { from: target, to: target });
+          if (dropsInCode || (moved && touchesCode(doc, selection))) {
+            event.preventDefault();
+            // The hint opens at the cursor, so bring it to the code.
+            if (dropsInCode) {
+              view.dispatch(
+                view.state.tr.setSelection(TextSelection.create(doc, target)),
+              );
             }
+            view.focus();
+            setSuggestionHint({ kind: "code" });
+            return true;
           }
 
-          const files = Array.from(event.dataTransfer?.files ?? []);
-          if (files.length === 0) return false;
-          event.preventDefault();
-          void insertFiles(files);
+          // A move is a cut and paste in one undoable transaction.
+          if (moved && target >= selection.from && target <= selection.to)
+            return true;
+          const pasted = getPastedContent(slice);
+          if (!pasted.length || !doc.resolve(target).parent.inlineContent)
+            return true;
+          const tr = view.state.tr;
+          if (moved) suggestDeletion(tr, selection.from, selection.to);
+          const position = tr.mapping.map(target);
+          // A drop stays independently reviewable even beside another addition.
+          insertSuggestedContent(tr, position, pasted);
+          view.dispatch(tr.scrollIntoView());
+          view.focus();
           return true;
         },
         handlePaste: (view, event, slice) => {
-          if (
-            interactionModeRef.current === "suggesting" &&
-            touchesCode(view.state.doc, view.state.selection)
-          ) {
-            event.preventDefault();
-            setShowCodeSuggestionHint(true);
-            return true;
-          }
-
-          const files = Array.from(event.clipboardData?.files ?? []);
-          if (files.length > 0) {
-            event.preventDefault();
-            void insertFiles(files);
-            return true;
-          }
-
+          if (handleAttachments(event.clipboardData?.files)) return true;
           if (interactionModeRef.current !== "suggesting") return false;
+          if (touchesCode(view.state.doc, view.state.selection)) {
+            event.preventDefault();
+            setSuggestionHint({ kind: "code" });
+            return true;
+          }
 
           const text = event.clipboardData?.getData("text/plain");
           const isFromEditor = event.clipboardData
@@ -1920,10 +1929,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                   <EditorContent editor={editor} />
                 </div>
               </EditorContextMenu>
-              {editor && showCodeSuggestionHint ? (
-                <CodeSuggestionHint
+              {editor && suggestionHint ? (
+                <SuggestionHint
+                  {...suggestionHint}
                   editor={editor}
-                  onClose={hideCodeSuggestionHint}
+                  onClose={hideSuggestionHint}
                 />
               ) : null}
             </div>

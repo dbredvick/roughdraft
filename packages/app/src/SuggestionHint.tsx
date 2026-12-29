@@ -2,16 +2,22 @@ import type { Editor } from "@tiptap/core";
 import { useCallback, useEffect } from "react";
 import { Popover, PopoverContent } from "./components/ui/popover";
 
-interface CodeSuggestionHintProps {
+export interface SuggestionHintTarget {
+  kind: "code" | "attachment";
+  position?: number;
+}
+
+interface SuggestionHintProps extends SuggestionHintTarget {
   editor: Editor;
   onClose: () => void;
 }
 
-/** Says why an edit to code did nothing in Suggesting mode, beside the cursor. */
-export function CodeSuggestionHint({
+export function SuggestionHint({
   editor,
+  kind,
+  position,
   onClose,
-}: CodeSuggestionHintProps) {
+}: SuggestionHintProps) {
   useEffect(() => {
     editor.on("selectionUpdate", onClose);
     return () => {
@@ -24,12 +30,12 @@ export function CodeSuggestionHint({
       contextElement: editor.view.dom,
       getBoundingClientRect: () => {
         const { left, top, bottom } = editor.view.coordsAtPos(
-          editor.state.selection.to,
+          position ?? editor.state.selection.to,
         );
         return new DOMRect(left, top, 0, bottom - top);
       },
     }),
-    [editor],
+    [editor, position],
   );
 
   return (
@@ -39,13 +45,18 @@ export function CodeSuggestionHint({
         align="center"
         initialFocus={false}
         finalFocus={false}
-        aria-label="Suggestions in code"
-        data-testid="code-suggestion-hint"
+        aria-label={
+          kind === "code"
+            ? "Suggestions in code"
+            : "Attachments in Suggesting mode"
+        }
+        data-testid={`${kind}-suggestion-hint`}
         className="px-4 py-3 text-[13px] leading-5"
       >
         <p role="status">
-          Suggestions don't work inside code. Select the part you mean and
-          comment on it, or switch to Editing to change it yourself.
+          {kind === "attachment"
+            ? "Attachments can’t be suggested. Switch to Editing to add a file or image."
+            : "Suggestions don't work inside code. Select the part you mean and comment on it, or switch to Editing to change it yourself."}
         </p>
       </PopoverContent>
     </Popover>
