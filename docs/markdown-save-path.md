@@ -2,7 +2,7 @@
 
 December 29, 2026
 
-**The save path now leaves untouched text alone, byte for byte, proven on 745 real files.** Each was opened, commented on in one place, changed by one word in another, and saved. With those two taken back out, every file matched its original. Before this change, the same review altered other text in 19 of them, including four project READMEs. The structural change was worth making, but it was smaller than a rewrite: most of the design was already there and gave up too easily. One queued follow-up can be dropped, and new Markdown shapes go in the list at the end of this page, not on the Board.
+**The save path now leaves untouched text alone, byte for byte, proven on 745 real files.** Each was opened, commented on in one place, changed by one word in another, and saved. With those two taken back out, every file matched its original. Before this change, the same review altered other text in 19 of them, including four project READMEs. The structural change was worth making, but it was smaller than a rewrite: most of the design was already there and gave up too easily. No follow-ups are left to cancel: all but one landed while this was being built, and that one is in review (#53). New Markdown shapes go in the list at the end of this page, not on the Board.
 
 ## 1. What the bugs had in common
 
@@ -61,9 +61,7 @@ Saves are faster too. In the slowest file, one save went from 25 seconds to 3 in
 
 Less code went away than hoped. The fallback's special cases for trailing paragraphs, unequal block counts, blank-line separators and step-by-step loss of formatting are gone. The rest of `markdown.ts` stays: it decides what a reader sees, and what survives inside a block they edit.
 
-## Follow-ups
-
-**Drop:** *Keep a suggestion in one piece when someone types inside struck-out text or replaces text across a line break*. The document's text is safe. What goes wrong is that one suggestion is stored in two pieces, and `roughdraft doctor` reports the repeated id. It was found by a probe and by reading the code, not by a reader.
+## What is left
 
 ### One decision for Drew: comments on part of a code span, link or bold text
 
@@ -90,7 +88,7 @@ These still change more than the edit. Some of them reach the lines right next t
 - Deleting an item can move a line break in the item after it (2 of 754 files).
 - Commenting on or editing part of a bare web address turns it into `[address](address)` (2 of 756 files, for an edit). In a table, or after a wrapped line, the lines around it are reformatted as well.
 - Adding a paragraph right beside a comment that covers several paragraphs can reformat the paragraphs it covers (2 of 685 files).
-- Adding a paragraph right above a list with no blank line before it, and editing that list too, rewrites the line above in the editor's style (`*Impact:*` becomes `_Impact:_`).
+- Adding a paragraph right above a list with no blank line before it, and editing that list too, rewrites the lines around it in the editor's style: spacing changes, and `*Impact:*` becomes `_Impact:_` (4 of 757 files, spacing only).
 - In a web page saved as `.md`, or code pasted without a fence, a single block can be hundreds of lines. An edit in it can rewrite all of them, and a web page loses its tags.
 - A file that mixes Windows and Unix line endings still goes through the whole-file comparison.
 - Deleting a paragraph between two indented code blocks turns them into fenced ones (3 of 754 files). That one is right: they would become a single block otherwise.
