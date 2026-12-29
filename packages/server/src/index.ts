@@ -37,7 +37,11 @@ import {
   resolveBindHosts,
 } from "./network.js";
 import { serveLiveEvents } from "./live-events.js";
-import { updateMarkdownFile, withMarkdownFileLock } from "./markdown-review.js";
+import {
+  openMarkdownFeedback,
+  updateMarkdownFile,
+  withMarkdownFileLock,
+} from "./markdown-review.js";
 import { ReviewEventQueue } from "./review-events.js";
 import { resolveUpdateStatus } from "./update-status.js";
 
@@ -195,6 +199,16 @@ function fileVersionFromFile(filePath: string): string {
   const content = fs.readFileSync(filePath);
   const stats = fs.statSync(filePath);
   return fileVersionFromContent(stats, content);
+}
+
+/** The file's version, or null if it is gone, even if it went mid-read. */
+function fileVersionIfPresent(filePath: string): string | null {
+  try {
+    return fileVersionFromFile(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 function normalizeOverallComment(input: unknown): string | undefined {
@@ -655,19 +669,27 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     res.flushHeaders?.();
     res.write("retry: 1000\n\n");
 
+    let reportedMissing = false;
     const sendChange = (stats: fs.Stats) => {
-      const exists = stats.nlink > 0;
+      const version =
+        stats.nlink > 0 ? fileVersionIfPresent(absolutePath) : null;
+      const exists = version !== null;
+      // A file that went mid-read is seen as gone again by the next poll.
+      if (!exists && reportedMissing) return;
+      reportedMissing = !exists;
       res.write(
         `event: change\ndata: ${JSON.stringify({
           path: relativePath,
           exists,
-          version: exists ? fileVersionFromFile(absolutePath) : null,
+          version,
         })}\n\n`,
       );
     };
 
     const listener = (current: fs.Stats, previous: fs.Stats) => {
+      // A file moved away and back looks unchanged, but its return is news.
       if (
+        !reportedMissing &&
         current.mtimeMs === previous.mtimeMs &&
         current.size === previous.size &&
         current.nlink === previous.nlink
@@ -818,6 +840,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       version: fileVersionFromFile(target.absolutePath),
       summary: index.summary,
       overallComment,
+      feedback: openMarkdownFeedback(index),
     });
 
     res.status(201).json(result);
@@ -873,9 +896,9 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       clearInterval(keepAlive);
       res.end(JSON.stringify(result));
       if (!(await flushed)) return false;
-      const round = result.events.at(-1)?.round;
-      if (round !== undefined) {
-        markHtmlReviewReceived(target.absolutePath, round);
+      const review = result.events.at(-1);
+      if (review?.format === "html-artifact" && review.round !== undefined) {
+        markHtmlReviewReceived(target.absolutePath, review.round);
       }
       return result.events.length > 0;
     };

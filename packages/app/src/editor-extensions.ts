@@ -793,7 +793,9 @@ const MarkdownCode = Code.extend({
 });
 
 const MarkdownCodeBlock = CodeBlock.extend({
-  marks: "commentRef criticChange",
+  // Markup in a fence is literal, so a suggestion in code could not be saved
+  // where agents read it. A comment is saved below the code instead.
+  marks: "commentRef",
 
   addKeyboardShortcuts() {
     const shortcuts = this.parent?.();

@@ -11,6 +11,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommentDock } from "./CommentDock";
 import { CommentEditorList } from "./CommentEditorList";
 import {
+  type CommentInCode,
+  findCommentsInCode,
+  moveCommentOutOfCode,
+} from "../../rfm/src/index";
+import {
   type CriticChangeAttrs,
   type CriticComment,
   createCriticChange,
@@ -46,6 +51,7 @@ import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
+import { CommentsInCodeNotice } from "./CommentsInCodeNotice";
 import { SuggestionHint, type SuggestionHintTarget } from "./SuggestionHint";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
@@ -139,6 +145,10 @@ interface RichTextEditorSurfaceProps {
   backend: StorageBackend;
   onEditorReady?: (editor: Editor | null) => void;
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
+  commentsInCode: CommentInCode[];
+  showCommentsInCode: boolean;
+  onMoveCommentOutOfCode: (commentId: string) => void;
+  onDismissCommentsInCode: () => void;
 }
 
 interface CodeEditorSurfaceProps {
@@ -613,6 +623,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   backend,
   onEditorReady,
   onCommentRailPresenceChange,
+  commentsInCode,
+  showCommentsInCode,
+  onMoveCommentOutOfCode,
+  onDismissCommentsInCode,
 }: RichTextEditorSurfaceProps) {
   const editorRef = useRef<Editor | null>(null);
   const criticChangeFrameRef = useRef<number | null>(null);
@@ -692,6 +706,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   useEffect(() => {
     onCommentRailPresenceChange?.(hasReviewRail);
   }, [hasReviewRail, onCommentRailPresenceChange]);
+
+  /** Comments whose ids a new one can't take, shown in the rail or not. */
+  const getExistingComments = useCallback(
+    () => [
+      ...commentsRef.current.values(),
+      ...commentsInCode.flatMap(({ ids }) => ids.map((id) => ({ id }))),
+    ],
+    [commentsInCode],
+  );
 
   const emitMarkdownChange = useCallback(
     (nextComments = commentsRef.current) => {
@@ -793,6 +816,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
             const { selection } = view.state;
             if (selection.empty) return false;
+            if (touchesCode(view.state.doc, selection)) {
+              event.preventDefault();
+              setSuggestionHint({ kind: "code" });
+              return true;
+            }
 
             event.preventDefault();
             const { dom, text } = view.serializeForClipboard(
@@ -883,6 +911,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         handleTextInput: (view, from, to, text) => {
           if (interactionModeRef.current !== "suggesting") return false;
           if (!text) return false;
+          if (touchesCode(view.state.doc, { from, to })) {
+            setSuggestionHint({ kind: "code" });
+            return true;
+          }
 
           const tr = view.state.tr;
           suggestContent(tr, from, to, [view.state.schema.text(text)]);
@@ -891,6 +923,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         },
         handleKeyDown: (view, event) => {
           if (interactionModeRef.current !== "suggesting") return false;
+
+          if (
+            ["Enter", "Backspace", "Delete"].includes(event.key) &&
+            touchesCode(view.state.doc, view.state.selection)
+          ) {
+            event.preventDefault();
+            setSuggestionHint({ kind: "code" });
+            return true;
+          }
 
           if (event.key === "Enter") {
             event.preventDefault();
@@ -1267,7 +1308,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
     const existingIds = getSelectionCommentIds(currentEditor);
     const comment = createCriticComment(undefined, {
-      existingComments: commentsRef.current.values(),
+      existingComments: getExistingComments(),
     });
     const nextComments = new Map(commentsRef.current);
     nextComments.set(comment.id, comment);
@@ -1294,7 +1335,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     // the same step because a comment on one is shown in its card.
     refreshCriticChangesNow();
     measureLayoutNow();
-  }, [measureLayoutNow, refreshCriticChangesNow]);
+  }, [getExistingComments, measureLayoutNow, refreshCriticChangesNow]);
 
   const handleSuggestDeletion = useCallback(() => {
     const currentEditor = editorRef.current;
@@ -1456,7 +1497,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           parentCommentId: commentId,
         },
         {
-          existingComments: commentsRef.current.values(),
+          existingComments: getExistingComments(),
         },
       );
       if (!isInDocumentThread(commentId, commentsRef.current)) {
@@ -1481,7 +1522,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setPendingFocusCommentId(comment.id);
       measureLayoutNow();
     },
-    [measureLayoutNow],
+    [getExistingComments, measureLayoutNow],
   );
 
   const removeSuggestionComments = useCallback(
@@ -1556,7 +1597,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           parentCommentId: changeId,
         },
         {
-          existingComments: commentsRef.current.values(),
+          existingComments: getExistingComments(),
         },
       );
       suppressNextMarkdownUpdateRef.current = true;
@@ -1584,7 +1625,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       refreshCriticChangesNow();
       measureLayoutNow();
     },
-    [measureLayoutNow, refreshCriticChangesNow],
+    [getExistingComments, measureLayoutNow, refreshCriticChangesNow],
   );
 
   const deleteComment = useCallback(
@@ -1805,6 +1846,18 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         className={documentShellClass}
       >
         <div className={documentMainClass}>
+          {showCommentsInCode && commentsInCode.length > 0 ? (
+            <CommentsInCodeNotice
+              comments={commentsInCode}
+              className={layout === "embedded-demo" ? "hidden" : "mb-4"}
+              hasDraft={
+                draftSuggestion !== null ||
+                [...comments.values()].some(({ content }) => !content.trim())
+              }
+              onMove={onMoveCommentOutOfCode}
+              onDismiss={onDismissCommentsInCode}
+            />
+          ) : null}
           {documentThreads.length > 0 ? (
             <DocumentThreadList
               className={cn(narrowOnlyClass, "mb-4")}
@@ -2036,6 +2089,8 @@ const CodeEditorSurface = memo(function CodeEditorSurface({
   );
 });
 
+const noCommentsInCode: CommentInCode[] = [];
+
 const PageCardEditorSurface = memo(function PageCardEditorSurface({
   page,
   activeDocumentPath,
@@ -2078,6 +2133,17 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     page.content,
   );
   const [richTextSourceVersion, setRichTextSourceVersion] = useState(0);
+  const [commentsInCodeDismissed, setCommentsInCodeDismissed] = useState(false);
+  // Most files have none, and a new empty list would render the editor again
+  // after every save.
+  const commentsInCode = useMemo(() => {
+    const found = findCommentsInCode(markdown);
+    return found.length > 0 ? found : noCommentsInCode;
+  }, [markdown]);
+  const dismissCommentsInCode = useCallback(
+    () => setCommentsInCodeDismissed(true),
+    [],
+  );
 
   const reportDirtyState = useCallback(
     (isDirty: boolean) => {
@@ -2246,6 +2312,16 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     ],
   );
 
+  const handleMoveCommentOutOfCode = useCallback(
+    (commentId: string) => {
+      const nextMarkdown = moveCommentOutOfCode(getMarkdown(), commentId);
+      handleMarkdownChange(nextMarkdown);
+      setRichTextSourceMarkdown(nextMarkdown);
+      setRichTextSourceVersion((current) => current + 1);
+    },
+    [getMarkdown, handleMarkdownChange],
+  );
+
   useEffect(() => {
     const forceResetChanged = forceResetKeyRef.current !== forceResetKey;
     forceResetKeyRef.current = forceResetKey;
@@ -2372,6 +2448,12 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         onCommentRailPresenceChange={onCommentRailPresenceChange}
         backend={backend}
         onEditorReady={onEditorReady}
+        commentsInCode={commentsInCode}
+        showCommentsInCode={
+          !commentsInCodeDismissed && interactionMode !== "viewing"
+        }
+        onMoveCommentOutOfCode={handleMoveCommentOutOfCode}
+        onDismissCommentsInCode={dismissCommentsInCode}
       />
     );
   return (

@@ -145,7 +145,7 @@ If Roughdraft is not running, `roughdraft open` will start it automatically.
 
 After `roughdraft open` opens the document, leave the command running until the user finishes the review. That can take an hour, so run it in a way that outlives your usual command timeout: in Claude Code, `run_in_background` with the longest timeout, which wakes you when it exits; in Codex, keep waiting on the same session. If the wait is cut off anyway, `roughdraft watch <file>` picks it up again.
 
-For Markdown reviews, read the file from disk after the command exits and respond to any CriticMarkup comments or suggested changes. A comment on the whole document has no mark in the text; it is in the YAML at the end of the file. Make the edits, answer each comment with `roughdraft reply file.md c1 "..." --by <your name>`, resolve the ones you fully handled with `roughdraft resolve file.md c1 --summary "..."`, and open the file in Roughdraft again so the user can continue reviewing. Reply before you resolve: a resolved thread takes no replies.
+For Markdown reviews, the command prints the open comments and suggested changes, each with its id and line, when the user finishes. Read the file from disk and respond to them. A comment on the whole document has no mark in the text; it is in the YAML at the end of the file. Make the edits, answer each comment with `roughdraft reply file.md c1 "..." --by <your name>`, resolve the ones you fully handled with `roughdraft resolve file.md c1 --summary "..."`, and open the file in Roughdraft again so the user can continue reviewing. Reply before you resolve: a resolved thread takes no replies.
 
 Use Roughdraft-flavored CriticMarkup when reading or writing inline review feedback in Markdown. The base markers are:
 
@@ -250,7 +250,7 @@ at  ISO timestamp
 re  Parent comment or suggestion id for replies
 ```
 
-CriticMarkup inside fenced code blocks is literal example text. Do not treat it as review feedback.
+CriticMarkup inside fenced code blocks is literal example text. Do not treat it as review feedback. A comment on code sits just below its code block, with the code it's about in `quote`. If that code appears more than once in the block, `occurrence` says which one.
 
 User comments may appear inline in the Markdown file. Suggested insertions, deletions, and substitutions should be interpreted as review feedback unless the user asks you to accept them directly.
 
