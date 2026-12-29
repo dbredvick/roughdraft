@@ -31,6 +31,7 @@ import {
   buildCommentThreads,
   type CriticComment,
   type CriticCommentThread,
+  flattenCommentThreads,
   getResolution,
   isResolved,
 } from "./critic-markup";
@@ -38,6 +39,11 @@ import { cn } from "./lib/utils";
 
 interface CommentEditorListProps {
   comments: CriticComment[];
+  /**
+   * Show only threads holding one of these. The rest of `comments` keep any
+   * half-written text until they're shown again.
+   */
+  visibleCommentIds?: string[];
   /** These comments are about the document, not a passage in it. */
   wholeDocument?: boolean;
   variant?: "banner" | "rail";
@@ -124,6 +130,7 @@ export function WholeDocumentLabel({ className }: { className?: string }) {
 
 export function CommentEditorList({
   comments,
+  visibleCommentIds,
   wholeDocument = false,
   variant = "banner",
   selectedCommentId = null,
@@ -148,7 +155,14 @@ export function CommentEditorList({
   const textareaRefs = useRef(new Map<string, HTMLTextAreaElement>());
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [editingCommentIds, setEditingCommentIds] = useState<string[]>([]);
-  const threads = useMemo(() => buildCommentThreads(comments), [comments]);
+  const allThreads = useMemo(() => buildCommentThreads(comments), [comments]);
+  const threads = visibleCommentIds
+    ? allThreads.filter((thread) =>
+        flattenCommentThreads([thread]).some(({ id }) =>
+          visibleCommentIds.includes(id),
+        ),
+      )
+    : allThreads;
   const commentMap = useMemo(
     () => new Map(comments.map((comment) => [comment.id, comment])),
     [comments],
@@ -233,7 +247,7 @@ export function CommentEditorList({
     pendingFocusCommentId,
   ]);
 
-  if (comments.length === 0) return null;
+  if (threads.length === 0) return null;
 
   const startEditingComment = (commentId: string) => {
     const comment = commentMap.get(commentId);
