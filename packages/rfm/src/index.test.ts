@@ -691,6 +691,32 @@ describe("extractRoughdraftReviewIndex", () => {
       ]);
     });
 
+    it.each([
+      ["a plain fence", ""],
+      ["a fence in a quote", "> "],
+    ])("keeps the paragraphs of a comment and its reply when moved out of %s", (_, prefix) => {
+      const at = "2026-04-28T12:00:00.000Z";
+      const markdown =
+        `\`\`\`ts\n{==open==}{>>One.\n\nTwo.<<}{id="c1" by="user" at="${at}"}{>>Three.\n\nFour.<<}{id="c2" by="AI" at="${at}" re="c1"}(b);\n\`\`\`\n`.replace(
+          /^(?=.|\n.)/gm,
+          prefix,
+        );
+
+      expect(findCommentsInCode(markdown)).toMatchObject([
+        { id: "c1", text: "One.\n\nTwo." },
+      ]);
+      const moved = moveCommentOutOfCode(markdown, "c1");
+
+      expect(moved).toContain(
+        `\n${prefix}{>>One.&NewLine;&NewLine;Two.<<}{id="c1"`,
+      );
+      expect(moved).toContain("}{>>Three.&NewLine;&NewLine;Four.<<}{");
+      expect(extractRoughdraftReviewIndex(moved).items).toMatchObject([
+        { id: "c1", text: "One.\n\nTwo.", anchorText: "open" },
+        { id: "c2", text: "Three.\n\nFour.", parentId: "c1" },
+      ]);
+    });
+
     it("is listed for the reader, and isn't feedback", () => {
       const markdown = fence(`open(a);\n${mark("c1")}(b);`);
 
@@ -970,6 +996,22 @@ describe("RFM mutation helpers", () => {
         parentId: "c1",
         text: message,
       });
+    });
+  });
+
+  it("keeps the paragraphs of a reply written beside a comment", () => {
+    const updated = appendRoughdraftReply(
+      "Ship {>>Why?<<}{@id:c1;by:user@}.\n",
+      {
+        parentId: "c1",
+        message: "One.\n\nTwo.",
+      },
+    );
+
+    expect(updated).toContain("{>>One.&NewLine;&NewLine;Two.<<}");
+    expect(extractRoughdraftReviewIndex(updated).items.at(-1)).toMatchObject({
+      parentId: "c1",
+      text: "One.\n\nTwo.",
     });
   });
 
