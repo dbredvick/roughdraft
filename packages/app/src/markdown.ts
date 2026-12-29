@@ -184,24 +184,57 @@ function readTagAttribute(tag: string, name: string): string | null {
   return body.firstElementChild?.getAttribute(name) ?? null;
 }
 
+const codeOrReviewCommentPattern =
+  /^(?:(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|`+|\{>>[\s\S]*?<<\})/;
+
+/**
+ * Finds the closing tag that belongs to an element whose content starts at
+ * `from`, passing over nested elements of the same name and any tag that is
+ * only text: escaped, in code, or in a comment.
+ */
+function findClosingTag(
+  lexer: TokenizerThis["lexer"],
+  src: string,
+  name: string,
+  from: number,
+) {
+  let depth = 1;
+  let position = from;
+  while (position < src.length) {
+    const offset = src.slice(position).search(/[<`\\]|\{>>/);
+    if (offset < 0) return null;
+    position += offset;
+
+    const rest = src.slice(position);
+    if (rest.startsWith("\\")) {
+      position += 2;
+      continue;
+    }
+    const tag = matchTag(lexer, rest);
+    if (tag?.toLowerCase().replace(/\s/g, "") === `</${name}>`) {
+      depth -= 1;
+      if (depth === 0) return { end: position, closingTag: tag };
+    } else if (
+      tag &&
+      formattedTagPattern.exec(tag)?.[1].toLowerCase() === name
+    ) {
+      depth += 1;
+    }
+    const skipped = tag ?? codeOrReviewCommentPattern.exec(rest)?.[0];
+    position += skipped?.length ?? 1;
+  }
+  return null;
+}
+
 /** An element the editor has its own formatting for, such as `<b>bold</b>`. */
 function matchFormattedHtml(lexer: TokenizerThis["lexer"], src: string) {
   const tag = matchTag(lexer, src);
   const name = tag && formattedTagPattern.exec(tag)?.[1].toLowerCase();
   if (!name) return null;
 
-  // Step over whole tags, so a `</b>` inside a comment doesn't end the element.
-  let end = src.indexOf("<", tag.length);
-  let closingTag: string | undefined;
-  while (end >= 0) {
-    const next = matchTag(lexer, src.slice(end));
-    if (next?.toLowerCase().replace(/\s/g, "") === `</${name}>`) {
-      closingTag = next;
-      break;
-    }
-    end = src.indexOf("<", end + (next?.length ?? 1));
-  }
-  if (!closingTag) return null;
+  const closing = findClosingTag(lexer, src, name, tag.length);
+  if (!closing) return null;
+  const { end, closingTag } = closing;
 
   const raw = src.slice(0, end + closingTag.length);
   const content = src.slice(tag.length, end);

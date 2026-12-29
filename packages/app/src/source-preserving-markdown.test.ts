@@ -191,6 +191,10 @@ describe("saving rich text over the author's Markdown", () => {
       'Ship it <i class="x">on <b class="y">Friday</b> at</i> noon.',
     ],
     [
+      "a tag inside the same tag",
+      '<b class="x">Ship it <b class="y">on Friday</b> at</b> noon.',
+    ],
+    [
       "a tag around a link",
       'Ship it <b class="x">on [Friday](https://a.b) at</b> noon.',
     ],
@@ -220,6 +224,41 @@ describe("saving rich text over the author's Markdown", () => {
     expect(save(source, replaceText("Ship", "Send"))).toBe(
       source.replace("Ship", "Send"),
     );
+  });
+
+  it.each([
+    [
+      "a nested tag of the same name",
+      '<b class="outer">one <b class="inner">two</b> three</b>',
+      ["*one*", '*<b class="inner">*', "*two*", "*</b>*", "*three*"],
+    ],
+    [
+      "a nested tag with no end",
+      "<b>one <b>two</b> three",
+      ["<b>", "one", "*two*", "three"],
+    ],
+    [
+      "a closing tag in code",
+      "<b>one `</b>` two</b>",
+      ["<b>", "one", "</b>", "two", "</b>"],
+    ],
+    ["an escaped closing tag", "<b>one \\</b> two</b>", ["*one </b> two*"]],
+    [
+      "a closing tag in a review comment",
+      '<b>one {==two==}{>>use </b> here<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} three</b>',
+      ["<b>", "one", "two", "three", "</b>"],
+    ],
+  ])("ends an element at its own closing tag around %s", (_, line, shown) => {
+    const { doc } = criticMarkdownToEditorState(line);
+    const pieces = doc.content?.[0].content?.map((node) => {
+      const text = (
+        node.text ?? decodeURIComponent(node.attrs?.rawHtml)
+      ).trim();
+      const bold = node.marks?.some((mark) => mark.type === "bold");
+      return bold ? `*${text}*` : text;
+    });
+
+    expect(pieces).toEqual(shown);
   });
 
   it("keeps the text between two comments editable", () => {
