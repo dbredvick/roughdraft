@@ -430,6 +430,14 @@ export function createMarkedRenderer(options?: MarkdownOptions) {
     return `<img src="${escapeHtml(renderedHref)}" alt="${escapeHtml(alt)}"${titleAttr}${markdownSrcAttr}>`;
   };
 
+  // Tiptap drops text that is only a line break, which would join the words,
+  // links or badges on either side of it.
+  renderer.text = function (token) {
+    return /^\s*\n\s*$/.test(token.raw)
+      ? " "
+      : baseRenderer.text.call(this, token);
+  };
+
   renderer.list = function (token) {
     const hasTaskItems = token.items.some((item) => item.task);
     if (!hasTaskItems) {

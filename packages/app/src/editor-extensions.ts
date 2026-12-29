@@ -59,6 +59,11 @@ export interface CriticChangeAttrs {
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
 
+/** Text and images are what a comment or suggestion can cover. */
+export function isReviewable(node: ProseMirrorNode): boolean {
+  return node.isText || node.type.name === "image";
+}
+
 const CommentRef = Mark.create({
   name: "commentRef",
   priority: 1100,
@@ -118,7 +123,7 @@ const CommentRef = Mark.create({
           let found = false;
 
           state.doc.descendants((node, pos) => {
-            if (!node.isText) return;
+            if (!isReviewable(node)) return;
 
             const mark = node.marks.find(
               (candidate) =>
@@ -217,7 +222,7 @@ function collectCriticChangeRanges(doc: ProseMirrorNode, changeId: string) {
   if (!markType) return ranges;
 
   doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const mark = node.marks.find(
       (candidate) =>
@@ -500,7 +505,7 @@ function createCommentHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!node.isText || !node.marks.length) return;
+    if (!isReviewable(node) || !node.marks.length) return;
 
     const commentIds = [
       ...new Set(
@@ -626,7 +631,7 @@ function createCriticChangeHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!node.isText || !node.marks.length) return;
+    if (!isReviewable(node) || !node.marks.length) return;
 
     const changeIds = [
       ...new Set(
@@ -759,8 +764,9 @@ const MarkdownLink = Link.extend({
   },
 });
 
+/** Code can be linked, bold and commented on, as it can in Markdown. */
 const MarkdownCode = Code.extend({
-  excludes: "bold italic strike link",
+  excludes: "",
 });
 
 const MarkdownCodeBlock = CodeBlock.extend({
@@ -868,7 +874,7 @@ export function createEditorExtensions(placeholder: string) {
     CriticChangeHighlight,
     MarkdownImage.configure({
       allowBase64: true,
-      inline: false,
+      inline: true,
     }),
   ];
 }

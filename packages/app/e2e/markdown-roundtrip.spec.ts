@@ -648,6 +648,157 @@ test.describe("markdown round-trips", () => {
     expect(readProjectFile(projectDir, "list.md")).toBe(content);
   });
 
+  test("links on code and images open, and survive edits beside them @smoke", async ({
+    page,
+  }) => {
+    const code = "[`pnpm test`](https://example.com/test)";
+    const badge = "[![Badge](./badge.svg)](https://example.com/badge)";
+    writeProjectFile(
+      projectDir,
+      "badge.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20"/></svg>',
+    );
+    const filePath = writeProjectFile(
+      projectDir,
+      "links.md",
+      `Ship ${code} and **\`x\`**.\n\nSee ${badge} today.\n`,
+    );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    const address = page.getByTestId("link-url-input");
+
+    await editor.getByRole("link", { name: "pnpm test" }).click();
+    await expect(address).toHaveValue("https://example.com/test");
+    await editor.getByRole("img", { name: "Badge" }).click();
+    await expect(address).toHaveValue("https://example.com/badge");
+    // It closes a frame later if the editor loses track of the link.
+    await page.waitForTimeout(300);
+    await expect(address).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Documents open in suggesting mode.
+    await selectRichText(page, "Ship");
+    await page.keyboard.type("Send");
+    await editor.getByRole("img", { name: "Badge" }).click();
+    await expect(address).toHaveValue("https://example.com/badge");
+    // Deleting a word back from the image takes the image and nothing else.
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Alt+Backspace");
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      'Delete: "Badge"',
+    );
+
+    const details = String.raw`\{id="s\d" by="user" at="[^"]+"\}`;
+    await expect
+      .poll(() =>
+        readProjectFile(projectDir, "links.md").replace(
+          new RegExp(details, "g"),
+          "",
+        ),
+      )
+      .toBe(
+        `{~~Ship~>Send~~} ${code} and **\`x\`**.\n\nSee {--${badge}--} today.\n`,
+      );
+  });
+
+  test("cutting and pasting a linked badge moves it with both addresses @smoke", async ({
+    page,
+  }) => {
+    const badge = "[![Badge](./badge.svg)](https://example.com/badge)";
+    writeProjectFile(
+      projectDir,
+      "badge.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20"/></svg>',
+    );
+    const filePath = writeProjectFile(
+      projectDir,
+      "cut.md",
+      `See ${badge} today.\n\nMoved: \n`,
+    );
+    const saved = () =>
+      readProjectFile(projectDir, "cut.md").replace(
+        /\{id="s\d" by="user" at="[^"]+"\}/g,
+        "",
+      );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await editor.getByRole("img", { name: "Badge" }).click();
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect.poll(saved).toContain(`See {--${badge}--} today.`);
+
+    // The browser reports the click's new cursor position a moment later. The
+    // badge's link popover closes once the editor has it.
+    const popover = page.getByTestId("link-popover");
+    await expect(popover).toBeVisible();
+    await editor.getByText("Moved:").click();
+    await expect(popover).toBeHidden();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect
+      .poll(saved)
+      .toBe(`See {--${badge}--} today.\n\nMoved:{++${badge}++}\n`);
+  });
+
+  for (const { name, anchor, selected } of [
+    { name: "text", anchor: "the words", selected: "the words" },
+    { name: "an image", anchor: "![Logo](./l.svg)", selected: "[Logo]" },
+    {
+      name: "an image and text",
+      anchor: "![Logo](./l.svg) and words",
+      selected: "[Logo] and words",
+    },
+  ]) {
+    test(`opening a comment on ${name} selects all it covers`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        "focus.md",
+        `See {==${anchor}==}{>>Which one?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} here.\n`,
+      );
+
+      await openMarkdownFile(page, filePath, "rich-text");
+      await page.getByTestId("comment-thread-c1").click();
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const range = window.getSelection()?.getRangeAt(0);
+            const content = document.createElement("div");
+            if (range) content.append(range.cloneContents());
+            content.querySelector('img[alt="Logo"]')?.replaceWith("[Logo]");
+            return content.textContent;
+          }),
+        )
+        .toBe(selected);
+    });
+  }
+
+  test("comments on linked code and removes them again @smoke", async ({
+    page,
+  }) => {
+    const content = "Run [`pnpm test`](https://example.com/test) first.\n";
+    const filePath = writeProjectFile(projectDir, "comment-code.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await selectRichText(page, "pnpm test");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Which suite?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "comment-code.md"))
+      .toMatch(
+        /^Run \{==\[`pnpm test`\]\(https:\/\/example\.com\/test\)==\}\{>>Which suite\?<<\}\{id="c1"[^}]*\} first\.\n$/,
+      );
+
+    await page.getByTestId("comment-rail-c1-action-delete").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "comment-code.md"))
+      .toBe(content);
+  });
+
   test("editing a table cell in rich text saves to disk @smoke", async ({
     page,
   }) => {
