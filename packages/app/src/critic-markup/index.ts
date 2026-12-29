@@ -20,6 +20,7 @@ import {
   createTurndownService,
   normalizeBlockSpacing,
   appendYamlEndmatter,
+  editorInlineExtension,
   prependYamlFrontmatter,
   richTextBlockExtension,
   splitYamlDocumentMetadata,
@@ -1519,6 +1520,7 @@ export function criticMarkdownToEditorState(
   const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
+  parser.use(editorInlineExtension);
   const html = parser.parse(body) as string;
   const doc = generateJSON(html, extensions) as JSONContent & {
     yamlFrontmatter?: string;

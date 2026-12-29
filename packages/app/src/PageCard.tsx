@@ -33,6 +33,7 @@ import {
   commentHighlightPluginKey,
   createEditorExtensions,
   criticChangeHighlightPluginKey,
+  isReviewable,
   SUGGESTED_PARAGRAPH_SENTINEL,
   selectsText,
 } from "./editor-extensions";
@@ -161,7 +162,7 @@ function getSelectionCommentIds(editor: Editor | null): string[] {
     }
   } else {
     editor.state.doc.nodesBetween(from, to, (node) => {
-      if (!node.isText) return;
+      if (!isReviewable(node)) return;
 
       for (const mark of node.marks) {
         if (mark.type.name !== "commentRef") continue;
@@ -197,7 +198,7 @@ function getSelectionCriticChangeIds(editor: Editor | null): string[] {
     }
   } else {
     editor.state.doc.nodesBetween(from, to, (node) => {
-      if (!node.isText) return;
+      if (!isReviewable(node)) return;
 
       for (const mark of node.marks) {
         if (mark.type.name !== "criticChange") continue;
@@ -233,7 +234,7 @@ function findCommentRange(editor: Editor | null, commentId: string) {
   let closed = false;
 
   editor.state.doc.descendants((node, pos) => {
-    if (closed || !node.isText) return false;
+    if (closed || !isReviewable(node)) return false;
 
     const hasCommentId = node.marks.some(
       (mark) =>
@@ -309,7 +310,7 @@ function addCommentIdsToAnchor(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const mark = node.marks.find(
       (candidate) =>
@@ -344,7 +345,7 @@ function getDocumentCriticChanges(
   const changes = new Map<string, Pick<CriticChangeAttrs, "changeId">>();
 
   editor.state.doc.descendants((node) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     for (const mark of node.marks) {
       if (mark.type.name !== "criticChange") continue;
@@ -448,7 +449,7 @@ function getDocumentCriticChangeRailItems(
   }
 
   editor.state.doc.descendants((node) => {
-    if (!node.isText || !node.text) return;
+    if (!isReviewable(node)) return;
 
     const changeMark = node.marks.find(
       (mark) =>
@@ -481,9 +482,9 @@ function getDocumentCriticChangeRailItems(
     existing.kind = kind;
 
     if (change.kind === "addition" || change.kind === "substitution-new") {
-      existing.newText += node.text;
+      existing.newText += node.textContent;
     } else {
-      existing.oldText += node.text;
+      existing.oldText += node.textContent;
     }
 
     for (const mark of node.marks) {
@@ -523,7 +524,7 @@ function getCriticChangeRange(editor: Editor | null, changeId: string) {
   let to: number | null = null;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const hasChange = node.marks.some(
       (mark) =>
@@ -554,7 +555,7 @@ function addCommentIdsToCriticChange(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const hasChange = node.marks.some(
       (mark) =>
@@ -599,7 +600,7 @@ function setCriticChangeResolved(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    for (const mark of node.isText ? node.marks : []) {
+    for (const mark of isReviewable(node) ? node.marks : []) {
       if (mark.type.name !== "criticChange") continue;
       if (mark.attrs.changeId !== changeId) continue;
 
@@ -830,7 +831,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             };
             const segments: Segment[] = [];
             view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!node.isText) return;
+              if (!isReviewable(node)) return;
               const segFrom = Math.max(pos, from);
               const segTo = Math.min(pos + node.nodeSize, to);
               if (segFrom >= segTo) return;
@@ -942,7 +943,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             };
             const segments: Segment[] = [];
             view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!node.isText) return;
+              if (!isReviewable(node)) return;
               const segFrom = Math.max(pos, from);
               const segTo = Math.min(pos + node.nodeSize, to);
               if (segFrom >= segTo) return;
@@ -1099,7 +1100,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             };
             const segments: Segment[] = [];
             view.state.doc.nodesBetween(from, to, (node, pos) => {
-              if (!node.isText) return;
+              if (!isReviewable(node)) return;
               const segFrom = Math.max(pos, from);
               const segTo = Math.min(pos + node.nodeSize, to);
               if (segFrom >= segTo) return;
@@ -1155,9 +1156,12 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
             if (event.key === "Backspace") {
               if (event.ctrlKey || event.altKey) {
+                // One character for each position, so lengths are distances.
                 const textBefore = view.state.doc.textBetween(
                   blockStart,
                   selection.from,
+                  undefined,
+                  " ",
                 );
                 const match = textBefore.match(/\S+\s*$/);
                 from = match
@@ -1171,6 +1175,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
                 const textAfter = view.state.doc.textBetween(
                   selection.to,
                   blockEnd,
+                  undefined,
+                  " ",
                 );
                 const match = textAfter.match(/^\s*\S+/);
                 to = match
@@ -1205,7 +1211,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           };
           const segments: Segment[] = [];
           view.state.doc.nodesBetween(from, to, (node, pos) => {
-            if (!node.isText) return;
+            if (!isReviewable(node)) return;
             const segFrom = Math.max(pos, from);
             const segTo = Math.min(pos + node.nodeSize, to);
             if (segFrom >= segTo) return;

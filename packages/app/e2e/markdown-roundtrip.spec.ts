@@ -411,6 +411,73 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  test("keeps an HTML comment and tags in the middle of a line when another word is edited @smoke", async ({
+    page,
+  }) => {
+    const content =
+      "Before.\n\nShip it <!-- ask Sam --> on <kbd>Friday</kbd>.\n";
+    const filePath = writeProjectFile(projectDir, "inline-html.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await expect(editor.getByText("Ship it")).toBeVisible();
+    // Soft, so a hidden comment does not mask what the save does to the file.
+    await expect
+      .soft(editor.getByText("<!-- ask Sam -->"), "comment in the editor")
+      .toBeVisible({ timeout: 2_000 });
+
+    // Editing mode saves the plain word, so the whole file can be compared.
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+    await selectRichText(page, "Ship");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("ped");
+
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-html.md"))
+      .toContain("Shipped it");
+    expect(readProjectFile(projectDir, "inline-html.md"), "file on disk").toBe(
+      content.replace("Ship it", "Shipped it"),
+    );
+
+    logE2eEvent("markdown-roundtrip.inline-html-preserved", {
+      file: "inline-html.md",
+    });
+  });
+
+  test("takes a comment and a suggested deletion on an HTML comment in a line @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "inline-feedback.md",
+      "Ship it <!-- ask Sam --> on Friday.\n\nLast line <!-- remove me -->\n",
+    );
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    await editor.getByText("<!-- ask Sam -->").click();
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Did Sam answer?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-feedback.md"))
+      .toContain("Ship it {==<!-- ask Sam -->==}{>>Did Sam answer?<<}");
+
+    await editor.getByText("<!-- remove me -->").click();
+    await page.keyboard.press("Backspace");
+    await expect
+      .poll(() => readProjectFile(projectDir, "inline-feedback.md"))
+      .toContain("Last line {--<!-- remove me -->--}");
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "<!-- remove me -->",
+    );
+
+    logE2eEvent("markdown-roundtrip.inline-html-feedback", {
+      file: "inline-feedback.md",
+    });
+  });
+
   test("clicking around in a file that ends with a list never writes it", async ({
     page,
   }) => {

@@ -398,6 +398,16 @@
     @apply border-solid border-sky-500 dark:border-sky-400;
   }
 
+  .tiptap [data-markdown-raw-inline] {
+    @apply rounded-sm font-mono font-normal not-italic text-slate-500 dark:text-slate-400;
+    font-size: min(0.75em, 0.8125rem);
+    overflow-wrap: anywhere;
+  }
+
+  .tiptap [data-markdown-raw-inline].ProseMirror-selectednode {
+    @apply outline outline-sky-500 dark:outline-sky-400;
+  }
+
   .tiptap blockquote {
     @apply border-l-4 border-slate-300 dark:border-slate-600 pl-4 text-slate-600 dark:text-slate-400;
     margin: 1.3em 0;

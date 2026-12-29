@@ -145,6 +145,48 @@ describe("saving rich text over the author's Markdown", () => {
     );
   });
 
+  it.each([
+    ["a comment", "Ship it <!-- ask Sam --> on Friday."],
+    ["a comment before the text", "<!-- ask Sam --> Ship it on **Friday**."],
+    ["a comment before a task", "- [ ] <!-- id: 4 --> Ship it"],
+    ["a comment in a heading", "# Ship it <!-- ask Sam -->"],
+    ["a comment over two lines", "Ship it <!-- ask\nSam --> on Friday."],
+    [
+      "a comment with a pipe in a table",
+      "| Do | By |\n| --- | --- |\n| Ship it <!-- a \\| b --> | Friday |",
+    ],
+    [
+      "tags with no formatting",
+      "Ship it on <kbd>Friday</kbd> in H<sub>2</sub>O.",
+    ],
+    ["tags inside emphasis", "Ship it **on <kbd>Friday</kbd>** now."],
+    ["line breaks", "Ship it<br>on<br/>\nFriday."],
+    [
+      "formatting tags",
+      '<b class="x">Ship it</b> <u>on</u> <i>Friday</i> <code>at_noon</code>.',
+    ],
+    [
+      "a link",
+      '<a href="https://a.b/?c=1&amp;d=2" target="_blank">Ship it</a> on Friday.',
+    ],
+    ["an empty anchor", 'Ship it <a name="when"></a>on Friday.'],
+    ["a tag with no end", "Ship it to List<string> on Friday."],
+  ])("keeps %s when a word on the line is edited", (_, line) => {
+    const source = `Before.\n\n${line}\n\nAfter.\n`;
+
+    expect(save(source, replaceText("Ship", "Send"))).toBe(
+      source.replace("Ship", "Send"),
+    );
+  });
+
+  it("keeps the text between two comments editable", () => {
+    const source = "<!-- a --> One.\n\nTwo.\n\n<!-- b -->\n";
+
+    expect(save(source, replaceText("Two", "2"))).toBe(
+      source.replace("Two", "2"),
+    );
+  });
+
   it("keeps Windows line endings", () => {
     expect(
       save("# T\r\n\r\nHi.\r\n\r\nBye.\r\n", replaceText("Bye", "Later")),

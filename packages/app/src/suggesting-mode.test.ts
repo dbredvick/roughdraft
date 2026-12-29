@@ -2,7 +2,11 @@ import { Editor } from "@tiptap/core";
 import type { Mark as ProseMirrorMark } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
-import { createCriticChange } from "./critic-markup";
+import {
+  createCriticChange,
+  criticMarkdownToEditorState,
+  editorStateToCriticMarkdown,
+} from "./critic-markup";
 import { createEditorExtensions } from "./editor-extensions";
 
 /**
@@ -19,6 +23,53 @@ function createTestEditor(html?: string): Editor {
     content: html,
   });
 }
+
+describe("feedback on HTML in the middle of a line", () => {
+  const line = "Ship it on <kbd>Friday</kbd> <!-- ask Sam -->.";
+
+  /** Opens the line and selects everything after "Ship it". */
+  function selectHtml() {
+    const editor = createTestEditor();
+    editor.commands.setContent(criticMarkdownToEditorState(line).doc);
+    editor.commands.setTextSelection({
+      from: 1 + "Ship it".length,
+      to: editor.state.doc.content.size - 2,
+    });
+    return editor;
+  }
+
+  const save = (editor: Editor) =>
+    editorStateToCriticMarkdown(editor.getJSON(), new Map());
+
+  it("removes the tags and comment when a suggested deletion is accepted", () => {
+    const editor = selectHtml();
+    const change = createCriticChange("deletion");
+    editor.commands.setCriticChange(change);
+    expect(save(editor)).toContain(
+      "{--on <kbd>Friday</kbd> <!-- ask Sam -->--}",
+    );
+
+    editor.commands.acceptCriticChange(change.changeId);
+    expect(save(editor)).toBe("Ship it.\n");
+  });
+
+  it("restores the line when a suggested deletion is rejected", () => {
+    const editor = selectHtml();
+    const change = createCriticChange("deletion");
+    editor.commands.setCriticChange(change);
+    editor.commands.rejectCriticChange(change.changeId);
+
+    expect(save(editor)).toBe(`${line}\n`);
+  });
+
+  it("removes the whole highlight when a comment is deleted", () => {
+    const editor = selectHtml();
+    editor.commands.setCommentRef({ commentIds: ["c1"] });
+    editor.commands.removeCommentId("c1");
+
+    expect(editor.getHTML()).not.toContain("data-comment-ids");
+  });
+});
 
 /**
  * Helper: simulate one character of text input in suggesting mode.

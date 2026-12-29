@@ -1,5 +1,6 @@
 import { tables, taskListItems } from "@joplin/turndown-plugin-gfm";
 import {
+  Marked,
   marked,
   type MarkedExtension,
   type TokenizerAndRendererExtension,
@@ -10,6 +11,8 @@ import TurndownService from "turndown";
 import { parse as parseYaml } from "yaml";
 
 export const rawMarkdownBlockAttribute = "data-markdown-raw-block";
+export const rawInlineHtmlAttribute = "data-markdown-raw-inline";
+export const sourceTagAttribute = "data-markdown-tag";
 
 export interface MarkdownOptions {
   resolveFileUrl?: (path: string) => string | null;
@@ -62,7 +65,8 @@ function createRawMarkdownBlock(markdown: string): string {
 }
 
 const rawBlockPattern =
-  /^ {0,3}(?:<details\b[\s\S]*?<\/details>|<!--[\s\S]*?-->)[ \t]*(?:\n|$)/i;
+  /^ {0,3}(?:<details\b[\s\S]*?<\/details>[ \t]*|(?:<!--(?:(?!-->)[\s\S])*-->[ \t]*)+)(?:\n|$)/i;
+const leadingCommentPattern = /^ {0,3}<!--[\s\S]*?-->/;
 const rawBlockStartPattern = /\n(?= {0,3}<(?:details\b|!--))/i;
 
 /** HTML the editor can't edit. It is shown as written and saved as written. */
@@ -75,17 +79,126 @@ const rawMarkdownBlockExtension: TokenizerAndRendererExtension = {
   },
   tokenizer(src) {
     const raw = rawBlockPattern.exec(src)?.[0];
-    return raw ? { type: "rawMarkdownBlock", raw } : undefined;
+    if (raw) return { type: "rawMarkdownBlock", raw };
+
+    // GFM takes the text after a leading comment for HTML too, which would hide
+    // the comment. Read the line as text, so both can be seen and reviewed.
+    const comment = leadingCommentPattern.exec(src)?.[0];
+    if (!comment) return undefined;
+    const paragraph =
+      this.lexer.options.tokenizer?.rules.block.paragraph.exec(src)?.[0] ?? "";
+    // A blank line inside the comment ends the paragraph too early.
+    if (!paragraph.startsWith(comment)) {
+      const lineEnd = src.indexOf("\n", comment.length);
+      return {
+        type: "rawMarkdownBlock",
+        raw: lineEnd < 0 ? src : src.slice(0, lineEnd + 1),
+      };
+    }
+    const text = paragraph.trim();
+    return {
+      type: "paragraph",
+      raw: paragraph,
+      text,
+      tokens: this.lexer.inline(text),
+    };
   },
   renderer: (token) => createRawMarkdownBlock(token.raw),
+};
+
+const tagNamePattern = /^<[a-z][\w:-]*/i;
+const lineBreakTagPattern = /^<br\b[^>]*>(?:[ \t]*\n)?/i;
+const formattedHtmlPattern =
+  /^(<(a|b|strong|i|em|s|del|strike|u|code)(?:\s(?:"[^"]*"|'[^']*'|[^"'<>])*)?>)([\s\S]+?)<\/\2\s*>/i;
+
+/**
+ * An element the editor shows with its own formatting, such as `<b>bold</b>`.
+ * Anything its formatting can't hold is left to be shown as written.
+ */
+function matchFormattedHtml(src: string) {
+  const match = formattedHtmlPattern.exec(src);
+  if (!match) return null;
+
+  const [raw, tag, tagName, content] = match;
+  const name = tagName.toLowerCase();
+  if (!content.trim()) return null;
+  if (name === "code") {
+    if (/[<`*~\\]|\]\(/.test(content)) return null;
+  } else if (/`|!\[|<(?:img|code)\b/i.test(content)) {
+    return null;
+  }
+  if (name !== "a") return { raw, tag, name, content };
+
+  const href = /\shref\s*=\s*["']?([^\s"'>]+)/i
+    .exec(tag)?.[1]
+    .replaceAll("&amp;", "&");
+  const opensInEditor =
+    href && (!isExternalUrl(href) || /^(?:https?:|mailto:|\/\/)/i.test(href));
+  if (!opensInEditor || content.includes("](")) return null;
+  return { raw, tag, name, content, href };
+}
+
+function withSourceTag(tag: string, source: string): string {
+  return tag.replace(
+    tagNamePattern,
+    `$& ${sourceTagAttribute}="${encodeRawMarkdownBlock(source)}"`,
+  );
+}
+
+/**
+ * HTML in the middle of a line. The editor keeps each tag as written: on its
+ * own formatting where it has some, and otherwise as a small piece of text.
+ */
+const inlineHtmlExtension: TokenizerAndRendererExtension = {
+  name: "inlineHtml",
+  level: "inline",
+  start(src) {
+    const index = src.search(/<[a-z/!?]/i);
+    return index < 0 ? undefined : index;
+  },
+  tokenizer(src) {
+    const { state, options } = this.lexer;
+    const formatted = matchFormattedHtml(src);
+    if (formatted) {
+      const { raw, tag, name, content, href } = formatted;
+      const { inLink } = state;
+      state.inLink ||= name === "a";
+      const tokens = this.lexer.inlineTokens(content);
+      state.inLink = inLink;
+      return { type: "inlineHtml", raw, tag, name, href, tokens };
+    }
+
+    const raw =
+      lineBreakTagPattern.exec(src)?.[0] ??
+      options.tokenizer?.rules.inline.tag.exec(src)?.[0];
+    return raw ? { type: "inlineHtml", raw } : undefined;
+  },
+  renderer(token) {
+    if (token.href) {
+      const { href, tokens = [] } = token;
+      const link = { type: "link", raw: "", href, text: "", tokens } as const;
+      return withSourceTag(this.parser.renderer.link(link), token.tag);
+    }
+    if (token.tag) {
+      const content = this.parser.parseInline(token.tokens ?? []);
+      return `${withSourceTag(token.tag, token.tag)}${content}</${token.name}>`;
+    }
+    if (/^<(?:br\b|img\b[^>]*\ssrc\s*=)/i.test(token.raw)) {
+      return withSourceTag(token.raw, token.raw);
+    }
+    return `<span ${rawInlineHtmlAttribute}="${encodeRawMarkdownBlock(
+      token.raw,
+    )}">${escapeHtml(token.raw)}</span>`;
+  },
+  childTokens: ["tokens"],
 };
 
 // As on GitHub, a backslash right before a pipe always escapes it, even when
 // another backslash comes first: `a\\|b` in a cell is the text `a\|b`.
 const cellPipePattern = /\\\||\|/g;
-/** The same, but skipping pipes in code spans, CriticMarkup and its details. */
+/** The same, but skipping pipes in code spans, comments and CriticMarkup. */
 const cellPipeOutsideSpansPattern =
-  /\\\\(?!\|)|\\[|`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\{>>.*?<<\}|\{==.*?==\}|\{\+\+.*?\+\+\}|\{--.*?--\}|\{~~.*?~~\}|\{(?:\s*[A-Za-z][\w-]*="(?:\\.|[^"\\])*")+\s*\}|\|/g;
+  /\\\\(?!\|)|\\[|`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--.*?-->|\{>>.*?<<\}|\{==.*?==\}|\{\+\+.*?\+\+\}|\{--.*?--\}|\{~~.*?~~\}|\{(?:\s*[A-Za-z][\w-]*="(?:\\.|[^"\\])*")+\s*\}|\|/g;
 
 function splitAtPipes(row: string, pattern: RegExp): string[] {
   const cells: string[] = [];
@@ -173,6 +286,11 @@ function tokenizeTable(
 export const richTextBlockExtension: MarkedExtension = {
   extensions: [rawMarkdownBlockExtension],
   tokenizer: { table: tokenizeTable },
+};
+
+/** Inline parsing for the editor, which would drop any HTML it doesn't know. */
+export const editorInlineExtension: MarkedExtension = {
+  extensions: [inlineHtmlExtension],
 };
 
 function normalizeMarkdownPath(path: string): string {
@@ -641,9 +759,33 @@ export function createTurndownService(): TurndownService {
     },
   });
 
+  service.addRule("rawInlineHtml", {
+    filter: (node) => node.hasAttribute(rawInlineHtmlAttribute),
+    replacement: (_content, node) =>
+      decodeRawMarkdownBlock(
+        (node as HTMLElement).getAttribute(rawInlineHtmlAttribute) ?? "",
+      ),
+  });
+
+  service.addRule("sourceTag", {
+    // Markdown has no underline of its own, so it is always written as a tag.
+    filter: (node) =>
+      node.nodeName === "U" ||
+      (node.hasAttribute(sourceTagAttribute) &&
+        // Backticks can hold text that would mean something else in a tag.
+        !(node.nodeName === "CODE" && /[<&*`]/.test(node.textContent ?? ""))),
+    replacement(content, node) {
+      const source = (node as HTMLElement).getAttribute(sourceTagAttribute);
+      const tag = source ? decodeRawMarkdownBlock(source) : "<u>";
+      if (node.nodeName === "BR" || node.nodeName === "IMG") return tag;
+      return `${tag}${content}</${tagNamePattern.exec(tag)?.[0].slice(1)}>`;
+    },
+  });
+
   return service;
 }
 
+const editorMarked = new Marked(richTextBlockExtension, editorInlineExtension);
 const turndown = createTurndownService();
 
 /**
@@ -667,7 +809,7 @@ export function toMarkdown(html: string): string {
 }
 
 export function toHtml(markdown: string, options?: MarkdownOptions): string {
-  return marked.parse(markdown, {
+  return editorMarked.parse(markdown, {
     async: false,
     gfm: true,
     renderer: createMarkedRenderer(options),

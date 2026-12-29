@@ -22,7 +22,12 @@ import {
 } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
-import { decodeRawMarkdownBlock, rawMarkdownBlockAttribute } from "./markdown";
+import {
+  decodeRawMarkdownBlock,
+  rawInlineHtmlAttribute,
+  rawMarkdownBlockAttribute,
+  sourceTagAttribute,
+} from "./markdown";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -117,7 +122,7 @@ const CommentRef = Mark.create({
           let found = false;
 
           state.doc.descendants((node, pos) => {
-            if (!node.isText) return;
+            if (!isReviewable(node)) return;
 
             const mark = node.marks.find(
               (candidate) =>
@@ -216,7 +221,7 @@ function collectCriticChangeRanges(doc: ProseMirrorNode, changeId: string) {
   if (!markType) return ranges;
 
   doc.descendants((node, pos) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const mark = node.marks.find(
       (candidate) =>
@@ -499,7 +504,7 @@ function createCommentHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const commentIds = [
       ...new Set(
@@ -625,7 +630,7 @@ function createCriticChangeHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!node.isText) return;
+    if (!isReviewable(node)) return;
 
     const changeIds = [
       ...new Set(
@@ -824,9 +829,91 @@ const RawMarkdownBlock = Node.create({
   },
 });
 
+/** HTML in the middle of a line, such as a comment or `<kbd>`, as written. */
+const RawInlineHtml = Node.create({
+  name: "rawInlineHtml",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+
+  addAttributes() {
+    return {
+      rawHtml: {
+        default: "",
+        parseHTML: (element) =>
+          element.getAttribute(rawInlineHtmlAttribute) ?? "",
+        renderHTML: (attributes) => ({
+          [rawInlineHtmlAttribute]: attributes.rawHtml ?? "",
+        }),
+      },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: `span[${rawInlineHtmlAttribute}]`, priority: 1000 }];
+  },
+
+  renderHTML({ node, HTMLAttributes }) {
+    return ["span", HTMLAttributes, decodeRawMarkdownBlock(node.attrs.rawHtml)];
+  },
+
+  renderText({ node }) {
+    return decodeRawMarkdownBlock(node.attrs.rawHtml);
+  },
+
+  extendNodeSchema(extension) {
+    if (extension.name !== "rawInlineHtml") return {};
+    return {
+      leafText: (node: ProseMirrorNode) =>
+        decodeRawMarkdownBlock(node.attrs.rawHtml),
+    };
+  },
+});
+
+/** Remembers the tag behind formatting the author wrote in HTML. */
+const SourceTag = Extension.create({
+  name: "sourceTag",
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: [
+          "bold",
+          "italic",
+          "strike",
+          "underline",
+          "code",
+          "link",
+          "hardBreak",
+          "image",
+        ],
+        attributes: {
+          sourceTag: {
+            default: null,
+            parseHTML: (element) => element.getAttribute(sourceTagAttribute),
+            renderHTML: (attributes) =>
+              attributes.sourceTag
+                ? { [sourceTagAttribute]: attributes.sourceTag }
+                : {},
+          },
+        },
+      },
+    ];
+  },
+});
+
+/** What comments and suggestions can cover: text, and HTML shown within it. */
+export function isReviewable(node: ProseMirrorNode): boolean {
+  return node.isText || node.type.name === "rawInlineHtml";
+}
+
 /** Comments and suggestions attach to text, not to a selected image or block. */
 export function selectsText(selection: Selection): boolean {
-  return !selection.empty && !(selection instanceof NodeSelection);
+  return (
+    !selection.empty &&
+    (!(selection instanceof NodeSelection) || isReviewable(selection.node))
+  );
 }
 
 export function createEditorExtensions(placeholder: string) {
@@ -861,6 +948,8 @@ export function createEditorExtensions(placeholder: string) {
     CommentRef,
     CriticChange,
     RawMarkdownBlock,
+    RawInlineHtml,
+    SourceTag,
     MarkdownCodeBlock,
     CommentHighlight,
     CriticChangeHighlight,

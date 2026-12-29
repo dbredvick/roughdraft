@@ -484,6 +484,7 @@ export function EditorContextMenu({
             nextHref,
           ),
           dataMarkdownSrc: nextHref,
+          sourceTag: null,
         })
         .run();
     },
