@@ -105,6 +105,10 @@ describe("comments on code", () => {
       "<details>\n<summary>Setup</summary>\n\n```ts\nopen(a);\n```\n\n</details>\n\nDone.\n",
     ],
     [
+      "an HTML element",
+      '<div align="center">\n\n```ts\nopen(a);\n```\n\n</div>\n\n<p align="center">\n  Done.\n</p>\n',
+    ],
+    [
       "Windows line breaks",
       "Run:\r\n\r\n```ts\r\nopen(a);\r\n```\r\n\r\nDone.\r\n",
     ],
