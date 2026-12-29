@@ -1,6 +1,7 @@
 import {
   Bot,
   Check,
+  FileText,
   Pencil,
   Reply,
   RotateCcw,
@@ -36,6 +37,8 @@ import { cn } from "./lib/utils";
 
 interface CommentEditorListProps {
   comments: CriticComment[];
+  /** These comments are about the document, not a passage in it. */
+  wholeDocument?: boolean;
   variant?: "banner" | "rail";
   selectedCommentId?: string | null;
   hoveredCommentId?: string | null;
@@ -104,8 +107,23 @@ function isReplyShortcut(event: KeyboardEvent) {
   );
 }
 
+export function WholeDocumentLabel({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-1.5 text-[11px] leading-4 font-medium text-stone-500 dark:text-slate-400",
+        className,
+      )}
+    >
+      <FileText aria-hidden="true" className="size-3 shrink-0" />
+      Whole document
+    </div>
+  );
+}
+
 export function CommentEditorList({
   comments,
+  wholeDocument = false,
   variant = "banner",
   selectedCommentId = null,
   hoveredCommentId = null,
@@ -292,6 +310,7 @@ export function CommentEditorList({
       )}
       onKeyDownCapture={handleKeyDownCapture}
     >
+      {wholeDocument ? <WholeDocumentLabel className="pl-1" /> : null}
       {threads.map((thread, index) => (
         <CommentThreadNode
           key={thread.comment.id}
@@ -509,11 +528,9 @@ function CommentThreadNode({
       : "border-[#D2C7B8] bg-[#DED8CE] text-stone-700 dark:border-slate-600 dark:bg-slate-700 dark:text-stone-300";
   const bodyTone =
     variant === "banner"
-      ? isSelected
-        ? "bg-white"
-        : isHovered
-          ? "bg-white"
-          : "bg-transparent"
+      ? isSelected || isHovered
+        ? "bg-white dark:bg-card"
+        : "bg-transparent"
       : "bg-transparent";
   const treeLineTone =
     variant === "banner"

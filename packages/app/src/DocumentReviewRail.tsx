@@ -15,17 +15,20 @@ import {
   type CommentActionsRenderContext,
   type CommentContentRenderContext,
 } from "./CommentEditorList";
-import type {
-  CriticChangeAttrs,
-  CriticChangeKind,
-  CriticComment,
+import {
+  type CriticChangeAttrs,
+  type CriticChangeKind,
+  type CriticComment,
+  flattenCommentThreads,
 } from "./critic-markup";
 import {
   buildCommentThreadRailItems,
   type CommentGroupAnchor,
   type CommentThreadRailItem,
+  getDocumentThreads,
   getPreferredCommentId,
   getRootThreadIdForCommentId,
+  isInDocumentThread,
   normalizeCommentMeasurement,
   resolveAnchoredRailLayouts,
 } from "./document-comments";
@@ -241,7 +244,9 @@ export function DocumentReviewRail({
           .map((group) => ({
             ...group,
             commentIds: group.commentIds.filter(
-              (commentId) => !suggestionCommentIds.has(commentId),
+              (commentId) =>
+                !suggestionCommentIds.has(commentId) &&
+                !isInDocumentThread(commentId, comments),
             ),
           }))
           .filter((group) => group.commentIds.length > 0),
@@ -274,11 +279,32 @@ export function DocumentReviewRail({
       visibleCommentThreads.map((thread) => ({
         type: "comment" as const,
         key: thread.key,
+        wholeDocument: false,
         anchorTop: thread.anchorTop,
         anchorBottom: thread.anchorBottom,
         thread,
       })),
     [visibleCommentThreads],
+  );
+
+  const documentEntries = useMemo(
+    () =>
+      getDocumentThreads(comments).map((thread) => {
+        const visibleComments = flattenCommentThreads([thread]);
+        return {
+          type: "comment" as const,
+          key: thread.comment.id,
+          wholeDocument: true,
+          anchorTop: 0,
+          anchorBottom: 0,
+          thread: {
+            rootCommentId: thread.comment.id,
+            commentIds: visibleComments.map((comment) => comment.id),
+            visibleComments,
+          },
+        };
+      }),
+    [comments],
   );
 
   const suggestionEntries = useMemo(
@@ -327,10 +353,13 @@ export function DocumentReviewRail({
 
   const layouts = useMemo(() => {
     const entries = [
-      ...suggestionEntries,
-      ...commentEntries,
-      ...(draftEntry ? [draftEntry] : []),
-    ].sort((left, right) => left.anchorTop - right.anchorTop);
+      ...documentEntries,
+      ...[
+        ...suggestionEntries,
+        ...commentEntries,
+        ...(draftEntry ? [draftEntry] : []),
+      ].sort((left, right) => left.anchorTop - right.anchorTop),
+    ];
     const activeKey =
       draftEntry?.key ??
       selectedChangeId ??
@@ -342,6 +371,7 @@ export function DocumentReviewRail({
     activeRootThreadId,
     activeSuggestionIdForComment,
     commentEntries,
+    documentEntries,
     draftEntry,
     itemHeights,
     selectedChangeId,
@@ -475,6 +505,7 @@ export function DocumentReviewRail({
               >
                 <CommentEditorList
                   comments={layout.thread.visibleComments}
+                  wholeDocument={layout.wholeDocument}
                   variant="rail"
                   className={cn(!isExpanded && "pointer-events-none")}
                   interactive={isExpanded}
