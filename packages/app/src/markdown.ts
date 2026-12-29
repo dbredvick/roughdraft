@@ -138,7 +138,7 @@ function decodeDetailsSource(encoded: string | null): DetailsSource {
 
 const detailsStartPattern = /^ {0,3}(?=<details[\s>])/i;
 /** Text where a tag is only an example: fences, comments, code, `\\<details>`. */
-const literalTextPattern =
+export const literalTextPattern =
   /\n[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*(?<fence>`{3,}|~{3,})[^\n]*(?:\n[^\n]*)*?\n[ \t>]*\k<fence>[`~]*[ \t]*(?=\n|$)|\{>>[\s\S]*?<<\}|<!--[\s\S]*?-->|(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|<))[\s\S])*?(?<!`)\k<ticks>(?!`)|(?<!\\)(?:\\\\)*\\<(?=\/?details)/;
 const detailsTagPattern = new RegExp(
   `${literalTextPattern.source}|<(?<slash>/?)(?<tag>details|summary)(?=[\\s>])(?:"[^"]*"|'[^']*'|[^'">])*>`,
@@ -149,7 +149,7 @@ const detailsTagPattern = new RegExp(
  * Whether `markdown` ends inside indented code. Four spaces also indent text
  * under a list item, so this asks the Markdown lexer instead of counting.
  */
-function endsInIndentedCode(markdown: string): boolean {
+export function endsInIndentedCode(markdown: string): boolean {
   if (!/\n(?: {4}| {0,3}\t)[^\n]*$/.test(markdown)) return false;
 
   let block = new Lexer({ gfm: true }).blockTokens(markdown).at(-1);

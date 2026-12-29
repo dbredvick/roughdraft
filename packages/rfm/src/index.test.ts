@@ -728,6 +728,22 @@ describe("RFM mutation helpers", () => {
     });
   });
 
+  it("keeps the paragraphs of a reply written beside a comment", () => {
+    const updated = appendRoughdraftReply(
+      "Ship {>>Why?<<}{@id:c1;by:user@}.\n",
+      {
+        parentId: "c1",
+        message: "One.\n\nTwo.",
+      },
+    );
+
+    expect(updated).toContain("{>>One.<br><br>Two.<<}");
+    expect(extractRoughdraftReviewIndex(updated).items.at(-1)).toMatchObject({
+      parentId: "c1",
+      text: "One.\n\nTwo.",
+    });
+  });
+
   it("keeps replies to an inline comment in the order they were written", () => {
     const markdown =
       'Ship {>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}.\n';

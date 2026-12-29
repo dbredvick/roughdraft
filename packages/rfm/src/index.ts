@@ -483,7 +483,9 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       author: attrs.get("by") ?? null,
       createdAt: attrs.get("at") ?? null,
       status: attrs.get("status") ?? null,
-      text: parsed.content,
+      text: readCommentText(
+        unindentCommentLines(parsed.content, markdown.slice(0, parsed.offset)),
+      ),
       anchorText,
       offset: parsed.offset,
       endOffset: parsed.endOffset,
@@ -732,7 +734,7 @@ export function appendRoughdraftReply(
     });
   }
 
-  const reply = `{>>${message.replace(/\s*[\r\n]+\s*/g, " ")}<<}${serializeMetadataAttributes(
+  const reply = `{>>${writeCommentText(message)}<<}${serializeMetadataAttributes(
     {
       id: options.id ?? nextCommentId(index.items),
       by: options.author ?? "AI",
@@ -1528,3 +1530,8 @@ function isValidDateTime(value: string): boolean {
   return dateTimePattern.test(value) && !Number.isNaN(Date.parse(value));
 }
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import {
+  readCommentText,
+  unindentCommentLines,
+  writeCommentText,
+} from "./comment-text.js";

@@ -657,11 +657,18 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
     const sendChange = (stats: fs.Stats) => {
       const exists = stats.nlink > 0;
+      let version: string | null = null;
+      try {
+        if (exists) version = fileVersionFromFile(absolutePath);
+      } catch {
+        // Deleted or moved since the watcher looked. Its next look reports that.
+        return;
+      }
       res.write(
         `event: change\ndata: ${JSON.stringify({
           path: relativePath,
           exists,
-          version: exists ? fileVersionFromFile(absolutePath) : null,
+          version,
         })}\n\n`,
       );
     };

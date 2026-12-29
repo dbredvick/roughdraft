@@ -19,7 +19,9 @@ import {
   createMarkedRenderer,
   escapeHtml,
   createTurndownService,
+  endsInIndentedCode,
   editorInlineExtension,
+  literalTextPattern,
   normalizeBlockSpacing,
   appendYamlEndmatter,
   prependYamlFrontmatter,
@@ -30,6 +32,11 @@ import {
   type YamlDocumentMetadataSplit,
 } from "../markdown";
 import { convertMarkdownEscapes, markdownEscapes } from "../markdown-escapes";
+import {
+  readCommentText,
+  unindentCommentLines,
+  writeCommentText,
+} from "../../../rfm/src/comment-text";
 
 export interface CriticComment {
   id: string;
@@ -635,7 +642,7 @@ function serializeCommentBlocks(
   let result = "";
 
   for (const comment of orderedComments) {
-    result += `{>>${comment.content}<<}${
+    result += `{>>${writeCommentText(comment.content)}<<}${
       useEndmatter ? `{#${comment.id}}` : serializeMetadata(comment)
     }`;
   }
@@ -723,7 +730,7 @@ function tokenizeCriticCommentAnchor(
           endmatter,
           "comment",
         ),
-        content: commentText,
+        content: readCommentText(commentText),
       },
       [...existingComments, ...parsedComments],
     );
@@ -800,7 +807,7 @@ function tokenizeCriticCommentBlocks(
           endmatter,
           "comment",
         ),
-        content: commentText,
+        content: readCommentText(commentText),
       },
       [...existingComments, ...parsedComments],
     );
@@ -1019,7 +1026,7 @@ function renderCriticCodeText(
             endmatter,
             "comment",
           ),
-          content: commentText,
+          content: readCommentText(commentText),
         },
         [...comments.values(), ...parsedComments],
       );
@@ -1290,6 +1297,44 @@ function addCriticChangeRule(service: TurndownService, useEndmatter = false) {
   });
 }
 
+interface CommentFold {
+  /** Where the comment ends once its lines are joined. */
+  end: number;
+  /** How many characters shorter that made it, or below zero if longer. */
+  removed: number;
+}
+
+/**
+ * Puts comments written over several lines on one line, the way they are saved
+ * now. Otherwise a blank line in one would end its paragraph and lose it.
+ */
+function foldCommentLines(source: string) {
+  const body = source.replaceAll("\r\n", "\n");
+  const folds: CommentFold[] = [];
+  if (!/\{>>(?:(?!<<\})[^\n])*\n/.test(body)) return { markdown: body, folds };
+
+  let removed = 0;
+  // A code fence only counts after a line break, so give the first line one.
+  const markdown = `\n${body}`
+    .replace(new RegExp(literalTextPattern, "g"), (literal, ...args) => {
+      const [offset, text] = args.slice(-3) as [number, string];
+      if (!literal.startsWith("{>>") || !literal.includes("\n")) return literal;
+      if (endsInIndentedCode(text.slice(0, offset + 3))) return literal;
+
+      const lines = unindentCommentLines(
+        literal.slice(3, -3),
+        text.slice(0, offset),
+      );
+      const folded = `{>>${writeCommentText(readCommentText(lines))}<<}`;
+      const end = offset - 1 - removed + folded.length;
+      removed += literal.length - folded.length;
+      folds.push({ end, removed: literal.length - folded.length });
+      return folded;
+    })
+    .slice(1);
+  return { markdown, folds };
+}
+
 function createCriticMarked(
   markdownOptions?: MarkdownOptions,
   endmatter?: ParsedEndmatter,
@@ -1442,7 +1487,7 @@ export function criticMarkdownHasReviewRail(
     options,
     parsedEndmatter,
   );
-  parser.parse(body);
+  parser.parse(foldCommentLines(body).markdown);
   addEndmatterFeedback(comments, parsedEndmatter);
   return comments.size > 0 || changes.size > 0;
 }
@@ -1463,7 +1508,7 @@ export function criticMarkdownToRenderedHtml(
     options,
     parsedEndmatter,
   );
-  const html = parser.parse(body) as string;
+  const html = parser.parse(foldCommentLines(body).markdown) as string;
   addEndmatterFeedback(comments, parsedEndmatter);
 
   return { html, comments, changes, frontmatter, endmatter };
@@ -1576,7 +1621,8 @@ export function criticMarkdownToEditorState(
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments } = createCriticMarked(options, parsedEndmatter);
   parser.use(editorInlineExtension, markdownEscapes);
-  const tokens = parser.lexer(body);
+  const { markdown: foldedBody, folds } = foldCommentLines(body);
+  const tokens = parser.lexer(foldedBody);
   // Only `parser.parse` does this by itself, and it doesn't return the tokens.
   const { walkTokens } = parser.defaults;
   if (walkTokens) parser.walkTokens(tokens, walkTokens);
@@ -1597,7 +1643,18 @@ export function criticMarkdownToEditorState(
     doc.yamlEndmatter = endmatter;
   }
 
-  const blocks = sourceBlocks(body.replaceAll("\r\n", "\n"), tokens, doc);
+  const toSource = (offset: number) =>
+    folds.reduce(
+      (position, { end, removed }) =>
+        end <= offset ? position + removed : position,
+      offset,
+    );
+  const blocks =
+    sourceBlocks(foldedBody, tokens, doc)?.map((block) => ({
+      ...block,
+      start: toSource(block.start),
+      end: toSource(block.end),
+    })) ?? null;
   return { doc, comments, frontmatter, endmatter, blocks };
 }
 
