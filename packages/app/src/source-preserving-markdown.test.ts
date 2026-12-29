@@ -550,15 +550,6 @@ suggestions:
     expect(saveWithFeedback(source, "return")).toBe(`${source}\n{>>Why?<<}\n`);
   });
 
-  it("changes nothing in a code block but the suggestion made in it", () => {
-    const source =
-      "```tsx\n\n\tif (a <b) {\n\n\t\treturn  <Button>;\n\t}\n```\n";
-
-    expect(saveWithFeedback(source, "return", "yield")).toBe(
-      source.replace("return", "{~~return~>yield~~}"),
-    );
-  });
-
   it("keeps one blank line around a block added after a heading", () => {
     expect(
       save("# T\n\nHi.\n", (doc) =>

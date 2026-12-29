@@ -1272,6 +1272,134 @@ test.describe("CriticMarkup review flows", () => {
     await expect(anchors).toHaveText("const");
   });
 
+  test("leaves a code block alone when a reviewer tries to suggest a change in it @smoke", async ({
+    page,
+  }) => {
+    const code = [
+      "const retries = 3;",
+      "const delay = 500;",
+      "run(retries, delay);",
+    ].join("\n");
+    const source = `# Retry Policy\n\n\`\`\`ts\n${code}\n\`\`\`\n\nAsk before changing the limit.\n`;
+    const filePath = writeProjectFile(projectDir, "code-change.md", source);
+    const read = () => readProjectFile(projectDir, "code-change.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const selectionMenu = page.getByTestId("selection-menu");
+
+    // Documents open in suggesting mode.
+    const hint = page.getByTestId("code-suggestion-hint");
+    await selectRichText(page, "limit");
+    await expect(selectionMenu).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+C");
+    for (const [word, edit] of [
+      ["500", () => page.keyboard.type("900")],
+      ["run", () => page.keyboard.press("Backspace")],
+      ["delay", () => page.keyboard.press("ControlOrMeta+X")],
+      ["3", () => page.keyboard.press("ControlOrMeta+V")],
+    ] as const) {
+      await selectRichText(page, word);
+      await expect(hint).toBeHidden();
+      await edit();
+      await expect(hint).toBeVisible();
+    }
+
+    // At the end of the code, Enter could start a second block.
+    await selectRichText(page, "delay);");
+    await expect(hint).toBeHidden();
+    await expect(selectionMenu).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(selectionMenu).toBeHidden();
+    await page.keyboard.press("Enter");
+    await expect(hint).toBeVisible();
+
+    // On the word itself: a right click elsewhere would drop the selection,
+    // and deletion and replacement are always disabled without one.
+    const word = await selectRichText(page, "retries");
+    await page.mouse.click(word.x, word.y, { button: "right" });
+    await expect(page.getByTestId("editor-context-menu")).toBeVisible();
+    for (const change of ["insertion", "deletion", "replacement"]) {
+      // The menu is already open, so a short wait lets one failing run get
+      // past all three and still show what reached the file.
+      await expect
+        .soft(page.getByTestId(`editor-context-menu-action-suggest-${change}`))
+        .toBeDisabled({ timeout: 1_000 });
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("editor-context-menu")).toBeHidden();
+
+    // Suggesting still works in prose, and once this is on disk so is
+    // anything the code block edits would have written.
+    await selectRichText(page, "limit");
+    await page.keyboard.type("cap");
+    await expect.poll(read).toContain("{~~limit~>cap~~}");
+
+    const saved = read();
+    // Apart from the prose suggestion, the file is what it was.
+    expect
+      .soft(saved.replace(/\{~~limit~>cap~~\}\{[^}]*\}/, "limit"))
+      .toBe(source);
+    expect
+      .soft(extractRoughdraftReviewIndex(saved).items)
+      .toMatchObject([
+        { kind: "suggestion", originalText: "limit", replacementText: "cap" },
+      ]);
+
+    await page.reload();
+    await expect(richTextEditor(page)).toContainText(code, {
+      useInnerText: true,
+    });
+
+    // The reader can do what the hint says without dismissing it first.
+    await selectRichText(page, "500");
+    await expect(selectionMenu).toBeVisible();
+    await page.keyboard.type("900");
+    await expect(hint).toBeVisible();
+    await page.getByTestId("selection-menu-action-comment").click();
+    await expect(page.getByTestId("comment-rail-c1-editor")).toBeFocused();
+    await expect(hint).toBeHidden();
+  });
+
+  test("doesn't let text be dragged into or out of a code block while suggesting @smoke", async ({
+    page,
+  }) => {
+    const source =
+      "Ask before changing the limit.\n\n```ts\nconst delay = 500;\n```\n\nThat is all.\n";
+    const filePath = writeProjectFile(projectDir, "code-drag.md", source);
+    const read = () => readProjectFile(projectDir, "code-drag.md");
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    const editor = richTextEditor(page);
+    const hint = page.getByTestId("code-suggestion-hint");
+    // Downwards, since the selection menu covers what is above the word.
+    for (const [word, target] of [
+      ["changing", "delay"],
+      ["500", "That"],
+    ] as const) {
+      const from = await selectRichText(page, word);
+      const to = await richTextPoint(page, target);
+      await expect(hint).toBeHidden();
+      await page.mouse.move(from.x, from.y);
+      // Chrome on a Mac only drags text once the button has been held.
+      await page.mouse.down();
+      await page.waitForTimeout(300);
+      await page.mouse.move(to.x, to.y, { steps: 5 });
+      await page.mouse.up();
+      await expect.soft(hint).toBeVisible();
+      await expect
+        .soft(editor)
+        .toHaveText(
+          /^Ask before changing the limit\.const delay = 500;That is all\.$/,
+        );
+    }
+
+    // Once this is on disk, so is anything the drags would have written.
+    await selectRichText(page, "limit");
+    await page.keyboard.type("cap");
+    await expect.poll(read).toContain("{~~limit~>cap~~}");
+    expect(read().replace(/\{~~limit~>cap~~\}\{[^}]*\}/, "limit")).toBe(source);
+  });
+
   test("moves an old comment out of a code block only when the reader says it is one @smoke", async ({
     page,
   }) => {
