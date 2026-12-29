@@ -391,10 +391,18 @@ function splitHtmlTexts(lexer: TokenizerThis["lexer"], html: string) {
 
     const structure = structurePattern.exec(skipped);
     if (structure) {
-      addText(position, "");
-      // Keep the indentation between rows or items with the tag that follows.
+      // A paragraph between items turns into an extra item. Between rows it
+      // moves outside the table. Keep comments there with the next tag, like
+      // indentation. Inside an item or cell they remain reviewable content.
+      const parent = stack.at(-1);
       const gap = html.slice(textStart, position);
-      const source = stack.length && !gap.trim() ? gap + skipped : skipped;
+      const keepGap =
+        parent &&
+        (!gap.trim() ||
+          (/^(?:ol|ul|table|thead|tbody|tfoot|tr)$/.test(parent.name) &&
+            !gap.replace(/<!--[\s\S]*?-->/g, "").trim()));
+      if (!keepGap) addText(position, "");
+      const source = keepGap ? gap + skipped : skipped;
       const name = structure[2].toLowerCase();
       if (structure[1]) {
         const start = stack.pop();

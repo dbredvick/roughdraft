@@ -857,12 +857,14 @@ test.describe("markdown round-trips", () => {
     page,
   }) => {
     const content =
-      '<ol start="4"><li>Build</li><li class="next"><a href="notes.md">Ship it</a></li></ol>\n\n<dl><dt id="Publish">Publish</dt><dd>Go live</dd></dl>\n';
+      '<ol start="4">\n  <!-- keep -->\n  <li>Build</li><li class="next"><a href="notes.md">Ship it</a></li></ol>\n\n<dl><dt id="Publish">Publish</dt><dd>Go live</dd></dl>\n';
     const filePath = writeProjectFile(projectDir, "lists.md", content);
     const read = () => readProjectFile(projectDir, "lists.md");
 
     await openMarkdownFile(page, filePath, "rich-text");
-    await expect(richTextEditor(page).getByRole("listitem")).toHaveCount(2);
+    const list = richTextEditor(page).getByRole("list");
+    await expect(list).toHaveAttribute("start", "4");
+    await expect(list.getByRole("listitem")).toHaveText(["Build", "Ship it"]);
     await selectRichText(page, "Ship");
     await page.keyboard.type("Send");
     await expect.poll(read).toContain("{~~Ship~>Send~~}");
@@ -873,6 +875,8 @@ test.describe("markdown round-trips", () => {
 
     await page.reload();
     await expect(page.getByTestId("document-review-rail")).toBeVisible();
+    await expect(list).toHaveAttribute("start", "4");
+    await expect(list.getByRole("listitem")).toHaveCount(2);
     await page.getByTestId("document-mode-trigger").click();
     await page.getByTestId("document-mode-option-editing").click();
     await selectRichText(page, "Publish");

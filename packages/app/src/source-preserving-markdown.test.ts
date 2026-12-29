@@ -814,12 +814,34 @@ suggestions:
   const nestedList = "<ul><li>Build\n  <ul><li>Ship</li></ul></li></ul>";
 
   it.each([
+    ['<ol start="4">', "</ol>"],
+    ["<ul>", "</ul>"],
+  ])("keeps an HTML comment in %s without adding a list item", (open, close) => {
+    const source = `${open}\n  <!-- keep -->\n  <li>Ship</li>\n${close}\n`;
+    const saved = saveWithFeedback(source, "Ship");
+    expect(saved).toBe(source.replace("Ship", "{==Ship==}{>>Why?<<}"));
+    const { doc } = criticMarkdownToEditorState(saved);
+    const list = doc.content?.[0];
+    expect(list?.content).toMatchObject([{ type: "listItem" }]);
+    expect(textOf(doc)).toBe("Ship");
+    if (close === "</ol>") expect(list?.attrs?.start).toBe(4);
+  });
+
+  it.each([
     ["table sections", screenshotTable],
     [
       "separate table bodies and a footer",
       '<table>\n  <tbody><tr><td>Build</td></tr><tr><td>Ship</td></tr></tbody>\n  <tbody><tr><td>Next</td></tr></tbody>\n  <tfoot class="total"><tr><td>3</td></tr></tfoot>\n</table>',
     ],
     ["nested list indentation", nestedList],
+    [
+      "comments between items and before the list closes",
+      "<ul><li>Build</li>\n  <!-- one --><!-- two -->\n  <li>Ship</li><!-- end --></ul>",
+    ],
+    [
+      "comments between table tags",
+      "<table>\n  <!-- rows -->\n  <tr><!-- cells --><td>Ship</td></tr>\n</table>",
+    ],
   ])("keeps %s when the editor serializes a comment", (_, element) => {
     const comment =
       '{==Ship==}{>>Why?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"}';
