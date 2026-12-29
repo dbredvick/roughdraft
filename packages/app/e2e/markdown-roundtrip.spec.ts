@@ -703,6 +703,54 @@ test.describe("markdown round-trips", () => {
     });
   }
 
+  test("comments on and edits a centered README header without losing its HTML @smoke", async ({
+    page,
+  }) => {
+    const content = `<div align="center">
+  <h1>Rocket</h1>
+  <p>Ship it on <a href="friday.md">Friday</a></p>
+</div>
+
+After.
+`;
+    const filePath = writeProjectFile(projectDir, "header.md", content);
+
+    await openMarkdownFile(page, filePath, "rich-text");
+    await selectRichText(page, "Rocket");
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Is this the name?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "header.md"))
+      .toContain("<h1>{==Rocket==}{>>Is this the name?<<}");
+
+    await page.reload();
+    await expect(page.getByTestId("document-review-rail")).toContainText(
+      "Is this the name?",
+    );
+    await expect(
+      richTextEditor(page).getByRole("heading", {
+        name: "Rocket",
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    await page.getByTestId("document-mode-trigger").click();
+    await page.getByTestId("document-mode-option-editing").click();
+    await selectRichText(page, "Ship");
+    await page.keyboard.type("Send");
+    await expect
+      .poll(() => readProjectFile(projectDir, "header.md"))
+      .toContain("Send it");
+    const saved = readProjectFile(projectDir, "header.md");
+    expect(
+      saved.replace(/\{==(.*?)==\}\{>>.*?<<\}\{[^}]*\}/, "$1"),
+      "file on disk without the comment",
+    ).toBe(content.replace("Ship it", "Send it"));
+
+    logE2eEvent("markdown-roundtrip.html-header-review", { file: "header.md" });
+  });
+
   test("keeps an escaped tag on screen after its line is edited @smoke", async ({
     page,
   }) => {

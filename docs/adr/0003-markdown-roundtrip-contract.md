@@ -14,9 +14,11 @@ A reader must not approve a file without knowing what is in it. HTML comments on
 
 HTML in the middle of a line is kept the same way. Tags the editor has formatting for, such as `<b>`, `<br>` and `<a href>`, look formatted and are saved with the author's tag. The editor holds each kind of formatting only once and in a fixed order, so where a tag's formatting would be lost or split up, as in `<b class="x">**bold**</b>`, the tag is shown as written instead. Comments and all other tags appear as small text that can be commented on or deleted, but not edited. A line that starts with a comment is read as a paragraph, although GFM would treat the whole line as HTML, because otherwise the comment would be hidden.
 
+HTML on lines of its own, such as `<p align="center">` in a README header, becomes ordinary paragraphs and headings, so its text can be commented on and edited. Each one remembers the tags right around its text. The text is read and saved as HTML, where `**` means nothing: new bold is written as `<strong>`. CriticMarkup inside it is live, as it is everywhere except in code. HTML with a structure of its own, such as `<table>` and `<ul>`, is still turned into the editor's own table or list, and is written as Markdown when an edit can't be placed in the original.
+
 A `<details>` block is shown as a disclosure that starts open, with its body read as Markdown. Comments and suggestions inside it are real feedback, as they already were to the CLI. An example of review markup belongs in code. The block's tags are kept as the author wrote them, and closing the disclosure doesn't change the file. HTML in its summary is treated like HTML in any other line.
 
-Text that would start an HTML tag, such as `<Button>`, is saved with an escape. Otherwise it would vanish the next time the file is opened. Inside `<summary>` the escape is `&lt;`, because GitHub doesn't read backslashes there.
+Text that would start an HTML tag, such as `<Button>`, is saved with an escape. Otherwise it would vanish the next time the file is opened. Inside `<summary>` and elements such as `<p align="center">` the escape is `&lt;`, because GitHub doesn't read backslashes there.
 
 Authors often leave out the backslash before a pipe in a code span or comment in a table. GFM would split the cell there. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.
 
