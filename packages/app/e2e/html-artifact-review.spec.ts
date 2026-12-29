@@ -9,6 +9,7 @@ import {
 import {
   createMarkdownProject,
   logE2eEvent,
+  muteLiveEvents,
   readProjectFile,
   removeMarkdownProject,
   writeProjectFile,
@@ -51,6 +52,36 @@ test.describe("HTML artifact review", () => {
 
   test.afterEach(() => {
     removeMarkdownProject(projectDir);
+  });
+
+  test("keeps loading plans when several are already open @smoke", async ({
+    page,
+    context,
+  }) => {
+    // Browsers allow six connections per site over HTTP/1.1, so a tab that
+    // holds even one open leaves too few for the plans opened after it.
+    for (let plan = 1; plan <= 7; plan += 1) {
+      const tab = plan === 1 ? page : await context.newPage();
+      const file = writeProjectFile(
+        projectDir,
+        `plan-${plan}.html`,
+        `<!doctype html><h1 id="title">Plan ${plan}</h1>`,
+      );
+      await openArtifact(tab, file);
+      await expect(
+        artifactFrame(tab).getByRole("heading", { name: `Plan ${plan}` }),
+      ).toBeVisible();
+    }
+
+    // The first tab still hears about changes, too.
+    writeProjectFile(
+      projectDir,
+      "plan-1.html",
+      '<!doctype html><h1 id="title">Plan 1, revised</h1>',
+    );
+    await expect(
+      artifactFrame(page).getByRole("heading", { name: "Plan 1, revised" }),
+    ).toBeVisible();
   });
 
   test("restores a legacy photo pin without following a truncated match to a new position", async ({
@@ -1108,9 +1139,7 @@ test.describe("HTML artifact review", () => {
     ).toBe(201);
 
     const stale = await context.newPage();
-    await stale.route("**/api/html-artifact/events**", (route) =>
-      route.abort(),
-    );
+    await muteLiveEvents(stale);
     await openArtifact(stale, artifactPath);
     const thread = stale.getByTestId("html-artifact-thread-c1");
     await thread.click();

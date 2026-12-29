@@ -35,8 +35,13 @@ const backend = {
 } as unknown as StorageBackend;
 
 class FakeEventSource {
-  addEventListener() {}
-  close() {}
+  static listeners = new Map<string, () => void>();
+  addEventListener(type: string, listener: () => void) {
+    FakeEventSource.listeners.set(type, listener);
+  }
+  close() {
+    FakeEventSource.listeners.clear();
+  }
 }
 
 function byTestId(container: HTMLElement, id: string) {
@@ -89,6 +94,7 @@ describe("HtmlArtifactWorkspace", () => {
       });
     });
     vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", undefined);
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal(
       "ResizeObserver",
@@ -179,6 +185,135 @@ describe("HtmlArtifactWorkspace", () => {
 
     expect(byTestId(container, "review-handoff-button")?.textContent).toBe(
       "Send review",
+    );
+  });
+
+  it("can still send comments after the agent's command was cut off", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Make this the primary action",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: false, watcherCount: 0 }),
+    });
+
+    expect(byTestId(container, "review-handoff-button")?.textContent).toBe(
+      "Send review",
+    );
+  });
+
+  it("says only that the review is saved when it is sent with no agent listening", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Make this the primary action",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: false, watcherCount: 0 }),
+      completeReview: async () => {
+        currentReview = Object.assign(review(currentReview.threads), {
+          submissionStatus: "saved",
+          lastReview: { round: 1, at: "2026-12-05T12:01:00.000Z" },
+        });
+        // The server announces the saved review; the page reads it again.
+        FakeEventSource.listeners.get("connected")?.();
+        return { delivered: false };
+      },
+    } as unknown as StorageBackend);
+
+    await act(async () => {
+      (
+        byTestId(container, "review-handoff-button") as HTMLButtonElement
+      ).click();
+    });
+
+    await vi.waitFor(() =>
+      act(async () => {
+        const banner = byTestId(container, "html-artifact-waiting");
+        expect(banner?.textContent ?? "").toContain("Review saved");
+      }),
+    );
+    expect(
+      byTestId(container, "review-handoff-button")?.textContent ?? "hidden",
+    ).toBe("hidden");
+  });
+
+  it("doesn't call the review saved while it is still on its way to the agent", async () => {
+    const openThread = {
+      id: "c1",
+      body: "Make this the primary action",
+      by: "user",
+      at: "2026-12-05T12:00:00.000Z",
+      status: "open",
+      anchor,
+      replies: [],
+    };
+    const submitted = (submissionStatus: string) =>
+      Object.assign(review([openThread]), {
+        submissionStatus,
+        lastReview: { round: 1, at: "2026-12-05T12:01:00.000Z" },
+      });
+    currentReview = review([openThread]);
+    let agentReceives = () => {};
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: true, watcherCount: 1 }),
+      completeReview: async () => {
+        currentReview = submitted("saved");
+        FakeEventSource.listeners.get("connected")?.();
+        await new Promise<void>((resolve) => {
+          agentReceives = resolve;
+        });
+        currentReview = submitted("sent");
+        return { delivered: true };
+      },
+    } as unknown as StorageBackend);
+
+    const button = () => byTestId(container, "review-handoff-button");
+    const banner = () => byTestId(container, "html-artifact-waiting");
+    await act(async () => (button() as HTMLButtonElement).click());
+    await vi.waitFor(() =>
+      act(async () =>
+        expect(byTestId(container, "html-artifact-comment-toggle")).toBeNull(),
+      ),
+    );
+    expect(button()?.textContent).toBe("Sending");
+    expect(banner()).toBeNull();
+
+    await act(async () => agentReceives());
+    expect(button()?.textContent).toBe("Sent");
+    expect(banner()?.textContent).toContain("Waiting for an update");
+  });
+
+  it("gives the reviewer a message to paste when no agent received the review", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    currentReview = { ...review(), submissionStatus: "saved" };
+    await render();
+
+    await act(async () => {
+      (
+        byTestId(container, "html-artifact-copy-handoff") as HTMLButtonElement
+      ).click();
+    });
+
+    expect(writeText).toHaveBeenCalledWith(
+      "I am done reviewing this file: /p/pricing.html",
     );
   });
 

@@ -114,3 +114,13 @@ export function logE2eEvent(event: string, data: Record<string, unknown> = {}) {
     })}\n`,
   );
 }
+
+/** Leaves the page unaware of changes made elsewhere, like a tab that lost its connection. */
+export async function muteLiveEvents(page: Page) {
+  await page.routeWebSocket(
+    /\/api\/(markdown-file|html-artifact)\/events/,
+    () => {
+      // Connected as far as the page can tell, but nothing ever arrives.
+    },
+  );
+}

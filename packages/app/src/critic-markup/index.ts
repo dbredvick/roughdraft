@@ -609,12 +609,14 @@ export function getCommentDescendantIds(
   }
 
   const descendantIds: string[] = [];
+  const seenIds = new Set([commentId]);
   const stack = [...(childrenByParentId.get(commentId) ?? [])].reverse();
 
   while (stack.length > 0) {
     const nextCommentId = stack.pop();
-    if (!nextCommentId) continue;
+    if (!nextCommentId || seenIds.has(nextCommentId)) continue;
 
+    seenIds.add(nextCommentId);
     descendantIds.push(nextCommentId);
 
     const childIds = childrenByParentId.get(nextCommentId) ?? [];
@@ -1424,6 +1426,33 @@ export function criticMarkdownToRenderedHtml(
   return { html, comments, changes, frontmatter, endmatter };
 }
 
+/**
+ * The rail shows the comments named on the highlighted text. A reply written in
+ * YAML names only its parent, so give it the parent's place in the document.
+ */
+function anchorRepliesWithTheirRoot(
+  node: JSONContent,
+  comments: ReadonlyMap<string, CriticComment>,
+) {
+  for (const mark of node.marks ?? []) {
+    if (mark.type !== "commentRef" || !Array.isArray(mark.attrs?.commentIds)) {
+      continue;
+    }
+
+    const anchoredIds = mark.attrs.commentIds as string[];
+    mark.attrs.commentIds = [
+      ...new Set([
+        ...anchoredIds,
+        ...anchoredIds.flatMap((id) => getCommentDescendantIds(id, comments)),
+      ]),
+    ];
+  }
+
+  for (const child of node.content ?? []) {
+    anchorRepliesWithTheirRoot(child, comments);
+  }
+}
+
 export function criticMarkdownToEditorState(
   markdown: string,
   options?: MarkdownOptions,
@@ -1442,6 +1471,7 @@ export function criticMarkdownToEditorState(
     yamlEndmatter?: string;
   };
   addEndmatterFeedback(comments, parsedEndmatter);
+  anchorRepliesWithTheirRoot(doc, comments);
   if (frontmatter) {
     doc.yamlFrontmatter = frontmatter;
   }

@@ -10,7 +10,7 @@ import {
 } from "../src/App";
 
 const AGENT_SETUP_PROMPT =
-  "Install Roughdraft for me using `npm i -g roughdraft`, then read https://roughdraft.md/setup.md and set yourself up to use it.";
+  "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plans-and-options-in-roughdraft skill it adds and use it when I ask for a plan.";
 
 function createDomRect({
   left = 0,

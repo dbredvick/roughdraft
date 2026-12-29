@@ -1,12 +1,60 @@
-import { expect, test } from "@playwright/test";
+import { type APIResponse, expect, type Page, test } from "@playwright/test";
 import {
   createMarkdownProject,
   logE2eEvent,
   openMarkdownFile,
   readProjectFile,
   removeMarkdownProject,
+  selectRichText,
   writeProjectFile,
 } from "./helpers";
+
+async function leaveComment(page: Page, anchor: string, text: string) {
+  await selectRichText(page, anchor);
+  await page.getByTestId("selection-menu-action-comment").click();
+  await page.getByTestId("comment-rail-c1-editor").fill(text);
+  await page.getByTestId("comment-rail-c1-action-save").click();
+}
+
+/** Keeps the next save in flight until released, so a click overlaps it on any machine. */
+async function holdNextSave(page: Page) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let markStarted = () => {};
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  let held = false;
+  await page.route("**/api/markdown-file?**", async (route) => {
+    if (route.request().method() === "PUT" && !held) {
+      held = true;
+      markStarted();
+      await released;
+    }
+    await route.continue();
+  });
+  return { started, release };
+}
+
+/** Settles on whichever comes first: the waiting agent hears back, or the reviewer sees the handoff error. */
+function handoffOutcome(page: Page, watch: Promise<APIResponse>) {
+  const errorTitle = "Could not notify agent";
+  return Promise.race([
+    watch.then(async (response) => {
+      const { events } = await response.json();
+      return events.length > 0 ? "agent notified" : "agent timed out";
+    }),
+    page
+      .getByText(errorTitle)
+      .waitFor({ timeout: 0 })
+      .then(
+        () => `reviewer saw: ${errorTitle}`,
+        () => "page closed",
+      ),
+  ]);
+}
 
 test.describe("review handoff", () => {
   let projectDir: string;
@@ -109,5 +157,66 @@ test.describe("review handoff", () => {
     });
 
     await pendingWatch;
+  });
+
+  test("delivers feedback when Done Reviewing is clicked right after commenting @smoke", async ({
+    page,
+    request,
+  }) => {
+    const relativePath = "comment-then-done.md";
+    const filePath = writeProjectFile(
+      projectDir,
+      relativePath,
+      "# Plan\n\nCap a room at five cards.\n",
+    );
+    const watch = request.post("/api/review-events/watch", {
+      data: { projectPath: projectDir, path: relativePath, timeoutSeconds: 10 },
+    });
+    pendingWatch = watch;
+
+    const save = await holdNextSave(page);
+
+    await openMarkdownFile(page, filePath);
+    await expect(page.getByTestId("review-handoff-button")).toBeVisible();
+    await leaveComment(page, "five cards", "Why five?");
+    await page.getByTestId("review-handoff-button").click();
+    save.release();
+
+    expect(await handoffOutcome(page, watch)).toBe("agent notified");
+    expect(readProjectFile(projectDir, relativePath)).toContain(
+      "{==five cards==}{>>Why five?<<}",
+    );
+  });
+
+  test("delivers the latest edit when Done Reviewing is clicked while an earlier autosave is still in flight", async ({
+    page,
+    request,
+  }) => {
+    const relativePath = "slow-autosave.md";
+    const filePath = writeProjectFile(
+      projectDir,
+      relativePath,
+      "# Plan\n\nCap a room at five cards.\n",
+    );
+    const watch = request.post("/api/review-events/watch", {
+      data: { projectPath: projectDir, path: relativePath, timeoutSeconds: 10 },
+    });
+    pendingWatch = watch;
+
+    const autosave = await holdNextSave(page);
+
+    await openMarkdownFile(page, filePath);
+    await expect(page.getByTestId("review-handoff-button")).toBeVisible();
+    await leaveComment(page, "five cards", "Why five?");
+    await autosave.started;
+
+    await selectRichText(page, "room");
+    await page.keyboard.type("table");
+    await page.getByTestId("review-handoff-button").click();
+    autosave.release();
+
+    expect(await handoffOutcome(page, watch)).toBe("agent notified");
+    expect(readProjectFile(projectDir, relativePath)).toContain("table");
+    await expect(page.getByTestId("file-conflict-notice")).toBeHidden();
   });
 });

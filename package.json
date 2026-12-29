@@ -28,6 +28,8 @@
     "test:coverage": "pnpm --filter @roughdraft/app exec vitest run --coverage && pnpm --filter @roughdraft/server exec vitest run --coverage",
     "check": "pnpm lint && pnpm test:selectors && pnpm test && pnpm build",
     "build": "pnpm --filter @roughdraft/rfm build && pnpm --filter @roughdraft/app build && pnpm --filter @roughdraft/server build",
+    "pack:fork": "node scripts/pack-fork.mjs",
+    "test:install": "./scripts/test-install.sh",
     "preview": "node packages/server/bin/roughdraft.mjs open README.md"
   },
   "files": [
@@ -38,12 +40,14 @@
     "packages/server/bin",
     "packages/server/bridge",
     "packages/server/defaults.mjs",
-    "packages/server/defaults.d.mts"
+    "packages/server/defaults.d.mts",
+    "packages/skill/SKILL.md"
   ],
   "dependencies": {
     "@roughdraft/rfm": "file:packages/rfm",
     "express": "^5.1.0",
-    "parse5": "^8.0.1"
+    "parse5": "^8.0.1",
+    "ws": "^8.18.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.12",

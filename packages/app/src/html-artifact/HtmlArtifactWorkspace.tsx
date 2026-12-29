@@ -12,7 +12,11 @@ import { Button } from "../components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "../components/ui/sheet";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { cn } from "../lib/utils";
-import { ReviewHandoffControl } from "../ReviewHandoffControl";
+import {
+  buildReviewHandoffCopyMessage,
+  ReviewHandoffControl,
+  writePlainTextToClipboard,
+} from "../ReviewHandoffControl";
 import type { CompleteReviewOptions, StorageBackend } from "../storage";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactFrame, type CommentDraft } from "./ArtifactFrame";
@@ -123,6 +127,7 @@ export function HtmlArtifactWorkspace({
   const refreshArtifact = useRef<(() => Promise<void>) | null>(null);
   const [review, setReview] = useState<HtmlReview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [handoffCopied, setHandoffCopied] = useState(false);
   const [frameKey, setFrameKey] = useState(0);
   const [frameLocation, setFrameLocation] = useState<FrameLocation>("loading");
   const frameLocationRef = useRef<FrameLocation>("loading");
@@ -130,6 +135,8 @@ export function HtmlArtifactWorkspace({
   const frameReady = frameLocation === "artifact";
   const [commentingRequested, setCommenting] = useState(false);
   const submission = review?.submissionStatus;
+  // Every review is saved first and sent a moment later.
+  const [handingOver, setHandingOver] = useState(false);
   const commenting =
     commentingRequested && !submission && frameLocation !== "elsewhere";
   const isWide = useMediaQuery(WIDE_LAYOUT_QUERY);
@@ -654,16 +661,21 @@ export function HtmlArtifactWorkspace({
       // Ending the round saves what the page looked like, so the next round
       // can show what the agent changed.
       const snapshot = await requestSnapshot();
+      setHandingOver(true);
       try {
-        return await backend.completeReview(relativePath, {
+        const result = await backend.completeReview(relativePath, {
           ...options,
           parts: snapshot?.parts,
           outsidePartsHash: snapshot?.outsidePartsHash,
           artifactVersion: snapshot?.version ?? artifact?.version,
         });
+        await refreshArtifact.current?.();
+        return result;
       } catch (error) {
         if (error instanceof Error) setError(error.message);
         throw error;
+      } finally {
+        setHandingOver(false);
       }
     },
     [artifact?.version, backend, requestSnapshot, relativePath],
@@ -856,10 +868,11 @@ export function HtmlArtifactWorkspace({
           reviewLabel="Send review"
           submissionPending={!!submission}
           showSuccessPopover={false}
+          savesWithoutAgent
           onCompleteReview={handleCompleteReview}
         />
       </header>
-      {submission ? (
+      {submission && !(handingOver && submission === "saved") ? (
         <div
           data-testid="html-artifact-waiting"
           role="status"
@@ -873,10 +886,28 @@ export function HtmlArtifactWorkspace({
                 : "Waiting for an update"}
           </span>{" "}
           {submission === "saved"
-            ? "No agent was connected. Ask your agent to reopen the file when it’s ready."
+            ? "Your agent wasn’t waiting. Tell it you’re done and it will pick up your review."
             : submission === "sent"
               ? "Your review was sent. The submitted draft stays here until your agent reopens the file."
               : "You’re viewing the approved draft."}
+          {submission === "saved" ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="html-artifact-copy-handoff"
+              className="ml-2"
+              onClick={() => {
+                void writePlainTextToClipboard(
+                  buildReviewHandoffCopyMessage(
+                    `${projectPath}/${relativePath}`,
+                  ),
+                ).then(() => setHandoffCopied(true));
+              }}
+            >
+              {handoffCopied ? "Copied" : "Copy message"}
+            </Button>
+          ) : null}
         </div>
       ) : null}
       {error ? (

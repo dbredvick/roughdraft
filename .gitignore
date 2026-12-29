@@ -1,6 +1,7 @@
 node_modules
 dist
 coverage
+/release
 playwright-report
 test-results
 .DS_Store

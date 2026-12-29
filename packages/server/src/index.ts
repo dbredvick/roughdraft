@@ -18,6 +18,9 @@ import { servableProjectFile } from "./project-files.js";
 import {
   addHtmlReviewThread,
   HtmlReviewFileError,
+  hasUndeliveredHtmlReview,
+  markHtmlReviewReceived,
+  pendingHtmlReview,
   htmlReviewFeedback,
   htmlReviewPathFor,
   htmlReviewSummary,
@@ -33,6 +36,7 @@ import {
   ROUGHDRAFT_PUBLIC_HOST,
   resolveBindHosts,
 } from "./network.js";
+import { serveLiveEvents } from "./live-events.js";
 import { ReviewEventQueue } from "./review-events.js";
 import { resolveUpdateStatus } from "./update-status.js";
 
@@ -81,10 +85,10 @@ interface CreateAppOptions {
   serverRoot?: string;
   homeDir?: string;
   staticDirPath?: string;
-  packageJsonPath?: string;
+  buildInfoPath?: string;
   fetchImpl?: typeof fetch;
-  packageName?: string;
   remoteDocumentToken?: string;
+  watchKeepAliveMs?: number;
 }
 
 interface CreateAppResult {
@@ -102,6 +106,8 @@ interface OpenRequestPayload {
   path?: string;
   url?: string;
   activateOnly?: boolean;
+  /** The command that sent this will wait for the review. */
+  waiting?: boolean;
 }
 
 interface RemoteSession {
@@ -128,6 +134,7 @@ interface RemoteDocumentSavePayload {
 const REMOTE_SESSION_TTL_MS = 5 * 60 * 1000;
 const REMOTE_SESSION_SWEEP_INTERVAL_MS = 60 * 1000;
 const REMOTE_SESSION_KEEPALIVE_MS = 15 * 1000;
+const WATCH_KEEPALIVE_MS = 30 * 1000;
 const MAX_OVERALL_COMMENT_LENGTH = 4_000;
 
 let nextOpenRequestClientId = 1;
@@ -691,7 +698,30 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
-  app.post("/api/review-events", (req, res) => {
+  /** Watch requests in progress; each settles on whether its command got a review. */
+  const handovers = new Set<{ path: string; received: Promise<boolean> }>();
+
+  function emitHtmlReview(
+    target: { absolutePath: string; projectDir: string; relativePath: string },
+    review: ReturnType<typeof readHtmlReview>,
+    version: string,
+    overallComment?: string,
+  ) {
+    return reviewEvents.emit({
+      documentPath: target.absolutePath,
+      projectPath: target.projectDir,
+      relativePath: target.relativePath,
+      version,
+      summary: htmlReviewSummary(review),
+      overallComment,
+      format: "html-artifact",
+      reviewPath: htmlReviewPathFor(target.absolutePath),
+      round: review.lastReview?.round,
+      feedback: htmlReviewFeedback(review),
+    });
+  }
+
+  app.post("/api/review-events", async (req, res) => {
     const target = reviewablePathFromRequest(req, res);
     if (!target) return;
 
@@ -740,17 +770,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
           const next = recordHtmlReviewRound(withComment, {
             parts: req.body?.parts,
             outsidePartsHash: req.body?.outsidePartsHash,
-            submission: {
-              html,
-              status:
-                reviewEvents.waiterCountForDocument(target.absolutePath) === 0
-                  ? "saved"
-                  : withComment.threads.some(
-                        (thread) => thread.status === "open",
-                      )
-                    ? "sent"
-                    : "approved",
-            },
+            submission: { html },
           }).review;
           return { review: next, result: next };
         });
@@ -762,18 +782,20 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         throw error;
       }
 
-      const result = reviewEvents.emit({
-        documentPath: target.absolutePath,
-        projectPath: target.projectDir,
-        relativePath: target.relativePath,
-        version: fileVersionFromContent(stats, html),
-        summary: htmlReviewSummary(review),
+      const { event } = emitHtmlReview(
+        target,
+        review,
+        fileVersionFromContent(stats, html),
         overallComment,
-        format: "html-artifact",
-        reviewPath: htmlReviewPathFor(target.absolutePath),
-        feedback: htmlReviewFeedback(review),
-      });
-      res.status(201).json(result);
+      );
+      // A command can go away while the review is on its way to it, so tell
+      // the reviewer what happened and not what was attempted.
+      const received = await Promise.all(
+        [...handovers]
+          .filter(({ path }) => path === target.absolutePath)
+          .map((handover) => handover.received),
+      );
+      res.status(201).json({ delivered: received.includes(true), event });
       return;
     }
 
@@ -817,15 +839,72 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     const afterSequence =
       typeof req.body?.afterSequence === "number" ? req.body.afterSequence : 0;
 
-    const result = await reviewEvents.wait({
-      documentPath: target.absolutePath,
-      afterSequence: fromNow ? reviewEvents.latestSequence() : afterSequence,
-      timeoutMs:
-        timeoutSeconds !== undefined ? timeoutSeconds * 1000 : undefined,
-      batchWindowMs: batchWindowSeconds * 1000,
+    // A review can take as long as the reviewer likes. Node's fetch gives up
+    // after five minutes without a byte, so send whitespace, which JSON allows
+    // before the payload.
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    const keepAlive = setInterval(
+      () => res.write("\n"),
+      options.watchKeepAliveMs ?? WATCH_KEEPALIVE_MS,
+    );
+    const disconnected = new AbortController();
+    res.on("close", () => {
+      clearInterval(keepAlive);
+      disconnected.abort();
     });
 
-    res.json(result);
+    const waiting = reviewEvents.wait(
+      {
+        documentPath: target.absolutePath,
+        afterSequence: fromNow ? reviewEvents.latestSequence() : afterSequence,
+        timeoutMs:
+          timeoutSeconds !== undefined ? timeoutSeconds * 1000 : undefined,
+        batchWindowMs: batchWindowSeconds * 1000,
+      },
+      disconnected.signal,
+    );
+
+    const flushed = new Promise<boolean>((resolve) => {
+      res.once("finish", () => resolve(true));
+      res.once("close", () => resolve(false));
+    });
+    const handOver = async () => {
+      const result = await waiting;
+      clearInterval(keepAlive);
+      res.end(JSON.stringify(result));
+      if (!(await flushed)) return false;
+      const round = result.events.at(-1)?.round;
+      if (round !== undefined) {
+        markHtmlReviewReceived(target.absolutePath, round);
+      }
+      return result.events.length > 0;
+    };
+    const handover = { path: target.absolutePath, received: handOver() };
+    handovers.add(handover);
+
+    try {
+      // The page stays locked until the agent opens the next round, so there
+      // is nothing to wait for but the review it already has.
+      if (isHtmlArtifactPath(target.absolutePath)) {
+        const pending = pendingHtmlReview(target.absolutePath);
+        if (pending) {
+          emitHtmlReview(
+            target,
+            pending,
+            fileVersionFromFile(target.absolutePath),
+          );
+        }
+      }
+    } catch (error) {
+      // The page tells the reviewer about an unreadable review file.
+      if (!(error instanceof HtmlReviewFileError)) throw error;
+    }
+
+    try {
+      await handover.received;
+    } finally {
+      handovers.delete(handover);
+    }
   });
 
   app.get("/api/review-events/status", (req, res) => {
@@ -1004,6 +1083,12 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         return;
       }
       try {
+        // An agent that opens the file to wait, with a finished review it has
+        // not seen, needs that review and not a new round.
+        if (payload.waiting && hasUndeliveredHtmlReview(targetPath)) {
+          res.json({ delivered: false, reviewWaiting: true });
+          return;
+        }
         reopenHtmlReview(targetPath);
       } catch (error) {
         if (error instanceof HtmlReviewFileError) {
@@ -1242,8 +1327,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   app.get("/api/update-status", async (_req, res) => {
     const updateStatus = await resolveUpdateStatus({
       fetchImpl,
-      packageJsonPath: options.packageJsonPath,
-      packageName: options.packageName,
+      buildInfoPath: options.buildInfoPath,
     });
     res.json(updateStatus);
   });
@@ -1426,6 +1510,7 @@ export async function createServer(
       (host) =>
         new Promise<void>((resolve, reject) => {
           const server = createHttpServer(app);
+          serveLiveEvents(server);
 
           server.once("error", (error: NodeJS.ErrnoException) => {
             if (

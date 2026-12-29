@@ -1,10 +1,19 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ARTIFACT_SANDBOX, injectBridge } from "./html-artifact";
-import { htmlReviewPathFor, readHtmlReview } from "./html-review";
+import {
+  htmlReviewPathFor,
+  markHtmlReviewReceived,
+  readHtmlReview,
+  setHtmlReviewThreadStatus,
+  updateHtmlReview,
+} from "./html-review";
 import { createApp } from "./index";
 
 const ARTIFACT = [
@@ -312,6 +321,161 @@ describe("HTML artifact routes", () => {
     expect(readHtmlReview(artifactPath).lastReview).toMatchObject({
       round: 2,
       parts: null,
+    });
+  });
+
+  describe("when the agent's command stops waiting", () => {
+    let server: Server;
+    let baseUrl: string;
+
+    beforeEach(async () => {
+      const { app } = createApp({
+        homeDir,
+        staticDirPath: projectDir,
+        watchKeepAliveMs: 20,
+      });
+      server = app.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    afterEach(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+
+    const target = () => ({ projectPath: projectDir, path: "dashboard.html" });
+
+    async function watch(signal?: AbortSignal, batchWindowSeconds = 0) {
+      return fetch(`${baseUrl}/api/review-events/watch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...target(), batchWindowSeconds }),
+        signal,
+      });
+    }
+
+    async function watcherCount(): Promise<number> {
+      const response = await request(server)
+        .get("/api/review-events/status")
+        .query(target());
+      return response.body.watcherCount;
+    }
+
+    async function leaveComment(body = "Make this primary") {
+      await request(server)
+        .post("/api/html-artifact/threads")
+        .query(target())
+        .send({ body, anchor })
+        .expect(201);
+    }
+
+    it("sends something before the review ends, so a long wait isn't dropped", async () => {
+      // fetch() only settles once the server has answered with headers.
+      const response = await watch();
+      expect(await watcherCount()).toBe(1);
+
+      await request(server).post("/api/review-events").send(target());
+      expect(await response.json()).toMatchObject({
+        timedOut: false,
+        events: [{ relativePath: "dashboard.html" }],
+      });
+    });
+
+    it("stops counting a killed command as an agent that is listening", async () => {
+      const killed = new AbortController();
+      await watch(killed.signal);
+      expect(await watcherCount()).toBe(1);
+
+      killed.abort();
+      await vi.waitFor(async () => expect(await watcherCount()).toBe(0));
+
+      const response = await request(server)
+        .post("/api/review-events")
+        .send(target());
+      expect(response.body.delivered).toBe(false);
+      expect(readHtmlReview(artifactPath).submission?.status).toBe("saved");
+    });
+
+    it("hands a review finished with nobody waiting to the next agent that waits", async () => {
+      await leaveComment();
+      await request(server).post("/api/review-events").send(target());
+
+      const opened = await request(server)
+        .post("/api/open-request")
+        .send({ path: artifactPath, url: "/", waiting: true });
+      expect(opened.body).toEqual({ delivered: false, reviewWaiting: true });
+
+      const payload = await (await watch()).json();
+      expect(payload.events).toHaveLength(1);
+      expect(payload.events[0].feedback).toMatchObject([
+        { id: "c1", body: "Make this primary" },
+      ]);
+      expect(readHtmlReview(artifactPath).submission?.status).toBe("sent");
+    });
+
+    it("keeps the review for the next agent when the command dies while receiving it", async () => {
+      await leaveComment();
+      const killed = new AbortController();
+      await watch(killed.signal, 0.3);
+      const sending = request(server).post("/api/review-events").send(target());
+      const sent = sending.then((response) => response.body.delivered);
+      await vi.waitFor(async () => expect(await watcherCount()).toBe(0));
+      killed.abort();
+
+      expect(await sent).toBe(false);
+      expect(readHtmlReview(artifactPath).submission?.status).toBe("saved");
+
+      const payload = await (await watch()).json();
+      expect(payload.events[0].feedback).toMatchObject([
+        { id: "c1", body: "Make this primary" },
+      ]);
+      expect(readHtmlReview(artifactPath).submission?.status).toBe("sent");
+    });
+
+    it("gives the same review again to an agent that lost it, even halfway through its edits", async () => {
+      await leaveComment();
+      const first = await watch();
+      const sent = await request(server)
+        .post("/api/review-events")
+        .send(target());
+      expect(sent.body.delivered).toBe(true);
+      await first.json();
+      updateHtmlReview(artifactPath, (review) =>
+        setHtmlReviewThreadStatus(review, { targetId: "c1", resolved: true }),
+      );
+
+      const payload = await (await watch()).json();
+      expect(payload.events[0].feedback).toMatchObject([
+        { id: "c1", body: "Make this primary" },
+      ]);
+    });
+
+    it("doesn't take a late answer about one round for the next", async () => {
+      await leaveComment();
+      await request(server).post("/api/review-events").send(target());
+      await request(server)
+        .post("/api/open-request")
+        .send({ path: artifactPath, url: "/" });
+      await request(server).post("/api/review-events").send(target());
+
+      markHtmlReviewReceived(artifactPath, 1);
+      expect(readHtmlReview(artifactPath).submission?.status).toBe("saved");
+      markHtmlReviewReceived(artifactPath, 2);
+      expect(readHtmlReview(artifactPath).submission?.status).toBe("sent");
+    });
+
+    it("opens the next round when the agent already acted on that review", async () => {
+      await leaveComment();
+      await request(server).post("/api/review-events").send(target());
+      fs.writeFileSync(artifactPath, ARTIFACT.replace("Export CSV", "Export"));
+
+      const opened = await request(server)
+        .post("/api/open-request")
+        .send({ path: artifactPath, url: "/", waiting: true });
+
+      expect(opened.body).toEqual({ delivered: false });
+      expect(readHtmlReview(artifactPath).submission).toBeUndefined();
     });
   });
 });

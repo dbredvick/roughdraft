@@ -1,81 +1,84 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { compareVersions, resolveUpdateStatus } from "./update-status";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveUpdateStatus } from "./update-status";
 
-describe("compareVersions", () => {
-  it("orders numeric versions correctly", () => {
-    expect(compareVersions("0.1.0", "0.2.0")).toBeLessThan(0);
-    expect(compareVersions("1.4.0", "1.4.0")).toBe(0);
-    expect(compareVersions("2.0.0", "1.9.9")).toBeGreaterThan(0);
-  });
-
-  it("treats prereleases as older than stable releases", () => {
-    expect(compareVersions("0.2.0-beta.1", "0.2.0")).toBeLessThan(0);
-    expect(compareVersions("0.2.0-beta.2", "0.2.0-beta.1")).toBeGreaterThan(0);
-  });
-});
+const INSTALLED = {
+  version: "0.1.10-html.gaaaaaaa",
+  commit: "aaaaaaa1",
+  committedAt: "2026-12-28T12:00:00.000Z",
+};
+const NEWER = {
+  version: "0.1.10-html.gbbbbbbb",
+  commit: "bbbbbbb1",
+  committedAt: "2026-12-29T12:00:00.000Z",
+};
 
 describe("resolveUpdateStatus", () => {
-  const tempPaths: string[] = [];
+  let tempDir: string;
+  let buildInfoPath: string;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "roughdraft-build-"));
+    buildInfoPath = path.join(tempDir, "build-info.json");
+    fs.writeFileSync(buildInfoPath, JSON.stringify(INSTALLED));
+  });
 
   afterEach(() => {
-    tempPaths.forEach((tempPath) => {
-      fs.rmSync(tempPath, { recursive: true, force: true });
-    });
-    tempPaths.length = 0;
+    fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("reports when the installed version is behind npm", async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "roughdraft-pkg-"));
-    const packageJsonPath = path.join(tempDir, "package.json");
-    tempPaths.push(tempDir);
-    fs.writeFileSync(
-      packageJsonPath,
-      JSON.stringify({ name: "roughdraft", version: "0.1.0" }),
-    );
+  it("offers a newer release of the fork, and the command that installs it", async () => {
+    const fetchImpl = vi.fn(async () => Response.json(NEWER));
 
-    const status = await resolveUpdateStatus({
-      packageJsonPath,
-      fetchImpl: async () =>
-        new Response(JSON.stringify({ version: "0.2.0" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-    });
+    const status = await resolveUpdateStatus({ buildInfoPath, fetchImpl });
 
-    expect(status).toEqual({
-      packageName: "roughdraft",
-      currentVersion: "0.1.0",
-      latestVersion: "0.2.0",
+    expect(status).toMatchObject({
+      currentVersion: INSTALLED.version,
+      latestVersion: NEWER.version,
       updateAvailable: true,
-      updateCommand: "npm i -g roughdraft@latest",
     });
+    // Following npm's `roughdraft` would replace the fork with upstream.
+    expect(status.updateCommand).toContain("dbredvick/roughdraft");
+    expect(status.updateCommand).not.toContain("npm");
+    expect(String(fetchImpl.mock.calls[0])).toContain("dbredvick/roughdraft");
   });
 
-  it("degrades cleanly when npm cannot be reached", async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "roughdraft-pkg-"));
-    const packageJsonPath = path.join(tempDir, "package.json");
-    tempPaths.push(tempDir);
-    fs.writeFileSync(
-      packageJsonPath,
-      JSON.stringify({ name: "roughdraft", version: "0.1.0" }),
-    );
+  it("doesn't call an older release an update to a newer local build", async () => {
+    fs.writeFileSync(buildInfoPath, JSON.stringify(NEWER));
 
     const status = await resolveUpdateStatus({
-      packageJsonPath,
+      buildInfoPath,
+      fetchImpl: async () => Response.json(INSTALLED),
+    });
+
+    expect(status.updateAvailable).toBe(false);
+  });
+
+  it("stays quiet offline", async () => {
+    const status = await resolveUpdateStatus({
+      buildInfoPath,
       fetchImpl: async () => {
         throw new Error("offline");
       },
     });
 
-    expect(status).toEqual({
-      packageName: "roughdraft",
-      currentVersion: "0.1.0",
+    expect(status).toMatchObject({
       latestVersion: null,
       updateAvailable: false,
-      updateCommand: "npm i -g roughdraft@latest",
     });
+  });
+
+  it("doesn't look for updates from a checkout", async () => {
+    const fetchImpl = vi.fn(async () => Response.json(NEWER));
+
+    const status = await resolveUpdateStatus({
+      buildInfoPath: path.join(tempDir, "missing.json"),
+      fetchImpl,
+    });
+
+    expect(status.updateAvailable).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

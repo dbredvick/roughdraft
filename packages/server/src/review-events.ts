@@ -17,6 +17,7 @@ export interface ReviewCompletedEventInput {
   /** Present for HTML artifacts; Markdown events keep their original shape. */
   format?: "html-artifact";
   reviewPath?: string;
+  round?: number;
   feedback?: HtmlFeedbackItem[];
 }
 
@@ -94,8 +95,14 @@ export class ReviewEventQueue {
     return { delivered, event };
   }
 
+  /**
+   * Aborting the signal forgets the waiter. A command that was killed must stop
+   * counting as an agent that is listening, or the reviewer is told their
+   * review was sent when nobody received it.
+   */
   wait(
     options: WaitForReviewEventsOptions = {},
+    signal?: AbortSignal,
   ): Promise<WaitForReviewEventsResult> {
     const normalized = normalizeWaitOptions(options);
     const existing = this.matchingEvents(normalized);
@@ -120,6 +127,11 @@ export class ReviewEventQueue {
       };
 
       this.waiters.add(waiter);
+      signal?.addEventListener(
+        "abort",
+        () => this.resolveWaiter(waiter, true),
+        { once: true },
+      );
       appendSlog("review-events.wait", {
         documentPath: normalized.documentPath ?? null,
         afterSequence: normalized.afterSequence,
@@ -136,10 +148,12 @@ export class ReviewEventQueue {
     return this.nextSequence - 1;
   }
 
+  /** Agents still listening; one already being handed a review is not. */
   waiterCountForDocument(documentPath: string): number {
     const normalizedPath = path.resolve(documentPath);
     return [...this.waiters].filter(
-      (waiter) => waiter.options.documentPath === normalizedPath,
+      (waiter) =>
+        waiter.options.documentPath === normalizedPath && !waiter.batchTimeout,
     ).length;
   }
 

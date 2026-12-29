@@ -1,6 +1,35 @@
 # Roughdraft
 A local app for editing Markdown and reviewing HTML with your AI agent.
 
+<a id="install"></a>
+## This fork: plan in HTML
+
+This is [Drew Bredvick's](https://drew.tech) fork of [Lex-Inc/roughdraft](https://github.com/Lex-Inc/roughdraft). Ask your agent for a plan and it writes a web page, with tables, diagrams, mockups and options side by side. You click the part you want to talk about and leave a comment there. The agent answers each comment, revises the page and opens the next round, which starts with what changed since your last review.
+
+Install it on a Mac with Node 20 or newer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash
+```
+
+That gives you the `roughdraft` command and a skill for Claude Code and Codex that makes HTML their default for plans. Run the same line again to update. If you had the npm version, this replaces it. If npm's global folder needs root, it installs to `~/.local` and adds `~/.local/bin` to your PATH in your shell's startup file.
+
+To start, open a new Claude Code or Codex session and ask for a plan the way you normally would:
+
+```text
+Plan how to add a pause button to the game.
+```
+
+The plan opens in your browser. Press **C** and click anything to comment on it, or select the exact words you mean. **Send review** hands your comments to the agent, and **Approve** tells it you're happy with the plan. If the agent has stopped waiting by the time you finish, your review is saved; tell it you're done and it picks up from there.
+
+Markdown review works as it does upstream, and it's still the better choice when you're editing the words themselves.
+
+To remove it, run `npm rm -g @dbredvick/roughdraft` and delete `plans-and-options-in-roughdraft` from `~/.claude/skills` and `~/.agents/skills`. If it went to `~/.local`, add `--prefix ~/.local` to that command and take the `# Roughdraft` lines out of your shell's startup file.
+
+## Upstream Roughdraft
+
+The rest of this page is upstream's. Its `npm i -g roughdraft` installs the version without HTML review.
+
 {==Open one markdown file on your machine. Review it, comment on it, and suggest edits.==}{>>What does this mean?<<}{id="c3" by="user" at="2026-04-30T20:18:51.163Z"}{>>It means Roughdraft works with a normal local Markdown file: you open one .md file from your computer, read it in the app, leave inline comments, and propose edits that are saved back into the Markdown using CriticMarkup.<<}{id="c4" by="AI" at="2026-04-30T20:19:39.000Z" re="c3"}{>>cjool<<}{id="c5" by="user" at="2026-05-07T20:38:25.621Z" re="c4"}
 
 Paste this into your coding agent:
@@ -184,7 +213,7 @@ roughdraft-dev-roughdraft open /absolute/path/to/report.html
 - Choose **Comment** (or press `C`), then click the part of the page you want to comment on, or drag across the words you mean. Outside comment mode, select words as usual and click the **Comment** button that appears (or press `C`). The numbered pin follows the part or words as you scroll or resize, and quoted words stay highlighted. Select a pin to reply, resolve, or delete the thread.
 - In a wide window, choose **Desktop** (1280px), **Tablet** (820px), or **Mobile** (390px). Roughdraft keeps the layout you chose, even when it has to zoom out to fit beside the comments. The toolbar shows the zoom percentage when the page is scaled down. If a comment was made at a different width, click the width on its card to return to that layout. In a narrow window, the card tells you if the original width is too wide to restore.
 - Comments stay in `report.html.roughdraft.json` when the agent rewrites the HTML. If Roughdraft can't find a match for a pin, the thread stays in the comment list and goes back to the agent with the rest of the open feedback.
-- When you're ready to send feedback, click **I'm done** (or **Approve** if you made no changes). The waiting command prints the open threads.
+- When you're ready to send feedback, click **Send review** (or **Approve** if you have no open comments). The waiting command prints the open threads.
 
 ```text
 c1  <button> "Choose Pro"
@@ -222,7 +251,7 @@ doctor [path]      Diagnose setup or validate Markdown
 help agent         Print the agent setup prompt
 help criticmarkup  Show CriticMarkup examples
 help html          Explain HTML review and feedback
-agent-setup        Print the agent setup prompt
+agent-setup        Print the setup prompt, or --install the planning skill
 criticmarkup       Show CriticMarkup examples
 ```
 

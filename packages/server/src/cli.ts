@@ -9,6 +9,12 @@ import {
   type RfmDiagnostic,
   validateRoughdraftMarkdown,
 } from "@roughdraft/rfm";
+import { installAgentSkills } from "./agent-setup.js";
+import {
+  describeVersion,
+  INSTALL_COMMAND,
+  readBuildInfo,
+} from "./build-info.js";
 import {
   addHtmlReviewReply,
   formatHtmlFeedbackForTerminal,
@@ -27,10 +33,9 @@ import {
 import { findAvailablePort } from "./ports.js";
 import { resolveUpdateStatus, type UpdateStatus } from "./update-status.js";
 
-const AGENT_SETUP_URL = "https://roughdraft.md/setup.md";
 const ROUGHDRAFT_FLAVORED_MARKDOWN_SPEC_URL =
   "https://roughdraft.md/spec/roughdraft-flavored-markdown.md";
-const AGENT_SETUP_PROMPT = `Install Roughdraft for me using \`npm i -g roughdraft\`, then read ${AGENT_SETUP_URL} and set yourself up to use it.`;
+const AGENT_SETUP_PROMPT = `Install Roughdraft for me by running \`${INSTALL_COMMAND}\`, then read the plans-and-options-in-roughdraft skill it adds and use it when I ask for a plan.`;
 const STATUS_PATH = "/api/status";
 const STATUS_TIMEOUT_MS = 750;
 const SERVER_WAIT_ATTEMPTS = 40;
@@ -874,7 +879,9 @@ function printHelp(log: (message: string) => void) {
   log("  help criticmarkup  Show CriticMarkup examples");
   log("  help html          Explain HTML review and feedback");
   log("  help plan          How to write a plan as an HTML artifact");
-  log("  agent-setup        Print the agent setup prompt");
+  log(
+    "  agent-setup        Print the setup prompt, or --install the planning skill",
+  );
   log("  criticmarkup       Show CriticMarkup examples");
   log("");
   log("Flags:");
@@ -892,8 +899,9 @@ function printHelp(log: (message: string) => void) {
   log("  roughdraft watch ./draft.md --json");
   log("  roughdraft status --json");
   log("");
-  log(`Agent setup: ${AGENT_SETUP_URL}`);
-  log("Use `roughdraft help agent` for a copyable setup prompt.");
+  log(
+    "Agent setup: `roughdraft agent-setup --install` teaches Claude Code and Codex to plan here.",
+  );
 }
 
 function printCommandHelp(
@@ -1081,10 +1089,11 @@ function printAgentHelp(log: (message: string) => void) {
   log("");
   log(AGENT_SETUP_PROMPT);
   log("");
-  log(`Live setup instructions: ${AGENT_SETUP_URL}`);
-  log("");
   log(
-    "This command only prints setup text. It does not edit agent instruction files.",
+    "Already installed? `roughdraft agent-setup --install` adds the planning skill",
+  );
+  log(
+    "for Claude Code and Codex. It doesn't edit your CLAUDE.md or AGENTS.md.",
   );
 }
 
@@ -1105,7 +1114,9 @@ function printHtmlArtifactHelp(log: (message: string) => void) {
   log("  edits the .html file, so you can rewrite the artifact freely.");
   log("");
   log("When the review is complete:");
-  log("  Click I'm done (or Approve if you made no changes) to send feedback.");
+  log(
+    "  Click Send review (or Approve if you have no open comments) to finish.",
+  );
   log("  The waiting `roughdraft open` command prints the open threads.");
   log('    c1  <h3> "Stream it from the server"');
   log("        id: option-server");
@@ -1250,8 +1261,13 @@ A stable id on everything you may revise
 
 Open it and wait
   roughdraft open /absolute/path/to/plan.html
-  Leave the command running until the user presses I'm done or Approve.
-  Do not interrupt, kill or background it.
+  The command exits when the user presses Send review or Approve, and prints
+  their comments. That can take an hour, so run it in a way that outlives
+  your usual command timeout. In Claude Code, use run_in_background with a
+  timeout of 7200000 and end your turn; you are woken when it exits. In
+  Codex, keep waiting on the same session.
+  If the wait is cut off, roughdraft watch <file> picks it up again, and
+  returns straight away if the user finished in the meantime.
 
 Answer every thread, then open it again
   When the review comes back, read every open comment. A comment that
@@ -1631,8 +1647,8 @@ async function sendOpenRequestToExistingWindow(
   baseUrl: string,
   targetUrl: string,
   openPath: string,
-  activateOnly = false,
-): Promise<boolean> {
+  options: { activateOnly: boolean; waiting: boolean },
+): Promise<{ delivered: boolean; reviewWaiting: boolean }> {
   try {
     const requestUrl = new URL("/api/open-request", baseUrl);
     const response = await deps.fetchImpl(requestUrl, {
@@ -1641,7 +1657,8 @@ async function sendOpenRequestToExistingWindow(
       body: JSON.stringify({
         path: openPath,
         url: targetUrl,
-        ...(activateOnly ? { activateOnly: true } : {}),
+        ...(options.activateOnly ? { activateOnly: true } : {}),
+        ...(options.waiting ? { waiting: true } : {}),
       }),
       signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
     });
@@ -1655,15 +1672,21 @@ async function sendOpenRequestToExistingWindow(
       );
     }
 
-    const payload = (await response.json()) as { delivered?: unknown };
+    const payload = (await response.json()) as {
+      delivered?: unknown;
+      reviewWaiting?: unknown;
+    };
     if (typeof payload.delivered !== "boolean") {
       throw new Error("Invalid open response from the server.");
     }
-    return payload.delivered;
+    return {
+      delivered: payload.delivered,
+      reviewWaiting: payload.reviewWaiting === true,
+    };
   } catch (error) {
     // For HTML, this request publishes the round before attempting delivery.
     if (isHtmlArtifactPath(openPath)) throw error;
-    return false;
+    return { delivered: false, reviewWaiting: false };
   }
 }
 
@@ -2148,7 +2171,11 @@ async function stopTrackedServer(deps: CliDependencies): Promise<{
     };
   }
 
-  removeServerStateFile(stateFilePath);
+  // An agent's waiting command may already have started the next server. Its
+  // record stays, or no later `stop` or update could find it.
+  if (readServerStateFromDisk(stateFilePath)?.pid === persistedState.pid) {
+    removeServerStateFile(stateFilePath);
+  }
   return {
     failedPid: null,
     persistedState,
@@ -2198,6 +2225,7 @@ async function runDoctor(
 
   const report = {
     packageVersion: readPackageVersion(),
+    commit: readBuildInfo()?.commit ?? null,
     nodeVersion: process.version,
     commandPath,
     stateFile: stateFilePath,
@@ -2272,6 +2300,28 @@ async function runDoctor(
     deps.log(`Dev state dir: ${report.devWrapper.stateDir ?? "unknown"}`);
   }
 
+  return 0;
+}
+
+function runAgentSetup(deps: CliDependencies): number {
+  const homeDir = deps.env.HOME?.trim() || os.homedir();
+  const skills = installAgentSkills({
+    skillFile: path.join(currentServerRoot, "packages/skill/SKILL.md"),
+    homeDir,
+    env: deps.env,
+  });
+  for (const { agent, file, status } of skills) {
+    const shown = file.startsWith(`${homeDir}${path.sep}`)
+      ? `~${file.slice(homeDir.length)}`
+      : file;
+    deps.log(
+      status === "kept"
+        ? `${agent}: left ${shown} alone because Roughdraft didn't write it. Move it and run \`roughdraft agent-setup --install\` to use Roughdraft's.`
+        : status === "unchanged"
+          ? `${agent}: skill is up to date (${shown})`
+          : `${agent}: skill ${status} (${shown})`,
+    );
+  }
   return 0;
 }
 
@@ -2355,6 +2405,24 @@ async function runMarkdownDoctor(
   return validation.ok ? 0 : 1;
 }
 
+/**
+ * An agent that polls this command sees nothing but silence while the user
+ * reads, and gives up after a few minutes. Every minute at first, then less
+ * often so a long review doesn't fill the output.
+ */
+function remindToKeepWaiting(log: (message: string) => void) {
+  let minutes = 0;
+  const timer = setInterval(() => {
+    minutes += 1;
+    if (minutes <= 30 || minutes % 5 === 0) {
+      log(
+        `No review yet after ${minutes} min. They're still reading, so keep waiting on this command.`,
+      );
+    }
+  }, 60_000);
+  return () => clearInterval(timer);
+}
+
 async function runWatch(
   deps: CliDependencies,
   targetPath: string,
@@ -2386,23 +2454,7 @@ async function runWatch(
     body.timeoutSeconds = options.timeoutSeconds;
   }
 
-  const response = await deps.fetchImpl(
-    new URL("/api/review-events/watch", serverUrl),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      ...(options.timeoutSeconds !== undefined
-        ? { signal: AbortSignal.timeout((options.timeoutSeconds + 5) * 1000) }
-        : {}),
-    },
-  );
-
-  if (!response.ok) {
-    throw new Error(`Failed to watch review events: ${response.status}`);
-  }
-
-  const payload = (await response.json()) as {
+  let payload: {
     events?: Array<{
       format?: string;
       reviewPath?: string;
@@ -2411,6 +2463,32 @@ async function runWatch(
     timedOut?: boolean;
     nextSequence?: number;
   };
+  const stopReminding = json ? () => {} : remindToKeepWaiting(deps.log);
+  try {
+    const response = await deps.fetchImpl(
+      new URL("/api/review-events/watch", serverUrl),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        ...(options.timeoutSeconds !== undefined
+          ? { signal: AbortSignal.timeout((options.timeoutSeconds + 5) * 1000) }
+          : {}),
+      },
+    );
+    if (!response.ok) {
+      deps.error(`Failed to watch review events: ${response.status}`);
+      return 1;
+    }
+    payload = (await response.json()) as typeof payload;
+  } catch {
+    deps.error(
+      `Lost the Roughdraft server before the review was finished. Keep waiting with: roughdraft watch ${target.openPath}`,
+    );
+    return 1;
+  } finally {
+    stopReminding();
+  }
 
   if (json) {
     emitJson(deps.log, payload);
@@ -2607,7 +2685,12 @@ export async function runCli(
     }
 
     if (parsed.global.version) {
-      deps.log(readPackageVersion());
+      deps.log(
+        describeVersion(readBuildInfo(), {
+          version: readPackageVersion(),
+          root: currentServerRoot,
+        }),
+      );
       return 0;
     }
 
@@ -2687,6 +2770,12 @@ export async function runCli(
     }
 
     if (command === "agent-setup") {
+      if (rest.length > 0 && (rest.length > 1 || rest[0] !== "--install")) {
+        deps.error("Usage: roughdraft agent-setup [--install]");
+        return USAGE_ERROR;
+      }
+      if (rest[0] === "--install") return runAgentSetup(deps);
+
       shouldPrintUpdateNotice = true;
       printAgentHelp(deps.log);
       return 0;
@@ -3144,25 +3233,27 @@ export async function runCli(
       }
 
       const targetUrl = buildTargetUrl(baseUrl, openPath);
+      const shouldWatch = !options.noWatch && !options.printUrl;
       let openMode: OpenMode = "disabled";
+      let reviewWaiting = false;
       const openWindow = !options.noOpen && deps.env.ROUGHDRAFT_NO_OPEN !== "1";
       if (openWindow || (!options.printUrl && isHtmlArtifactPath(openPath))) {
         let delivered: boolean;
         try {
-          delivered = await sendOpenRequestToExistingWindow(
+          ({ delivered, reviewWaiting } = await sendOpenRequestToExistingWindow(
             deps,
             baseUrl,
             targetUrl,
             openPath,
-            !openWindow,
-          );
+            { activateOnly: !openWindow, waiting: shouldWatch },
+          ));
         } catch (error) {
           deps.error(
             `Could not publish the HTML review: ${error instanceof Error ? error.message : String(error)}`,
           );
           return 1;
         }
-        if (openWindow) {
+        if (openWindow && !reviewWaiting) {
           openMode = delivered ? "existing-window" : deps.openUrl(targetUrl);
         }
       }
@@ -3181,10 +3272,10 @@ export async function runCli(
         return 0;
       }
 
-      const shouldWatch = !options.noWatch && !options.printUrl;
-
       if (shouldWatch) {
-        if (!json) {
+        if (!json && reviewWaiting) {
+          deps.log("This review was finished while no agent was waiting.");
+        } else if (!json) {
           if (openMode === "chrome-app") {
             deps.log(`Opened Roughdraft in a Chrome app window: ${targetUrl}`);
           } else if (openMode === "existing-window") {

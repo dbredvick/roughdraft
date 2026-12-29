@@ -1133,9 +1133,11 @@ function parseRoughdraftEndmatter(markdown: string): RoughdraftEndmatter {
   if (!isPlainObject(parsed)) return empty;
   const hasRoughdraftKeys = "comments" in parsed || "suggestions" in parsed;
   if (!hasRoughdraftKeys) return empty;
+  const body = markdown.slice(0, match.offset);
   if (
-    !markdown.slice(0, match.offset).includes("{#") &&
-    !hasDocumentLevelComment(parsed)
+    !body.includes("{#") &&
+    !hasDocumentLevelComment(parsed) &&
+    !repliesToInlineComment(parsed, body)
   ) {
     return empty;
   }
@@ -1164,6 +1166,16 @@ function hasDocumentLevelComment(parsed: Record<string, unknown>): boolean {
   }
 
   return false;
+}
+
+/** Documents from the editor keep `id="c1"` inline, and agents reply in YAML. */
+function repliesToInlineComment(
+  parsed: Record<string, unknown>,
+  body: string,
+): boolean {
+  return [...readEndmatterEntries(parsed.comments).values()].some(
+    ({ re }) => typeof re === "string" && body.includes(`id="${re}"`),
+  );
 }
 
 function findFinalYamlEndmatter(

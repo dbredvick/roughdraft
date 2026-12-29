@@ -1,3 +1,4 @@
+import { openLiveEvents } from "./live-events";
 import {
   type BackendInfo,
   type CompleteReviewOptions,
@@ -90,21 +91,17 @@ export class ApiBackend implements StorageBackend {
     relativePath: string,
     onChange: (event: MarkdownFileChangeEvent) => void,
   ): () => void {
-    const source = new EventSource(
+    const source = openLiveEvents(
       this.buildUrl("/api/markdown-file/events", { path: relativePath }),
     );
 
     source.addEventListener("change", (event) => {
       try {
-        onChange(JSON.parse((event as MessageEvent<string>).data));
+        onChange(JSON.parse(event.data));
       } catch (error) {
         console.error("Failed to read markdown file change event:", error);
       }
     });
-
-    source.onerror = (error) => {
-      console.error("Markdown file event stream failed:", error);
-    };
 
     return () => {
       source.close();

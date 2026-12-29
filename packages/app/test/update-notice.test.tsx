@@ -25,11 +25,10 @@ describe("UpdateNotice", () => {
       root.render(
         <UpdateNotice
           updateStatus={{
-            packageName: "roughdraft",
             currentVersion: "0.1.0",
             latestVersion: "0.2.0",
             updateAvailable: true,
-            updateCommand: "npm i -g roughdraft@latest",
+            updateCommand: "curl example.com/install.sh | bash",
           }}
         />,
       );

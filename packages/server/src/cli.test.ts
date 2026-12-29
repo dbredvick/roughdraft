@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateRoughdraftMarkdown } from "@roughdraft/rfm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCliDependencies,
   createDefaultOpenUrl,
@@ -133,7 +133,6 @@ describe("cli", () => {
 
   async function noUpdateStatus() {
     return {
-      packageName: "roughdraft",
       currentVersion: "0.1.0",
       latestVersion: "0.1.0",
       updateAvailable: false,
@@ -280,7 +279,6 @@ describe("cli", () => {
     const exitCode = await runCli(["open", documentPath, "--no-watch"], {
       ...test.deps,
       resolveUpdateStatus: async () => ({
-        packageName: "roughdraft",
         currentVersion: "0.1.1",
         latestVersion: "0.1.3",
         updateAvailable: true,
@@ -304,7 +302,6 @@ describe("cli", () => {
       {
         ...test.deps,
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.1",
           latestVersion: "0.1.3",
           updateAvailable: true,
@@ -899,6 +896,25 @@ describe("cli", () => {
     expect(test.getLastOpenedUrl()).toBeNull();
   });
 
+  it("keeps the record of a server an agent starts while the old one stops", async () => {
+    const test = createTestDependencies();
+    await runCli(["start"], test.deps);
+    const stateFile = path.join(stateDir, "server.json");
+    const oldState = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    const { stopProcess } = test.deps;
+    const newState = { ...oldState, pid: oldState.pid + 1 };
+
+    await runCli(["stop"], {
+      ...test.deps,
+      stopProcess: async (pid) => {
+        await stopProcess(pid);
+        fs.writeFileSync(stateFile, JSON.stringify(newState));
+      },
+    });
+
+    expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toEqual(newState);
+  });
+
   it("stops the running server and removes persisted state", async () => {
     const test = createTestDependencies();
 
@@ -967,6 +983,34 @@ describe("cli", () => {
     expect(test.logs.join("\n")).toContain("mcp");
   });
 
+  it("tells an agent that polls the command to keep waiting", async () => {
+    const test = createTestDependencies();
+    const documentPath = path.join(projectDir, "plan.md");
+    fs.writeFileSync(documentPath, "# Plan\n");
+    await ensureServerRunning(test.deps, { projectDir });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+    try {
+      await runCli(["watch", documentPath], {
+        ...test.deps,
+        fetchImpl: async (input, init) => {
+          if (!String(input).endsWith("/api/review-events/watch")) {
+            return test.deps.fetchImpl(input, init);
+          }
+          vi.advanceTimersByTime(2 * 60_000);
+          return Response.json({ events: [] });
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(test.logs.filter((line) => line.includes("keep waiting"))).toEqual([
+      "No review yet after 1 min. They're still reading, so keep waiting on this command.",
+      "No review yet after 2 min. They're still reading, so keep waiting on this command.",
+    ]);
+  });
+
   it("waits for a review completed event from watch --json", async () => {
     const test = createTestDependencies();
     const documentPath = path.join(projectDir, "draft.md");
@@ -986,7 +1030,7 @@ describe("cli", () => {
     );
 
     let persisted: { port: number } | null = null;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       const stateFile = getServerStateFilePath(test.deps.env);
       if (fs.existsSync(stateFile)) {
         persisted = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
@@ -1255,7 +1299,7 @@ describe("cli", () => {
     );
 
     let persisted: { port: number } | null = null;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       const stateFile = getServerStateFilePath(test.deps.env);
       if (fs.existsSync(stateFile)) {
         persisted = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
@@ -1267,7 +1311,7 @@ describe("cli", () => {
     }
 
     expect(persisted).not.toBeNull();
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       if (watchRequestBody) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -1608,10 +1652,7 @@ describe("cli", () => {
     expect(test.logs).toContain(
       "  help agent         Print the agent setup prompt",
     );
-    expect(test.logs).toContain("Agent setup: https://roughdraft.md/setup.md");
-    expect(test.logs).toContain(
-      "Use `roughdraft help agent` for a copyable setup prompt.",
-    );
+    expect(test.logs.join("\n")).toContain("roughdraft agent-setup --install");
   });
 
   it("prints a copyable agent setup prompt", async () => {
@@ -1624,10 +1665,7 @@ describe("cli", () => {
       "To set up your coding agent, paste this into it:",
     );
     expect(test.logs).toContain(
-      "Install Roughdraft for me using `npm i -g roughdraft`, then read https://roughdraft.md/setup.md and set yourself up to use it.",
-    );
-    expect(test.logs).toContain(
-      "This command only prints setup text. It does not edit agent instruction files.",
+      "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plans-and-options-in-roughdraft skill it adds and use it when I ask for a plan.",
     );
   });
 
@@ -1651,14 +1689,16 @@ describe("cli", () => {
     expect(test.logs).toEqual([]);
   });
 
-  it("prints package version only for --version", async () => {
+  it("names the fork in --version, after the bare version", async () => {
     const test = createTestDependencies();
 
     const exitCode = await runCli(["--version"], test.deps);
 
     expect(exitCode).toBe(0);
     expect(test.logs).toHaveLength(1);
-    expect(test.logs[0]).toMatch(/^\d+\.\d+\.\d+/);
+    expect(test.logs[0]).toMatch(
+      /^\d+\.\d+\.\d+\S* \(HTML review fork, github\.com\/dbredvick\/roughdraft, /,
+    );
   });
 
   it("shows per-command help", async () => {
@@ -1704,8 +1744,51 @@ describe("cli", () => {
     const exitCode = await runCli(["agent-setup"], test.deps);
 
     expect(exitCode).toBe(0);
-    expect(test.logs).toContain(
-      "Live setup instructions: https://roughdraft.md/setup.md",
+    expect(test.logs.join("\n")).toContain("roughdraft agent-setup --install");
+  });
+
+  it("installs the planning skill for Claude Code and Codex, and updates it", async () => {
+    const test = createTestDependencies();
+    const home = path.join(tempDir, "agent-home");
+    const deps = { ...test.deps, env: { ...test.deps.env, HOME: home } };
+    const claudeSkill = path.join(
+      home,
+      ".claude/skills/plans-and-options-in-roughdraft/SKILL.md",
+    );
+    const codexSkill = path.join(
+      home,
+      ".agents/skills/plans-and-options-in-roughdraft/SKILL.md",
+    );
+
+    expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
+    const installed = fs.readFileSync(claudeSkill, "utf8");
+    expect(installed).toMatch(/^---\nname: plans-and-options-in-roughdraft\n/);
+    expect(fs.readFileSync(codexSkill, "utf8")).toBe(installed);
+
+    fs.writeFileSync(claudeSkill, `${installed}\nAn older version.\n`);
+    expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
+    expect(fs.readFileSync(claudeSkill, "utf8")).toBe(installed);
+  });
+
+  it("leaves a roughdraft skill the user wrote alone", async () => {
+    const test = createTestDependencies();
+    const home = path.join(tempDir, "agent-home");
+    const deps = { ...test.deps, env: { ...test.deps.env, HOME: home } };
+    const claudeSkill = path.join(
+      home,
+      ".claude/skills/plans-and-options-in-roughdraft/SKILL.md",
+    );
+    fs.mkdirSync(path.dirname(claudeSkill), { recursive: true });
+    fs.writeFileSync(
+      claudeSkill,
+      "---\nname: plans-and-options-in-roughdraft\n---\nMine.\n",
+    );
+
+    expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
+
+    expect(fs.readFileSync(claudeSkill, "utf8")).toContain("Mine.");
+    expect(test.logs.join("\n")).toContain(
+      "left ~/.claude/skills/plans-and-options-in-roughdraft/SKILL.md alone",
     );
   });
 
@@ -1992,7 +2075,6 @@ describe("runCli open in remote mode", () => {
       error: (m) => errors.push(m),
       openUrl: () => "disabled",
       resolveUpdateStatus: async () => ({
-        packageName: "roughdraft",
         currentVersion: "0.1.0",
         latestVersion: "0.1.0",
         updateAvailable: false,
@@ -2022,7 +2104,6 @@ describe("runCli open in remote mode", () => {
         return new Response("", { status: 200 });
       },
       resolveUpdateStatus: async () => ({
-        packageName: "roughdraft",
         currentVersion: "0.1.0",
         latestVersion: "0.1.0",
         updateAvailable: false,
@@ -2059,7 +2140,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,
@@ -2139,7 +2219,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,
@@ -2247,7 +2326,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,
@@ -2333,7 +2411,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,

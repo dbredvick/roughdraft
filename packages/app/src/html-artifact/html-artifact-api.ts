@@ -1,3 +1,4 @@
+import { openLiveEvents } from "../live-events";
 import type { ArtifactPart, ElementAnchor } from "./artifact-protocol";
 
 // Mirrors packages/server/src/html-review.ts. The sidecar file on disk is the
@@ -122,11 +123,11 @@ export function createHtmlArtifactClient(
       }),
 
     watch(onChange: (change?: HtmlArtifactChange) => void): () => void {
-      const source = new EventSource(url("/api/html-artifact/events"));
+      const source = openLiveEvents(url("/api/html-artifact/events"));
       source.addEventListener("connected", () => onChange());
       source.addEventListener("change", (event) => {
         try {
-          onChange(JSON.parse((event as MessageEvent<string>).data));
+          onChange(JSON.parse(event.data));
         } catch (error) {
           console.error("Failed to read HTML artifact change event:", error);
         }
