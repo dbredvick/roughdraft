@@ -58,7 +58,7 @@ const reviewCompleteTitles = [
 ] as const;
 type ReviewCompleteTitle = (typeof reviewCompleteTitles)[number];
 
-function buildReviewHandoffCopyMessage(documentPath: string) {
+export function buildReviewHandoffCopyMessage(documentPath: string) {
   return `I am done reviewing this file: ${documentPath}`;
 }
 
@@ -135,6 +135,8 @@ interface ReviewHandoffControlProps {
   reviewLabel?: string;
   submissionPending?: boolean;
   showSuccessPopover?: boolean;
+  /** The review is kept until an agent asks for it, so it can always be sent. */
+  savesWithoutAgent?: boolean;
   onCompleteReview: (
     options?: CompleteReviewOptions,
   ) => Promise<CompleteReviewResult>;
@@ -150,11 +152,15 @@ export function ReviewHandoffControl({
   reviewLabel,
   submissionPending = false,
   showSuccessPopover = true,
+  savesWithoutAgent = false,
   onCompleteReview,
 }: ReviewHandoffControlProps) {
   const [reviewHandoffState, setReviewHandoffState] =
     useState<ReviewHandoffState>("idle");
   const [reviewWatcherCount, setReviewWatcherCount] = useState(0);
+  // An agent's command can be cut off mid-review. The button stays put once it
+  // has been offered; it doesn't vanish from under the reviewer.
+  const [agentWasWatching, setAgentWasWatching] = useState(false);
   const [reviewHandoffPopoverOpen, setReviewHandoffPopoverOpen] =
     useState(false);
   const [reviewCompleteTitle, setReviewCompleteTitle] = useState(() =>
@@ -163,12 +169,14 @@ export function ReviewHandoffControl({
   const [overallComment, setOverallComment] = useState("");
   const [handoffError, setHandoffError] = useState<string | null>(null);
   const sawNoWatcherAfterNotifiedRef = useRef(false);
+  const handoffCountRef = useRef(0);
 
   // A new document starts a new handoff.
   // biome-ignore lint/correctness/useExhaustiveDependencies: resetKey is the trigger
   useEffect(() => {
     setReviewHandoffState("idle");
     setReviewHandoffPopoverOpen(false);
+    setAgentWasWatching(false);
   }, [resetKey]);
 
   useEffect(() => {
@@ -179,10 +187,14 @@ export function ReviewHandoffControl({
 
     let cancelled = false;
     const refreshWatchStatus = async () => {
+      const handoffCount = handoffCountRef.current;
       try {
         const status = await backend.getReviewWatchStatus?.(documentPath);
-        if (!cancelled) {
+        // An answer from before the handoff would count the agent that just
+        // left as a new one, and take "Sent" back.
+        if (!cancelled && handoffCount === handoffCountRef.current) {
           setReviewWatcherCount(status?.watcherCount ?? 0);
+          if (status?.watcherCount) setAgentWasWatching(true);
         }
       } catch {
         if (!cancelled) {
@@ -237,6 +249,7 @@ export function ReviewHandoffControl({
       setReviewHandoffState("notifying");
       try {
         const result = await onCompleteReview(options);
+        handoffCountRef.current += 1;
         if (result.delivered) {
           setReviewWatcherCount(0);
           setReviewHandoffState("notified");
@@ -258,7 +271,11 @@ export function ReviewHandoffControl({
   );
 
   const showReviewHandoffButton =
-    !!documentPath && (reviewWatcherCount > 0 || reviewHandoffState !== "idle");
+    !!documentPath &&
+    (reviewWatcherCount > 0 ||
+      reviewHandoffState !== "idle" ||
+      agentWasWatching ||
+      (savesWithoutAgent && documentChangedSinceOpen));
   const reviewHandoffButtonLabel =
     reviewHandoffState === "idle" && documentChangedSinceOpen && reviewLabel
       ? reviewLabel
@@ -311,7 +328,13 @@ export function ReviewHandoffControl({
   return (
     <Popover
       open={reviewHandoffPopoverOpen}
-      onOpenChange={setReviewHandoffPopoverOpen}
+      onOpenChange={(open) => {
+        setReviewHandoffPopoverOpen(open);
+        // Closing the message is enough to try again.
+        if (!open && reviewHandoffState === "error") {
+          setReviewHandoffState("idle");
+        }
+      }}
     >
       <div
         data-testid="review-handoff-split-button"
@@ -455,11 +478,10 @@ export function ReviewHandoffControl({
                     <p className="mt-1 text-sm leading-6 text-stone-600 dark:text-slate-300">
                       {reviewHandoffStatusBody}
                     </p>
-                    {reviewLabel &&
-                    reviewHandoffState === "error" &&
-                    !submissionPending ? (
+                    {reviewHandoffState === "error" && !submissionPending ? (
                       <Button
                         type="button"
+                        data-testid="review-handoff-back"
                         variant="outline"
                         className="mt-3"
                         onClick={() => {

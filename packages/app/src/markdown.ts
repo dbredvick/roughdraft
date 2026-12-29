@@ -195,6 +195,16 @@ function hasDocumentLevelComment(value: unknown): boolean {
   );
 }
 
+/** Documents from the editor keep `id="c1"` inline, and agents reply in YAML. */
+function repliesToInlineComment(value: unknown, body: string): boolean {
+  if (!isReviewEndmatterMap(value)) return false;
+
+  return Object.values(value as Record<string, unknown>).some((entry) => {
+    const parentId = (entry as Record<string, unknown> | null)?.re;
+    return typeof parentId === "string" && body.includes(`id="${parentId}"`);
+  });
+}
+
 function isRoughdraftReviewEndmatter(endmatter: string): boolean {
   const yamlText = endmatter.replace(/^---[ \t]*(?:\r\n|\n)/, "");
   let parsed: unknown;
@@ -286,7 +296,10 @@ export function splitYamlDocumentMetadata(
   if (!precedingBody.includes("{#")) {
     const yamlText = candidate.replace(/^---[ \t]*(?:\r\n|\n)/, "");
     const parsed = parseYaml(yamlText) as Record<string, unknown> | null;
-    if (!hasDocumentLevelComment(parsed?.comments)) {
+    if (
+      !hasDocumentLevelComment(parsed?.comments) &&
+      !repliesToInlineComment(parsed?.comments, precedingBody)
+    ) {
       return { frontmatter, body, endmatter: null };
     }
   }

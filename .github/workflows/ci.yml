@@ -28,6 +28,9 @@ jobs:
       - name: Run repo checks
         run: pnpm check
 
+      - name: Install the packed fork in an empty home folder
+        run: pnpm test:install
+
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 

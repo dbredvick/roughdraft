@@ -364,6 +364,48 @@ describe("extractRoughdraftReviewIndex", () => {
     });
   });
 
+  it("extracts a YAML endmatter reply to a root comment with inline attributes", () => {
+    const index = extractRoughdraftReviewIndex(
+      [
+        'Cap at {==five cards==}{>>Why five?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} per room.',
+        "",
+        "---",
+        "comments:",
+        "  c2:",
+        "    body: Agreed, now three.",
+        "    by: AI",
+        '    at: "2026-12-28T10:05:00.000Z"',
+        "    re: c1",
+        "",
+      ].join("\n"),
+    );
+
+    expect(
+      index.items.map(({ id, kind, parentId, author, text }) => ({
+        id,
+        kind,
+        parentId,
+        author,
+        text,
+      })),
+    ).toEqual([
+      {
+        id: "c1",
+        kind: "comment",
+        parentId: null,
+        author: "user",
+        text: "Why five?",
+      },
+      {
+        id: "c2",
+        kind: "reply",
+        parentId: "c1",
+        author: "AI",
+        text: "Agreed, now three.",
+      },
+    ]);
+  });
+
   it("extracts document-level comments backed only by YAML endmatter", () => {
     const index = extractRoughdraftReviewIndex(
       [
@@ -558,6 +600,32 @@ describe("RFM mutation helpers", () => {
     expect(output).toContain("    body: Please address the risk section.");
     expect(output).toContain("    by: user");
     expect(output).toContain("    at: 2026-05-24T12:00:00.000Z");
+  });
+
+  it("keeps an existing YAML reply to an inline-attribute comment when adding a document-level comment", () => {
+    const updated = appendRoughdraftDocumentComment(
+      [
+        'Cap at {==five cards==}{>>Why five?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} per room.',
+        "",
+        "---",
+        "comments:",
+        "  c2:",
+        "    body: Agreed, now three.",
+        "    by: AI",
+        '    at: "2026-12-28T10:05:00.000Z"',
+        "    re: c1",
+        "",
+      ].join("\n"),
+      {
+        message: "Looks good overall.",
+        author: "user",
+        at: "2026-12-28T11:00:00.000Z",
+      },
+    );
+
+    expect(
+      extractRoughdraftReviewIndex(updated).items.map((item) => item.text),
+    ).toEqual(["Why five?", "Agreed, now three.", "Looks good overall."]);
   });
 
   it("rejects reply text that would close CriticMarkup early", () => {

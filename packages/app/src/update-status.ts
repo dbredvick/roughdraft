@@ -1,5 +1,4 @@
 export interface UpdateStatus {
-  packageName: string;
   currentVersion: string | null;
   latestVersion: string | null;
   updateAvailable: boolean;
@@ -14,7 +13,6 @@ export async function fetchUpdateStatus(): Promise<UpdateStatus | null> {
     const payload = (await response.json()) as Partial<UpdateStatus>;
     if (!payload.updateAvailable) return null;
     if (
-      typeof payload.packageName !== "string" ||
       typeof payload.currentVersion !== "string" ||
       typeof payload.latestVersion !== "string" ||
       typeof payload.updateCommand !== "string"
@@ -23,7 +21,6 @@ export async function fetchUpdateStatus(): Promise<UpdateStatus | null> {
     }
 
     return {
-      packageName: payload.packageName,
       currentVersion: payload.currentVersion,
       latestVersion: payload.latestVersion,
       updateAvailable: true,

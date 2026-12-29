@@ -1035,6 +1035,28 @@ describe("review handoff watcher affordance", () => {
     expect(container.textContent).not.toContain("I'm done");
   });
 
+  it("lets the reviewer try again after a handoff failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onCompleteReview = vi
+      .fn<() => Promise<CompleteReviewResult>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ delivered: true });
+    await renderWorkspace({ getWatcherCount: () => 1, onCompleteReview });
+    const button = getByTestId<HTMLButtonElement>(
+      container,
+      "review-handoff-button",
+    );
+
+    await click(button);
+    expect(document.body.textContent).toContain("Could not notify agent");
+    await click(
+      getByTestId<HTMLButtonElement>(document.body, "review-handoff-back"),
+    );
+    await click(button);
+
+    expect(onCompleteReview).toHaveBeenCalledTimes(2);
+  });
+
   it("lets a new watcher start another handoff after sent feedback", async () => {
     let watcherCount = 1;
     const onCompleteReview = vi

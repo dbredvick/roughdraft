@@ -17,7 +17,9 @@ import {
 import { servableProjectFile } from "./project-files.js";
 import {
   addHtmlReviewThread,
+  claimUndeliveredHtmlReview,
   HtmlReviewFileError,
+  hasUndeliveredHtmlReview,
   htmlReviewFeedback,
   htmlReviewPathFor,
   htmlReviewSummary,
@@ -81,10 +83,10 @@ interface CreateAppOptions {
   serverRoot?: string;
   homeDir?: string;
   staticDirPath?: string;
-  packageJsonPath?: string;
+  buildInfoPath?: string;
   fetchImpl?: typeof fetch;
-  packageName?: string;
   remoteDocumentToken?: string;
+  watchKeepAliveMs?: number;
 }
 
 interface CreateAppResult {
@@ -102,6 +104,8 @@ interface OpenRequestPayload {
   path?: string;
   url?: string;
   activateOnly?: boolean;
+  /** The command that sent this will wait for the review. */
+  waiting?: boolean;
 }
 
 interface RemoteSession {
@@ -128,6 +132,7 @@ interface RemoteDocumentSavePayload {
 const REMOTE_SESSION_TTL_MS = 5 * 60 * 1000;
 const REMOTE_SESSION_SWEEP_INTERVAL_MS = 60 * 1000;
 const REMOTE_SESSION_KEEPALIVE_MS = 15 * 1000;
+const WATCH_KEEPALIVE_MS = 30 * 1000;
 const MAX_OVERALL_COMMENT_LENGTH = 4_000;
 
 let nextOpenRequestClientId = 1;
@@ -691,6 +696,25 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     });
   });
 
+  function emitHtmlReview(
+    target: { absolutePath: string; projectDir: string; relativePath: string },
+    review: ReturnType<typeof readHtmlReview>,
+    version: string,
+    overallComment?: string,
+  ) {
+    return reviewEvents.emit({
+      documentPath: target.absolutePath,
+      projectPath: target.projectDir,
+      relativePath: target.relativePath,
+      version,
+      summary: htmlReviewSummary(review),
+      overallComment,
+      format: "html-artifact",
+      reviewPath: htmlReviewPathFor(target.absolutePath),
+      feedback: htmlReviewFeedback(review),
+    });
+  }
+
   app.post("/api/review-events", (req, res) => {
     const target = reviewablePathFromRequest(req, res);
     if (!target) return;
@@ -762,17 +786,12 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         throw error;
       }
 
-      const result = reviewEvents.emit({
-        documentPath: target.absolutePath,
-        projectPath: target.projectDir,
-        relativePath: target.relativePath,
-        version: fileVersionFromContent(stats, html),
-        summary: htmlReviewSummary(review),
+      const result = emitHtmlReview(
+        target,
+        review,
+        fileVersionFromContent(stats, html),
         overallComment,
-        format: "html-artifact",
-        reviewPath: htmlReviewPathFor(target.absolutePath),
-        feedback: htmlReviewFeedback(review),
-      });
+      );
       res.status(201).json(result);
       return;
     }
@@ -817,15 +836,51 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     const afterSequence =
       typeof req.body?.afterSequence === "number" ? req.body.afterSequence : 0;
 
-    const result = await reviewEvents.wait({
-      documentPath: target.absolutePath,
-      afterSequence: fromNow ? reviewEvents.latestSequence() : afterSequence,
-      timeoutMs:
-        timeoutSeconds !== undefined ? timeoutSeconds * 1000 : undefined,
-      batchWindowMs: batchWindowSeconds * 1000,
+    // A review can take as long as the reviewer likes. Node's fetch gives up
+    // after five minutes without a byte, so send whitespace, which JSON allows
+    // before the payload.
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    const keepAlive = setInterval(
+      () => res.write("\n"),
+      options.watchKeepAliveMs ?? WATCH_KEEPALIVE_MS,
+    );
+    const disconnected = new AbortController();
+    res.on("close", () => {
+      clearInterval(keepAlive);
+      disconnected.abort();
     });
 
-    res.json(result);
+    const waiting = reviewEvents.wait(
+      {
+        documentPath: target.absolutePath,
+        afterSequence: fromNow ? reviewEvents.latestSequence() : afterSequence,
+        timeoutMs:
+          timeoutSeconds !== undefined ? timeoutSeconds * 1000 : undefined,
+        batchWindowMs: batchWindowSeconds * 1000,
+      },
+      disconnected.signal,
+    );
+
+    // The reviewer finished while no command was waiting: hand it over now.
+    if (isHtmlArtifactPath(target.absolutePath)) {
+      try {
+        const undelivered = claimUndeliveredHtmlReview(target.absolutePath);
+        if (undelivered) {
+          emitHtmlReview(
+            target,
+            undelivered,
+            fileVersionFromFile(target.absolutePath),
+          );
+        }
+      } catch (error) {
+        // The page tells the reviewer about an unreadable review file.
+        if (!(error instanceof HtmlReviewFileError)) throw error;
+      }
+    }
+
+    const result = await waiting;
+    clearInterval(keepAlive);
+    res.end(JSON.stringify(result));
   });
 
   app.get("/api/review-events/status", (req, res) => {
@@ -1004,6 +1059,12 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         return;
       }
       try {
+        // An agent that opens the file to wait, with a finished review it has
+        // not seen, needs that review and not a new round.
+        if (payload.waiting && hasUndeliveredHtmlReview(targetPath)) {
+          res.json({ delivered: false, reviewWaiting: true });
+          return;
+        }
         reopenHtmlReview(targetPath);
       } catch (error) {
         if (error instanceof HtmlReviewFileError) {
@@ -1242,8 +1303,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   app.get("/api/update-status", async (_req, res) => {
     const updateStatus = await resolveUpdateStatus({
       fetchImpl,
-      packageJsonPath: options.packageJsonPath,
-      packageName: options.packageName,
+      buildInfoPath: options.buildInfoPath,
     });
     res.json(updateStatus);
   });

@@ -182,6 +182,45 @@ describe("HtmlArtifactWorkspace", () => {
     );
   });
 
+  it("can still send comments after the agent's command was cut off", async () => {
+    currentReview = review([
+      {
+        id: "c1",
+        body: "Make this the primary action",
+        by: "user",
+        at: "2026-12-05T12:00:00.000Z",
+        status: "open",
+        anchor,
+        replies: [],
+      },
+    ]);
+    await render({
+      ...backend,
+      getReviewWatchStatus: async () => ({ watching: false, watcherCount: 0 }),
+    });
+
+    expect(byTestId(container, "review-handoff-button")?.textContent).toBe(
+      "Send review",
+    );
+  });
+
+  it("gives the reviewer a message to paste when no agent received the review", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    currentReview = { ...review(), submissionStatus: "saved" };
+    await render();
+
+    await act(async () => {
+      (
+        byTestId(container, "html-artifact-copy-handoff") as HTMLButtonElement
+      ).click();
+    });
+
+    expect(writeText).toHaveBeenCalledWith(
+      "I am done reviewing this file: /p/pricing.html",
+    );
+  });
+
   it("turns a pick into a saved, pinned comment", async () => {
     const frame = await render();
     await fromFrame(frame, ARTIFACT_READY);

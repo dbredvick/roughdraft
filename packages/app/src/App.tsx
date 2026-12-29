@@ -94,7 +94,7 @@ export function shouldWarnBeforeUnload({
 }
 
 const AGENT_SETUP_PROMPT =
-  "Install Roughdraft for me using `npm i -g roughdraft`, then read https://roughdraft.md/setup.md and set yourself up to use it.";
+  "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plan-in-roughdraft skill it adds and use it when I ask for a plan.";
 const PREVIEW_DOCUMENT_PATH = "preview.md";
 const PREVIEW_INITIAL_MARKDOWN = [
   "# Live Preview",
@@ -1526,6 +1526,9 @@ export function App() {
   documentSaveStateRef.current = documentSaveState;
 
   const applyDocumentPage = useCallback((nextDocument: Page) => {
+    // Done Reviewing saves and then hands off without a render in between. The
+    // second save has to see the version the first one produced.
+    documentPageRef.current = nextDocument;
     setDocumentPage(nextDocument);
     documentDraftContentRef.current = nextDocument.content;
   }, []);

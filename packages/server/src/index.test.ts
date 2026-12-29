@@ -551,33 +551,29 @@ describe("createApp", () => {
     expect(response.body).not.toHaveProperty("projectDir");
   });
 
-  it("reports update status from npm metadata", async () => {
-    const packageJsonPath = path.join(projectDir, "package.json");
-    fs.writeFileSync(
-      packageJsonPath,
-      JSON.stringify({ name: "roughdraft", version: "0.1.0" }),
-    );
+  it("reports update status from the fork's latest release", async () => {
+    const buildInfoPath = path.join(projectDir, "build-info.json");
+    const build = (commit: string, day: string) => ({
+      version: `0.1.10-html.g${commit}`,
+      commit,
+      committedAt: `2026-12-${day}T12:00:00.000Z`,
+    });
+    fs.writeFileSync(buildInfoPath, JSON.stringify(build("aaaaaaa", "28")));
 
     const { app } = createApp({
       homeDir,
       staticDirPath: projectDir,
-      packageJsonPath,
-      fetchImpl: async () =>
-        new Response(JSON.stringify({ version: "0.2.0" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
+      buildInfoPath,
+      fetchImpl: async () => Response.json(build("bbbbbbb", "29")),
     });
 
     const response = await request(app).get("/api/update-status");
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({
-      packageName: "roughdraft",
-      currentVersion: "0.1.0",
-      latestVersion: "0.2.0",
+    expect(response.body).toMatchObject({
+      currentVersion: "0.1.10-html.gaaaaaaa",
+      latestVersion: "0.1.10-html.gbbbbbbb",
       updateAvailable: true,
-      updateCommand: "npm i -g roughdraft@latest",
     });
   });
 

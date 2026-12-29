@@ -473,6 +473,45 @@ export function reopenHtmlReview(artifactPath: string): void {
   }));
 }
 
+/**
+ * A review the reviewer finished while no agent was waiting, as long as the
+ * agent hasn't acted on it since. Once the page or a thread has changed, the
+ * agent has read the comments some other way.
+ */
+export function hasUndeliveredHtmlReview(artifactPath: string): boolean {
+  return isUndelivered(artifactPath, readHtmlReview(artifactPath));
+}
+
+function isUndelivered(artifactPath: string, review: HtmlReviewFile): boolean {
+  const { submission, threads } = review;
+  return (
+    submission?.status === "saved" &&
+    submission.html === fs.readFileSync(artifactPath, "utf8") &&
+    JSON.stringify(submission.threads) === JSON.stringify(threads)
+  );
+}
+
+/** Hands an undelivered review to the agent that is now waiting for it. */
+export function claimUndeliveredHtmlReview(
+  artifactPath: string,
+): HtmlReviewFile | null {
+  if (!hasUndeliveredHtmlReview(artifactPath)) return null;
+  return updateHtmlReview(artifactPath, (review) => {
+    const next: HtmlReviewFile = review.submission
+      ? {
+          ...review,
+          submission: {
+            ...review.submission,
+            status: review.threads.some((thread) => thread.status === "open")
+              ? "sent"
+              : "approved",
+          },
+        }
+      : review;
+    return { review: next, result: next };
+  });
+}
+
 export function htmlReviewForReader({ submission, ...review }: HtmlReviewFile) {
   return submission
     ? {

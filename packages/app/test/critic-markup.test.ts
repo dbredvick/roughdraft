@@ -133,6 +133,48 @@ describe("CriticMarkup comments", () => {
     expect(output).toContain("re: c1");
   });
 
+  describe("when an agent replies in YAML endmatter to a root comment saved with inline attributes", () => {
+    const input = [
+      'Cap at {==five cards==}{>>Why five?<<}{id="c1" by="user" at="2026-12-28T10:00:00.000Z"} per room.',
+      "",
+      "---",
+      "comments:",
+      "  c2:",
+      "    body: Agreed, now three.",
+      "    by: AI",
+      '    at: "2026-12-28T10:05:00.000Z"',
+      "    re: c1",
+      "",
+    ].join("\n");
+    const reply = {
+      content: "Agreed, now three.",
+      authorType: "ai",
+      createdAt: "2026-12-28T10:05:00.000Z",
+      parentCommentId: "c1",
+    };
+
+    it("threads the reply under the root instead of showing YAML in the document", () => {
+      const { html, comments } = criticMarkdownToRenderedHtml(input);
+
+      expect(html).not.toContain("comments:");
+      expect(comments.get("c2")).toMatchObject(reply);
+    });
+
+    it("keeps the thread when the rich text editor saves and reopens the document", () => {
+      const { doc, comments } = criticMarkdownToEditorState(input);
+      const saved = editorStateToCriticMarkdown(doc, comments);
+      const reopened = criticMarkdownToEditorState(saved).comments;
+
+      expect(reopened.get("c1")).toMatchObject({
+        content: "Why five?",
+        authorType: "user",
+        createdAt: "2026-12-28T10:00:00.000Z",
+        parentCommentId: null,
+      });
+      expect(reopened.get("c2"), `saved as:\n${saved}`).toMatchObject(reply);
+    });
+  });
+
   it("does not treat horizontal rules and fenced YAML examples as review endmatter", () => {
     const input = [
       "# Markdown examples",

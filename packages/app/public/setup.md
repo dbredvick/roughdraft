@@ -135,7 +135,7 @@ roughdraft open "/absolute/path/to/report.html"
 
 If you're running from the fork's checkout, use its `roughdraft-dev-<worktree>` command in these examples.
 
-After the user clicks **I'm done** (or **Approve** if they made no changes), the command prints the open threads. Use the id, tag, visible text, and CSS selector to find the part of the page each thread refers to. A thread printed with "no id here or around it" landed on something without an id; give that part one in your next version.
+After the user clicks **Send review** (or **Approve** if they made no changes), the command prints the open threads. Use the id, tag, visible text, and CSS selector to find the part of the page each thread refers to. A thread printed with "no id here or around it" landed on something without an id; give that part one in your next version.
 
 The full review lives in `report.html.roughdraft.json` beside the artifact. Each thread's `anchor` includes an HTML snippet and the element's position. When the user selected words, `anchor.quote.exact` holds them: the comment is about those words inside that element. An `anchor` of `null` means the comment is about the whole page. Use `anchor.viewport.width` to reproduce the frame width the user saw when they pinned the comment. Comments stay in that file even if Roughdraft can't find where they were pinned after you rewrite the HTML.
 
@@ -143,7 +143,7 @@ After making changes, reply and resolve with `roughdraft reply` and `roughdraft 
 
 If Roughdraft is not running, `roughdraft open` will start it automatically.
 
-After `roughdraft open` opens the document, leave the command running. Do not interrupt, kill, background, detach, or treat the waiting process as cleanup. Resume when the command exits after the user finishes the review.
+After `roughdraft open` opens the document, leave the command running until the user finishes the review. That can take an hour, so run it in a way that outlives your usual command timeout: in Claude Code, `run_in_background` with the longest timeout, which wakes you when it exits; in Codex, keep waiting on the same session. If the wait is cut off anyway, `roughdraft watch <file>` picks it up again.
 
 For Markdown reviews, read the file from disk after the command exits and respond to any CriticMarkup comments or suggested changes. If the user left questions or comments in the document, reply inline in the Markdown file using Roughdraft-flavored CriticMarkup, save it, and open the file in Roughdraft again so the user can continue reviewing.
 

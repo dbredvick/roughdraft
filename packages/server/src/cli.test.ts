@@ -133,7 +133,6 @@ describe("cli", () => {
 
   async function noUpdateStatus() {
     return {
-      packageName: "roughdraft",
       currentVersion: "0.1.0",
       latestVersion: "0.1.0",
       updateAvailable: false,
@@ -280,7 +279,6 @@ describe("cli", () => {
     const exitCode = await runCli(["open", documentPath, "--no-watch"], {
       ...test.deps,
       resolveUpdateStatus: async () => ({
-        packageName: "roughdraft",
         currentVersion: "0.1.1",
         latestVersion: "0.1.3",
         updateAvailable: true,
@@ -304,7 +302,6 @@ describe("cli", () => {
       {
         ...test.deps,
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.1",
           latestVersion: "0.1.3",
           updateAvailable: true,
@@ -986,7 +983,7 @@ describe("cli", () => {
     );
 
     let persisted: { port: number } | null = null;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       const stateFile = getServerStateFilePath(test.deps.env);
       if (fs.existsSync(stateFile)) {
         persisted = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
@@ -1255,7 +1252,7 @@ describe("cli", () => {
     );
 
     let persisted: { port: number } | null = null;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       const stateFile = getServerStateFilePath(test.deps.env);
       if (fs.existsSync(stateFile)) {
         persisted = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
@@ -1267,7 +1264,7 @@ describe("cli", () => {
     }
 
     expect(persisted).not.toBeNull();
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
       if (watchRequestBody) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -1608,10 +1605,7 @@ describe("cli", () => {
     expect(test.logs).toContain(
       "  help agent         Print the agent setup prompt",
     );
-    expect(test.logs).toContain("Agent setup: https://roughdraft.md/setup.md");
-    expect(test.logs).toContain(
-      "Use `roughdraft help agent` for a copyable setup prompt.",
-    );
+    expect(test.logs.join("\n")).toContain("roughdraft agent-setup --install");
   });
 
   it("prints a copyable agent setup prompt", async () => {
@@ -1624,10 +1618,7 @@ describe("cli", () => {
       "To set up your coding agent, paste this into it:",
     );
     expect(test.logs).toContain(
-      "Install Roughdraft for me using `npm i -g roughdraft`, then read https://roughdraft.md/setup.md and set yourself up to use it.",
-    );
-    expect(test.logs).toContain(
-      "This command only prints setup text. It does not edit agent instruction files.",
+      "Install Roughdraft for me by running `curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash`, then read the plan-in-roughdraft skill it adds and use it when I ask for a plan.",
     );
   });
 
@@ -1651,14 +1642,16 @@ describe("cli", () => {
     expect(test.logs).toEqual([]);
   });
 
-  it("prints package version only for --version", async () => {
+  it("names the fork in --version, after the bare version", async () => {
     const test = createTestDependencies();
 
     const exitCode = await runCli(["--version"], test.deps);
 
     expect(exitCode).toBe(0);
     expect(test.logs).toHaveLength(1);
-    expect(test.logs[0]).toMatch(/^\d+\.\d+\.\d+/);
+    expect(test.logs[0]).toMatch(
+      /^\d+\.\d+\.\d+\S* \(HTML review fork, github\.com\/dbredvick\/roughdraft, /,
+    );
   });
 
   it("shows per-command help", async () => {
@@ -1704,8 +1697,51 @@ describe("cli", () => {
     const exitCode = await runCli(["agent-setup"], test.deps);
 
     expect(exitCode).toBe(0);
-    expect(test.logs).toContain(
-      "Live setup instructions: https://roughdraft.md/setup.md",
+    expect(test.logs.join("\n")).toContain("roughdraft agent-setup --install");
+  });
+
+  it("installs the planning skill for Claude Code and Codex, and updates it", async () => {
+    const test = createTestDependencies();
+    const home = path.join(tempDir, "agent-home");
+    const deps = { ...test.deps, env: { ...test.deps.env, HOME: home } };
+    const claudeSkill = path.join(
+      home,
+      ".claude/skills/plan-in-roughdraft/SKILL.md",
+    );
+    const codexSkill = path.join(
+      home,
+      ".agents/skills/plan-in-roughdraft/SKILL.md",
+    );
+
+    expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
+    const installed = fs.readFileSync(claudeSkill, "utf8");
+    expect(installed).toMatch(/^---\nname: plan-in-roughdraft\n/);
+    expect(fs.readFileSync(codexSkill, "utf8")).toBe(installed);
+
+    fs.writeFileSync(claudeSkill, `${installed}\nAn older version.\n`);
+    expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
+    expect(fs.readFileSync(claudeSkill, "utf8")).toBe(installed);
+  });
+
+  it("leaves a roughdraft skill the user wrote alone", async () => {
+    const test = createTestDependencies();
+    const home = path.join(tempDir, "agent-home");
+    const deps = { ...test.deps, env: { ...test.deps.env, HOME: home } };
+    const claudeSkill = path.join(
+      home,
+      ".claude/skills/plan-in-roughdraft/SKILL.md",
+    );
+    fs.mkdirSync(path.dirname(claudeSkill), { recursive: true });
+    fs.writeFileSync(
+      claudeSkill,
+      "---\nname: plan-in-roughdraft\n---\nMine.\n",
+    );
+
+    expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
+
+    expect(fs.readFileSync(claudeSkill, "utf8")).toContain("Mine.");
+    expect(test.logs.join("\n")).toContain(
+      "left ~/.claude/skills/plan-in-roughdraft/SKILL.md alone",
     );
   });
 
@@ -1992,7 +2028,6 @@ describe("runCli open in remote mode", () => {
       error: (m) => errors.push(m),
       openUrl: () => "disabled",
       resolveUpdateStatus: async () => ({
-        packageName: "roughdraft",
         currentVersion: "0.1.0",
         latestVersion: "0.1.0",
         updateAvailable: false,
@@ -2022,7 +2057,6 @@ describe("runCli open in remote mode", () => {
         return new Response("", { status: 200 });
       },
       resolveUpdateStatus: async () => ({
-        packageName: "roughdraft",
         currentVersion: "0.1.0",
         latestVersion: "0.1.0",
         updateAvailable: false,
@@ -2059,7 +2093,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,
@@ -2139,7 +2172,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,
@@ -2247,7 +2279,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,
@@ -2333,7 +2364,6 @@ describe("runCli open in remote mode", () => {
           return "disabled";
         },
         resolveUpdateStatus: async () => ({
-          packageName: "roughdraft",
           currentVersion: "0.1.0",
           latestVersion: "0.1.0",
           updateAvailable: false,

@@ -1,0 +1,37 @@
+# 0007: Installing the Fork and Teaching Agents to Plan in It
+
+## Context
+
+HTML plan review lived only in checkouts of this fork. Using it meant cloning, `pnpm setup` and a command named after a worktree, and no agent knew to plan in HTML. A review tool gets used when it is already installed and the agent reaches for it unasked.
+
+## Decision
+
+### 1. A GitHub release, installed by one script
+
+Every push to the fork's `main` packs the workspace and publishes it as a GitHub release. `install.sh` downloads the latest one and installs it as a global npm package, so `roughdraft` lands wherever Node's own commands are. Running it again updates.
+
+- The package is named `@dbredvick/roughdraft` and marked private. It is never published. With upstream's name, `npm update -g` could replace the fork with upstream's version.
+- Its dependencies are inside the tarball. An install needs GitHub, not the npm registry, and gets the versions CI tested.
+- `build-info.json` records the commit. `roughdraft --version` prints it, and the update check compares it with the latest release. The upstream check, which recommends `npm i -g roughdraft@latest`, would have removed the fork.
+- The installer stops a running server, since that process would keep serving the old version.
+
+Installing straight from git was the alternative. npm can't build a pnpm workspace on install, and it would compile the app on every machine.
+
+### 2. One skill for both agents, and nothing in the user's own files
+
+`roughdraft agent-setup --install` writes `packages/skill/SKILL.md` to `~/.claude/skills` and `~/.agents/skills` (which Codex reads). It never edits `CLAUDE.md` or `AGENTS.md`, and it leaves a skill of the same name alone if Roughdraft didn't write it.
+
+The skill is called `plan-in-roughdraft` because Codex leaves out every skill's description once a user has a lot of them. The name is then all it has to go on.
+
+### 3. A review outlives the command waiting for it
+
+Reviews take minutes to hours, and agents' shell commands get cut off. So:
+
+- The server sends whitespace every 30 seconds while a command waits. Node's `fetch` gives up after five minutes without a response, which used to end every longer review.
+- A command that goes away stops counting as a waiting agent. Before, the reviewer was told "sent" when nobody had received anything.
+- The reviewer can send without an agent waiting. The review is marked `saved`, and the next `roughdraft watch` or `roughdraft open` that will wait gets it immediately. If the page or a thread has changed since, the agent has already acted on it, so `open` starts the next round as usual.
+
+## What This Explicitly Does Not Mean
+
+- Markdown handoffs are not stored. Their comments are in the file, so an agent that missed the event reads it there.
+- The fork makes no claim on the `roughdraft` name on npm and sends nothing upstream.

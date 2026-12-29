@@ -28,12 +28,12 @@ export function UpdateNotice({ updateStatus }: UpdateNoticeProps) {
       setCopied(true);
     } catch {
       window.open(
-        `https://www.npmjs.com/package/${encodeURIComponent(updateStatus.packageName)}`,
+        "https://github.com/dbredvick/roughdraft#install",
         "_blank",
         "noopener,noreferrer",
       );
     }
-  }, [updateStatus.packageName, updateStatus.updateCommand]);
+  }, [updateStatus.updateCommand]);
 
   return (
     <div
@@ -60,10 +60,10 @@ export function UpdateNotice({ updateStatus }: UpdateNoticeProps) {
         </Button>
         <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
           {copied ? (
-            "Copied the npm command"
+            "Copied. Paste it into a terminal."
           ) : (
             <>
-              Copies the npm command
+              Copies the update command
               <ArrowUpRight className="size-3" />
             </>
           )}

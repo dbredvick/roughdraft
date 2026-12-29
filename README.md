@@ -1,6 +1,35 @@
 # Roughdraft
 A local app for editing Markdown and reviewing HTML with your AI agent.
 
+<a id="install"></a>
+## This fork: plan in HTML
+
+This is [Drew Bredvick's](https://drew.tech) fork of [Lex-Inc/roughdraft](https://github.com/Lex-Inc/roughdraft). Ask your agent for a plan and it writes a web page, with tables, diagrams, mockups and options side by side. You click the part you want to talk about and leave a comment there. The agent answers each comment, revises the page and opens the next round, which starts with what changed since your last review.
+
+Install it on a Mac with Node 20 or newer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash
+```
+
+That gives you the `roughdraft` command and a skill for Claude Code and Codex that makes HTML their default for plans. Run the same line again to update. If you had the npm version, this replaces it.
+
+To start, open a new Claude Code or Codex session and ask for a plan the way you normally would:
+
+```text
+Plan how to add a pause button to the game.
+```
+
+The plan opens in your browser. Press **C** and click anything to comment on it, or select the exact words you mean. **Send review** hands your comments to the agent, and **Approve** tells it to go ahead. If the agent has stopped waiting by the time you finish, your review is saved; tell it you're done and it picks up from there.
+
+Markdown review works as it does upstream, and it's still the better choice when you're editing the words themselves.
+
+To remove it, run `npm rm -g @dbredvick/roughdraft` and delete `plan-in-roughdraft` from `~/.claude/skills` and `~/.agents/skills`.
+
+## Upstream Roughdraft
+
+The rest of this page is upstream's. Its `npm i -g roughdraft` installs the version without HTML review.
+
 {==Open one markdown file on your machine. Review it, comment on it, and suggest edits.==}{>>What does this mean?<<}{id="c3" by="user" at="2026-04-30T20:18:51.163Z"}{>>It means Roughdraft works with a normal local Markdown file: you open one .md file from your computer, read it in the app, leave inline comments, and propose edits that are saved back into the Markdown using CriticMarkup.<<}{id="c4" by="AI" at="2026-04-30T20:19:39.000Z" re="c3"}{>>cjool<<}{id="c5" by="user" at="2026-05-07T20:38:25.621Z" re="c4"}
 
 Paste this into your coding agent:

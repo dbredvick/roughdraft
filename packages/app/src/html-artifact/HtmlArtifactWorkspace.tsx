@@ -12,7 +12,11 @@ import { Button } from "../components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "../components/ui/sheet";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { cn } from "../lib/utils";
-import { ReviewHandoffControl } from "../ReviewHandoffControl";
+import {
+  buildReviewHandoffCopyMessage,
+  ReviewHandoffControl,
+  writePlainTextToClipboard,
+} from "../ReviewHandoffControl";
 import type { CompleteReviewOptions, StorageBackend } from "../storage";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactFrame, type CommentDraft } from "./ArtifactFrame";
@@ -123,6 +127,7 @@ export function HtmlArtifactWorkspace({
   const refreshArtifact = useRef<(() => Promise<void>) | null>(null);
   const [review, setReview] = useState<HtmlReview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [handoffCopied, setHandoffCopied] = useState(false);
   const [frameKey, setFrameKey] = useState(0);
   const [frameLocation, setFrameLocation] = useState<FrameLocation>("loading");
   const frameLocationRef = useRef<FrameLocation>("loading");
@@ -856,6 +861,7 @@ export function HtmlArtifactWorkspace({
           reviewLabel="Send review"
           submissionPending={!!submission}
           showSuccessPopover={false}
+          savesWithoutAgent
           onCompleteReview={handleCompleteReview}
         />
       </header>
@@ -873,10 +879,28 @@ export function HtmlArtifactWorkspace({
                 : "Waiting for an update"}
           </span>{" "}
           {submission === "saved"
-            ? "No agent was connected. Ask your agent to reopen the file when it’s ready."
+            ? "Your agent wasn’t waiting. Tell it you’re done and it will pick up your comments."
             : submission === "sent"
               ? "Your review was sent. The submitted draft stays here until your agent reopens the file."
               : "You’re viewing the approved draft."}
+          {submission === "saved" ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="html-artifact-copy-handoff"
+              className="ml-2"
+              onClick={() => {
+                void writePlainTextToClipboard(
+                  buildReviewHandoffCopyMessage(
+                    `${projectPath}/${relativePath}`,
+                  ),
+                ).then(() => setHandoffCopied(true));
+              }}
+            >
+              {handoffCopied ? "Copied" : "Copy message"}
+            </Button>
+          ) : null}
         </div>
       ) : null}
       {error ? (
