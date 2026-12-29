@@ -857,11 +857,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     setSuggestionHint(null);
   }, [interactionMode]);
 
+  // A document's first suggestion needs the room while it's still being written.
+  const hasReviewRail =
+    comments.size > 0 || criticChanges.length > 0 || draftSuggestion !== null;
+
   useEffect(() => {
-    onCommentRailPresenceChange?.(
-      comments.size > 0 || criticChanges.length > 0,
-    );
-  }, [comments.size, criticChanges.length, onCommentRailPresenceChange]);
+    onCommentRailPresenceChange?.(hasReviewRail);
+  }, [hasReviewRail, onCommentRailPresenceChange]);
 
   const emitMarkdownChange = useCallback(
     (nextComments = commentsRef.current) => {
@@ -1856,7 +1858,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (anchor) revealInDetails(anchor);
   }, []);
 
-  const hasReviewRail = comments.size > 0 || criticChanges.length > 0;
   const documentShellRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(hasReviewRail);
   const textComments = useMemo(

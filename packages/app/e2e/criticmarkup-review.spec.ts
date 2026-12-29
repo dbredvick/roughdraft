@@ -512,6 +512,58 @@ test.describe("CriticMarkup review flows", () => {
     await expectHeadingAboveBox();
   });
 
+  for (const width of [1300, 1100]) {
+    test(`makes room beside the document for its first suggestion at ${width} px @smoke`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        "plan.md",
+        "## Section 140\n\nParagraph 140.\n",
+      );
+      await page.setViewportSize({ width, height: 844 });
+      await openMarkdownFile(page, filePath);
+
+      const heading = richTextEditor(page).getByRole("heading");
+      const content = page.getByTestId("document-content-card");
+      const rail = page.getByTestId("document-review-rail");
+      const suggestionEditor = rail.getByTestId("draft-suggestion-editor");
+      const contentLeft = async () =>
+        (await content.boundingBox())?.x ?? Number.NaN;
+      const centeredAt = await contentLeft();
+      const startReplacement = async () => {
+        await selectRichText(page, "Section 140");
+        await heading.click({ button: "right", position: { x: 20, y: 15 } });
+        await page
+          .getByTestId("editor-context-menu-action-suggest-replacement")
+          .click();
+        await expect(suggestionEditor).toBeFocused();
+      };
+
+      await startReplacement();
+      const replacement = "Who brings lunch and who pays for it?";
+      await page.keyboard.type(replacement);
+      await expect
+        .poll(async () => (await suggestionEditor.boundingBox())?.width)
+        .toBeGreaterThan(200);
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(
+        rail.getByTestId("draft-suggestion-action-apply"),
+      ).toBeInViewport({ ratio: 1 });
+
+      // With nothing left beside it, the document goes back to the middle.
+      await rail.getByTestId("draft-suggestion-action-cancel").click();
+      await expect.poll(contentLeft).toBe(centeredAt);
+
+      await startReplacement();
+      await page.keyboard.type(replacement);
+      await rail.getByTestId("draft-suggestion-action-apply").click();
+      await expect
+        .poll(() => readProjectFile(projectDir, "plan.md"))
+        .toContain(`## {~~Section 140~>${replacement}~~}`);
+    });
+  }
+
   test("puts a suggestion where it was started when the text before it changes @smoke", async ({
     page,
   }) => {
