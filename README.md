@@ -122,13 +122,7 @@ roughdraft open ./path/to/my-essay/draft.md --json
 
 `roughdraft open` starts or reuses the local server, opens the document, registers a fresh watcher, blocks until the next `review.completed` event, then prints event JSON with the document path, file version, feedback counts, and any optional `overallComment` you submit at handoff. By default there is no watch timeout; pass `--timeout <seconds>` when you want one. Use `--no-watch` when you only want to open the document and return immediately. If no watcher is active when you click **Done Reviewing**, Roughdraft shows a fallback prompt you can copy into the agent. Overall comments are written to Markdown as document-level YAML endmatter comments before the handoff event is emitted, so Markdown remains the durable source of truth.
 
-Experimental MCP clients can start the stdio server with:
-
-```bash
-roughdraft mcp
-```
-
-After a review, an agent can answer the comments from the shell, in a Markdown or an HTML file:
+After a review, an agent can answer the comments in a Markdown or HTML file from the shell:
 
 ```bash
 roughdraft reply ./draft.md c1 "Moved the launch to Friday." --by Claude
@@ -136,6 +130,12 @@ roughdraft resolve ./draft.md c1 --summary "Launch is now Friday"
 ```
 
 `c1` is the comment's id in the file. Both commands work on comments tied to text, suggested changes and overall comments, and leave the document's own text alone. If the file is open in Roughdraft, the reply or resolution shows up without a reload.
+
+Experimental MCP clients can start the stdio server with:
+
+```bash
+roughdraft mcp
+```
 
 The MCP server exposes tools to read the review index, list pending feedback, watch review events, append replies, and mark items resolved. CriticMarkup in the Markdown file remains the durable source of truth.
 ## Local development
