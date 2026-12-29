@@ -3,7 +3,10 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateRoughdraftMarkdown } from "@roughdraft/rfm";
+import {
+  extractRoughdraftReviewIndex,
+  validateRoughdraftMarkdown,
+} from "@roughdraft/rfm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCliDependencies,
@@ -1245,21 +1248,107 @@ describe("cli", () => {
     expect(test.logs[0]).toBe("Replied to c1 (r1).");
   });
 
-  it("refuses to reply to a Markdown file or a thread that doesn't exist", async () => {
+  describe("reply and resolve on a Markdown file", () => {
+    const at = "2026-12-28T10:00:00.000Z";
+    const text = "# Plan\n\nShip on {==Friday==}{>>Why Friday?<<}{#c1}.\n";
+    const writePlan = () => {
+      const documentPath = path.join(projectDir, "plan.md");
+      fs.writeFileSync(
+        documentPath,
+        `${text}\n---\ncomments:\n  c1: { by: user, at: "${at}" }\n  c2: { body: Too long., by: user, at: "${at}" }\n`,
+      );
+      return documentPath;
+    };
+
+    it.each([
+      ["a comment tied to text", "c1"],
+      ["an overall comment", "c2"],
+    ])("answers %s without touching the document's text", async (_, id) => {
+      const test = createTestDependencies();
+      const documentPath = writePlan();
+
+      expect(
+        await runCli(
+          ["reply", documentPath, id, "Done", "--by", "Claude"],
+          test.deps,
+        ),
+      ).toBe(0);
+      expect(
+        await runCli(
+          ["resolve", documentPath, id, "--summary", "Reworked"],
+          test.deps,
+        ),
+      ).toBe(0);
+
+      expect(test.logs).toEqual([`Replied to ${id} (c3).`, `Resolved ${id}.`]);
+      const markdown = fs.readFileSync(documentPath, "utf8");
+      expect(markdown.split("\n---\n")[0]).toBe(text);
+      expect(markdown).toContain("resolved: Reworked");
+      const { items } = extractRoughdraftReviewIndex(markdown);
+      expect(items.find((item) => item.id === "c3")).toMatchObject({
+        parentId: id,
+        author: "Claude",
+        text: "Done",
+      });
+      expect(
+        items
+          .filter((item) => item.status !== "resolved")
+          .map((item) => item.id),
+      ).toEqual([id === "c1" ? "c2" : "c1"]);
+    });
+
+    it("resolves the whole thread when given the id of a reply in it", async () => {
+      const test = createTestDependencies();
+      const documentPath = writePlan();
+      await runCli(["reply", documentPath, "c1", "Done", "--json"], test.deps);
+
+      expect(
+        await runCli(["resolve", documentPath, "c3", "--json"], test.deps),
+      ).toBe(0);
+
+      expect(test.logs.map((line) => JSON.parse(line))).toEqual([
+        { ok: true, documentPath, id: "c3", thread: "c1" },
+        { ok: true, documentPath, id: "c1", status: "resolved" },
+      ]);
+    });
+
+    it("explains why a resolved thread takes no reply and leaves the file alone", async () => {
+      const test = createTestDependencies();
+      const documentPath = writePlan();
+      await runCli(["resolve", documentPath, "c2"], test.deps);
+      const before = fs.readFileSync(documentPath, "utf8");
+
+      expect(
+        await runCli(["reply", documentPath, "c2", "One more"], test.deps),
+      ).toBe(1);
+
+      expect(test.errors.join("\n")).toContain("Thread c2 is resolved");
+      expect(fs.readFileSync(documentPath, "utf8")).toBe(before);
+    });
+  });
+
+  it("refuses to answer a comment that doesn't exist or a file it can't review", async () => {
     const test = createTestDependencies();
     const artifactPath = path.join(projectDir, "plan.html");
+    const markdownPath = path.join(projectDir, "plan.md");
     fs.writeFileSync(artifactPath, "<!doctype html>");
-    fs.writeFileSync(path.join(projectDir, "plan.md"), "# Plan\n");
+    fs.writeFileSync(markdownPath, "# Plan\n");
 
+    expect(await runCli(["resolve", artifactPath, "c9"], test.deps)).toBe(1);
+    expect(await runCli(["reply", markdownPath, "c8", "Hi"], test.deps)).toBe(
+      1,
+    );
     expect(
       await runCli(
-        ["reply", path.join(projectDir, "plan.md"), "c1", "Hi"],
+        ["reply", path.join(projectDir, "notes.txt"), "c1", "Hi"],
         test.deps,
       ),
     ).toBe(2);
-    expect(await runCli(["resolve", artifactPath, "c9"], test.deps)).toBe(1);
     expect(test.errors.join("\n")).toContain('No comment with id "c9"');
-    expect(test.errors.join("\n")).toContain("CriticMarkup");
+    expect(test.errors.join("\n")).toContain("Review item not found: c8");
+    expect(test.errors.join("\n")).toContain(
+      "works on Markdown (.md) and HTML",
+    );
   });
 
   it("opens a document and waits for the next review event by default from open --json", async () => {

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { FileBusyError, withFileLock } from "./file-lock.js";
 
 // Review state for an HTML artifact lives in a sidecar JSON file next to the
 // artifact (`report.html` -> `report.html.roughdraft.json`). The agent owns the
@@ -246,52 +247,18 @@ export function updateHtmlReview<T>(
   artifactPath: string,
   update: (review: HtmlReviewFile) => { review: HtmlReviewFile; result: T },
 ): T {
-  return withReviewLock(htmlReviewPathFor(artifactPath), () => {
-    const { review, result } = update(readHtmlReview(artifactPath));
-    writeHtmlReview(artifactPath, review);
-    return result;
-  });
-}
-
-const LOCK_WAIT_MS = 5_000;
-// A writer holds the lock for a few milliseconds. One older than this
-// belonged to a process that died mid-write.
-const LOCK_STALE_MS = 10_000;
-const lockSleeper = new Int32Array(new SharedArrayBuffer(4));
-
-function withReviewLock<T>(reviewPath: string, run: () => T): T {
-  const lockPath = `${reviewPath}.lock`;
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  while (true) {
-    try {
-      fs.closeSync(fs.openSync(lockPath, "wx"));
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (isStaleLock(lockPath)) {
-        fs.rmSync(lockPath, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline) {
-        throw new HtmlReviewFileError(
-          `Another process is still writing ${reviewPath}. Try again in a moment.`,
-        );
-      }
-      Atomics.wait(lockSleeper, 0, 0, 5);
+  const reviewPath = htmlReviewPathFor(artifactPath);
+  try {
+    return withFileLock(reviewPath, `${reviewPath}.lock`, () => {
+      const { review, result } = update(readHtmlReview(artifactPath));
+      writeHtmlReview(artifactPath, review);
+      return result;
+    });
+  } catch (error) {
+    if (error instanceof FileBusyError) {
+      throw new HtmlReviewFileError(error.message);
     }
-  }
-  try {
-    return run();
-  } finally {
-    fs.rmSync(lockPath, { force: true });
-  }
-}
-
-function isStaleLock(lockPath: string): boolean {
-  try {
-    return Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;
-  } catch {
-    return false;
+    throw error;
   }
 }
 
