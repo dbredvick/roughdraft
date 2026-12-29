@@ -10,6 +10,11 @@ import {
 } from "@roughdraft/rfm";
 import express, { type Express, type Request, type Response } from "express";
 import {
+  fileVersionFromContent,
+  fileVersionFromFile,
+  watchFileVersion,
+} from "./file-versions.js";
+import {
   htmlContentVersion,
   registerHtmlArtifactRoutes,
   rejectOpaqueOriginRequests,
@@ -186,35 +191,6 @@ function listMdFiles(projectDir: string): string[] {
 function titleFromContent(content: string, fallback: string): string {
   const firstLine = content.split("\n")[0] || "";
   return firstLine.replace(/^#*\s*/, "").trim() || fallback;
-}
-
-function fileVersionFromContent(
-  stats: fs.Stats,
-  content: string | Buffer,
-): string {
-  const contentHash = crypto.createHash("sha256").update(content).digest("hex");
-  return `${stats.mtimeMs}:${stats.size}:${contentHash}`;
-}
-
-function fileVersionFromFile(filePath: string): string {
-  const content = fs.readFileSync(filePath);
-  const stats = fs.statSync(filePath);
-  return fileVersionFromContent(stats, content);
-}
-
-/**
- * The file's version, or null if it is gone, even if it went mid-read.
- * Throws if the file is there but cannot be read.
- */
-function fileVersionIfPresent(filePath: string): string | null {
-  try {
-    return fileVersionFromFile(filePath);
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    // ENOTDIR: something else has taken the place of the file's folder.
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
 }
 
 function normalizeOverallComment(input: unknown): string | undefined {
@@ -675,62 +651,21 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
     res.flushHeaders?.();
     res.write("retry: 1000\n\n");
 
-    let reportedMissing = false;
-    let retryRead: NodeJS.Timeout | undefined;
-    const sendChange = () => {
-      const alreadyFailing = retryRead !== undefined;
-      clearTimeout(retryRead);
-      retryRead = undefined;
+    const stopWatching = watchFileVersion(
+      absolutePath,
+      MARKDOWN_FILE_POLL_MS,
+      (version) => {
+        res.write(
+          `event: change\ndata: ${JSON.stringify({
+            path: relativePath,
+            exists: version !== null,
+            version,
+          })}\n\n`,
+        );
+      },
+    );
 
-      let version: string | null;
-      try {
-        version = fileVersionIfPresent(absolutePath);
-      } catch (error) {
-        // Unreadable is not deleted, so say nothing until a read works. The
-        // watcher may not notice that moment, as the file itself is unchanged.
-        if (!alreadyFailing) {
-          console.error(
-            `Could not read ${absolutePath} after it changed. Trying again until it can be read:`,
-            error,
-          );
-        }
-        retryRead = setTimeout(sendChange, MARKDOWN_FILE_POLL_MS);
-        return;
-      }
-
-      const exists = version !== null;
-      // A file that went mid-read is seen as gone again by the next poll.
-      if (!exists && reportedMissing) return;
-      reportedMissing = !exists;
-      res.write(
-        `event: change\ndata: ${JSON.stringify({
-          path: relativePath,
-          exists,
-          version,
-        })}\n\n`,
-      );
-    };
-
-    const listener = (current: fs.Stats, previous: fs.Stats) => {
-      // A file moved away and back looks unchanged, but its return is news.
-      if (
-        !reportedMissing &&
-        current.mtimeMs === previous.mtimeMs &&
-        current.size === previous.size &&
-        current.nlink === previous.nlink
-      ) {
-        return;
-      }
-
-      sendChange();
-    };
-
-    fs.watchFile(absolutePath, { interval: MARKDOWN_FILE_POLL_MS }, listener);
-
-    req.on("close", () => {
-      clearTimeout(retryRead);
-      fs.unwatchFile(absolutePath, listener);
-    });
+    req.on("close", stopWatching);
   });
 
   app.get("/api/review-index", (req, res) => {

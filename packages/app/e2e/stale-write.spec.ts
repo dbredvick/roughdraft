@@ -214,6 +214,8 @@ test.describe("stale writes", () => {
   test("rejects autosave after external content changes with stable metadata", async ({
     page,
   }) => {
+    await muteLiveEvents(page);
+
     const fixedTimestamp = new Date("2026-01-01T00:00:00.000Z");
     const filePath = writeProjectFile(
       projectDir,

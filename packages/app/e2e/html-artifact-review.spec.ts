@@ -84,6 +84,30 @@ test.describe("HTML artifact review", () => {
     ).toBeVisible();
   });
 
+  test("catches up by itself when a plan can be read again", async ({
+    page,
+  }) => {
+    test.skip(
+      process.platform === "win32" || process.getuid?.() === 0,
+      "Taking away permissions stops neither root nor Windows from reading.",
+    );
+    const plan = (line: string) => `<!doctype html><h1>Plan</h1><p>${line}</p>`;
+    const file = writeProjectFile(projectDir, "plan.html", plan("First line"));
+    await openArtifact(page, file);
+    await expect(artifactFrame(page).getByText("First line")).toBeVisible();
+
+    writeProjectFile(projectDir, "plan.html", plan("New line"));
+    fs.chmodSync(file, 0o000);
+    // Another tab's comment makes this one load the plan, which fails.
+    updateHtmlReview(file, (review) => ({ review, result: undefined }));
+    await expect(page.getByTestId("html-artifact-error").first()).toBeVisible();
+    await expect(artifactFrame(page).getByText("First line")).toBeVisible();
+
+    fs.chmodSync(file, 0o644);
+    await expect(artifactFrame(page).getByText("New line")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-error")).toHaveCount(0);
+  });
+
   test("restores a legacy photo pin without following a truncated match to a new position", async ({
     page,
   }) => {
