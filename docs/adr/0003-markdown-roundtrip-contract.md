@@ -20,6 +20,8 @@ HTML tables and ordered and unordered lists use the editor's table and list cont
 
 A `<details>` block is shown as a disclosure that starts open, with its body read as Markdown. Comments and suggestions inside it are real feedback, as they already were to the CLI. An example of review markup belongs in code. The block's tags are kept as the author wrote them, and closing the disclosure doesn't change the file. HTML in its summary is treated like HTML in any other line.
 
+Markdown reads two numbered lists in a row as one and renumbers the second. When the text between them is removed, the second is saved with `10)` instead of `10.`, which keeps it a separate list with its own number. If its number simply carries on from the first, the two become one list.
+
 Text that would start an HTML tag, such as `<Button>`, is saved with an escape. Otherwise it would vanish the next time the file is opened. Inside `<summary>` and elements such as `<p align="center">` the escape is `&lt;`, because GitHub doesn't read backslashes there.
 
 Authors often leave out the backslash before a pipe in a code span or comment in a table. GFM would split the cell there. Roughdraft shows the cell whole, and writes the backslash only when that row is edited.

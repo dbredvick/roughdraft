@@ -1630,6 +1630,31 @@ comments:
         "1. One\n2. Three\n",
       ],
       [
+        "a paragraph before a list that skips ahead, which keeps its number",
+        `1. One\n\n${gone}\n\n10. Ten\n11. Eleven\n`,
+        "1. One\n\n10) Ten\n11) Eleven\n",
+      ],
+      [
+        "a paragraph before a list that starts over, which still does",
+        `1. One\n2. Two\n\n${gone}\n\n1. Again\n`,
+        "1. One\n2. Two\n\n1) Again\n",
+      ],
+      [
+        "a paragraph between lists already written with parentheses",
+        `1) One\n\n${gone}\n\n10) Ten\n`,
+        "1. One\n\n10) Ten\n",
+      ],
+      [
+        "a paragraph before the last of three separate lists",
+        `1. One\n\n5) Five\n\n${gone}\n\n10. Ten\n`,
+        "1. One\n\n5) Five\n\n10. Ten\n",
+      ],
+      [
+        "a paragraph between numbered lists inside an item",
+        `- Top\n\n  1. One\n\n  ${gone}\n\n  10. Ten\n`,
+        "- Top\n\n  1. One\n  10) Ten\n",
+      ],
+      [
         "an item's first paragraph but not the rest of it",
         `- One\n- ${gone}\n\n  More\n`,
         "- One\n- More\n",

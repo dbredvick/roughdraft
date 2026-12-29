@@ -361,18 +361,26 @@ function deleteTextAndEmptiedBlock(tr: Transaction, from: number, to: number) {
   }
 }
 
-/** Markdown reads two lists with nothing between them as one. */
+/**
+ * Markdown reads two lists with nothing between them as one. Numbered lists
+ * join only where the count carries on, so a number the author chose stays.
+ */
 function joinListsAt(tr: Transaction, position: number) {
   const { nodeBefore, nodeAfter } = tr.doc.resolve(position);
   if (
-    nodeBefore &&
-    nodeBefore.type === nodeAfter?.type &&
-    ["bulletList", "orderedList", "taskList"].includes(nodeBefore.type.name) &&
-    !nodeBefore.attrs.sourceTag &&
-    !nodeAfter.attrs.sourceTag
+    !nodeBefore ||
+    nodeBefore.type !== nodeAfter?.type ||
+    !["bulletList", "orderedList", "taskList"].includes(nodeBefore.type.name) ||
+    nodeBefore.attrs.sourceTag ||
+    nodeAfter.attrs.sourceTag
   ) {
-    tr.join(position);
+    return;
   }
+
+  const continues =
+    nodeBefore.type.name !== "orderedList" ||
+    nodeBefore.attrs.start + nodeBefore.childCount === nodeAfter.attrs.start;
+  if (continues) tr.join(position);
 }
 
 const CriticChange = Mark.create({
