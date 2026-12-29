@@ -1,5 +1,5 @@
 import { type JSONContent, Mark } from "@tiptap/core";
-import { type MarkedExtension, Tokenizer, type Tokens } from "marked";
+import type { MarkedExtension, Tokens } from "marked";
 import { escapeHtml } from "./markdown";
 
 const entity = /&(?:#\d{1,7}|#[xX][\da-fA-F]{1,6}|[a-zA-Z]\w*);/;
@@ -7,6 +7,7 @@ const entityOrHtmlCharacter = new RegExp(`${entity.source}|[&<>"]`, "g");
 
 // Only the editor needs to remember the spelling behind a visible character.
 // Marked tokenizes backslash escapes, but leaves entities inside text tokens.
+// It decodes encoded spaces in `text`, so read what the author wrote from `raw`.
 function renderEscapedText(token: Tokens.Text | Tokens.Escape) {
   // Carry the spelling through DOM parsing. ProseMirror would trim a decoded
   // &#32; at the end of a block or collapse the plain space after it.
@@ -16,38 +17,15 @@ function renderEscapedText(token: Tokens.Text | Tokens.Escape) {
   };
 
   if (token.type === "escape") return span(token.raw);
-  if (token.tokens || token.escaped || !token.text.includes("&")) return false;
+  if (token.tokens || token.escaped || !token.raw.includes("&")) return false;
 
-  return token.text.replace(entityOrHtmlCharacter, (part) =>
+  return token.raw.replace(entityOrHtmlCharacter, (part) =>
     part.length > 1 ? span(part) : escapeHtml(part),
   );
 }
 
-// Marked normally removes the backslashes around literal brackets before
-// tokenizing a link label. Leave them for the inline escape tokenizer instead.
-// Use local rules so image alt text and other parsers keep their defaults.
-function linkTokenizer(parent: Tokenizer) {
-  const tokenizer = new Tokenizer(parent.options);
-  tokenizer.lexer = parent.lexer;
-  tokenizer.rules = {
-    ...parent.rules,
-    other: { ...parent.rules.other, outputLinkReplace: /(?!)/ },
-  };
-  return tokenizer;
-}
-
 export const markdownEscapes: MarkedExtension = {
   renderer: { text: renderEscapedText },
-  tokenizer: {
-    link(src) {
-      return src.startsWith("[") ? linkTokenizer(this).link(src) : false;
-    },
-    reflink(src, links) {
-      return src.startsWith("[")
-        ? linkTokenizer(this).reflink(src, links)
-        : false;
-    },
-  },
 };
 
 // Pasted HTML can carry the same attribute. Derive the literal from a single

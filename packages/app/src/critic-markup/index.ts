@@ -22,6 +22,7 @@ import {
   readExtraMetadata,
 } from "../editor-extensions";
 import {
+  codeBlockText,
   createMarkedRenderer,
   escapeHtml,
   createTurndownService,
@@ -1042,9 +1043,10 @@ function renderCriticCodeBlock(
 ) {
   const language = (token.lang || "").match(/\S+/)?.[0];
   const classAttr = language ? ` class="language-${escapeHtml(language)}"` : "";
+  const text = codeBlockText(token);
   const content = token.escaped
-    ? token.text
-    : renderCriticCodeText(token.text, comments, endmatter);
+    ? text
+    : renderCriticCodeText(text, comments, endmatter);
 
   return `<pre><code${classAttr}>${content}</code></pre>\n`;
 }
