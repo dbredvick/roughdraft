@@ -504,7 +504,7 @@ function createCommentHighlightDecorations(
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!isReviewable(node)) return;
+    if (!isReviewable(node) || !node.marks.length) return;
 
     const commentIds = [
       ...new Set(
@@ -625,12 +625,12 @@ function createCriticChangeHighlightDecorations(
   const changeMarkType = doc.type.schema.marks.criticChange;
   const decorations: Decoration[] = [];
 
-  if (!changeMarkType) {
-    return DecorationSet.create(doc, decorations);
+  if (!changeMarkType || (!selectedChangeId && !hoveredChangeId)) {
+    return DecorationSet.empty;
   }
 
   doc.descendants((node: ProseMirrorNode, pos: number) => {
-    if (!isReviewable(node)) return;
+    if (!isReviewable(node) || !node.marks.length) return;
 
     const changeIds = [
       ...new Set(
