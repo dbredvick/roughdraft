@@ -13,6 +13,7 @@ import {
   createEditorExtensions,
   type CriticChangeAttrs,
   type CriticChangeKind,
+  readExtraMetadata,
 } from "../editor-extensions";
 import {
   createMarkedRenderer,
@@ -33,6 +34,8 @@ export interface CriticComment {
   authorId?: string | null;
   parentCommentId?: string | null;
   scope?: "document";
+  /** Inline details the editor doesn't interpret, such as `status`. */
+  extraMetadata?: Record<string, string> | null;
 }
 
 export interface CriticCommentThread {
@@ -93,6 +96,27 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
+const interpretedMetadataKeys = new Set(["id", "by", "at", "re"]);
+
+function commentPartialFromFields(
+  fields: ReadonlyMap<string, string>,
+): Partial<Omit<CriticComment, "content">> {
+  const author = fields.get("by") ?? "user";
+  const extraFields = [...fields].filter(
+    ([key]) => !interpretedMetadataKeys.has(key),
+  );
+
+  return {
+    id: fields.get("id"),
+    createdAt: fields.get("at") ?? new Date().toISOString(),
+    authorType: author.toUpperCase() === "AI" ? "ai" : "user",
+    authorId: author.toUpperCase() === "AI" ? null : author,
+    parentCommentId: fields.get("re") ?? null,
+    extraMetadata:
+      extraFields.length > 0 ? Object.fromEntries(extraFields) : null,
+  };
+}
+
 function parseLegacyMetadata(
   metadataText?: string,
 ): Partial<Omit<CriticComment, "content">> {
@@ -107,15 +131,7 @@ function parseLegacyMetadata(
     fields.set(key, value);
   }
 
-  const author = fields.get("by") ?? "user";
-
-  return {
-    id: fields.get("id"),
-    createdAt: fields.get("at") ?? new Date().toISOString(),
-    authorType: author.toUpperCase() === "AI" ? "ai" : "user",
-    authorId: author.toUpperCase() === "AI" ? null : author,
-    parentCommentId: fields.get("re") ?? null,
-  };
+  return commentPartialFromFields(fields);
 }
 
 function unescapeMetadataAttributeValue(value: string): string {
@@ -140,15 +156,7 @@ function parseAttributeMetadata(
     fields.set(match[1], unescapeMetadataAttributeValue(match[2]));
   }
 
-  const author = fields.get("by") ?? "user";
-
-  return {
-    id: fields.get("id"),
-    createdAt: fields.get("at") ?? new Date().toISOString(),
-    authorType: author.toUpperCase() === "AI" ? "ai" : "user",
-    authorId: author.toUpperCase() === "AI" ? null : author,
-    parentCommentId: fields.get("re") ?? null,
-  };
+  return commentPartialFromFields(fields);
 }
 
 function commentPartialFromEndmatterEntry(
@@ -207,6 +215,8 @@ function serializeMetadata(comment: CriticComment): string {
     fields.push(["re", comment.parentCommentId]);
   }
 
+  fields.push(...Object.entries(comment.extraMetadata ?? {}));
+
   return `{${fields
     .map(([key, value]) => `${key}="${escapeMetadataAttributeValue(value)}"`)
     .join(" ")}}`;
@@ -219,6 +229,7 @@ function serializeChangeMetadata(change: CriticChangeAttrs): string {
     createdAt: change.createdAt,
     authorType: change.authorType,
     authorId: change.authorId,
+    extraMetadata: change.extraMetadata,
   });
 }
 
@@ -323,6 +334,7 @@ function endmatterEntryForComment(
 ): Record<string, unknown> {
   const by = comment.authorType === "ai" ? "AI" : comment.authorId || "user";
   const next: Record<string, unknown> = {
+    ...comment.extraMetadata,
     ...existing,
     by,
     at: comment.createdAt,
@@ -349,6 +361,7 @@ function endmatterEntryForChange(
   const by = change.authorType === "ai" ? "AI" : change.authorId || "user";
 
   return {
+    ...change.extraMetadata,
     ...existing,
     by,
     at: change.createdAt,
@@ -454,6 +467,7 @@ function createCommentWithContext(
     authorId: partial?.authorId ?? (authorType === "ai" ? null : "user"),
     parentCommentId: partial?.parentCommentId ?? null,
     scope: partial?.scope,
+    extraMetadata: partial?.extraMetadata,
   };
 }
 
@@ -470,6 +484,7 @@ function createChangeWithContext(
     createdAt: partial?.createdAt ?? new Date().toISOString(),
     authorType,
     authorId: partial?.authorId ?? (authorType === "ai" ? null : "user"),
+    extraMetadata: partial?.extraMetadata,
   };
 }
 
@@ -497,6 +512,7 @@ function parseChangeMetadata(
     createdAt: parsed.createdAt,
     authorType: parsed.authorType,
     authorId: parsed.authorId,
+    extraMetadata: parsed.extraMetadata,
   };
 }
 
@@ -906,11 +922,14 @@ function renderCriticChangeSpan(
   commentIds: string[] = [],
 ) {
   const by = change.authorType === "ai" ? "AI" : change.authorId || "user";
+  const extraMetadata = change.extraMetadata
+    ? ` data-critic-change-extra="${escapeHtml(JSON.stringify(change.extraMetadata))}"`
+    : "";
   const changeSpan = `<span data-critic-change-kind="${escapeHtml(kind)}" data-critic-change-id="${escapeHtml(
     change.changeId,
   )}" data-critic-change-by="${escapeHtml(by)}" data-critic-change-at="${escapeHtml(
     change.createdAt,
-  )}">${content}</span>`;
+  )}"${extraMetadata}>${content}</span>`;
 
   if (commentIds.length === 0) {
     return changeSpan;
@@ -1113,6 +1132,7 @@ function getElementChangeAttrs(element: HTMLElement): CriticChangeAttrs | null {
     createdAt,
     authorType,
     authorId: authorType === "ai" ? null : rawBy,
+    extraMetadata: readExtraMetadata(element),
   };
 }
 
@@ -1503,6 +1523,7 @@ function collectCriticChangesFromDoc(
           createdAt: attrs.createdAt,
           authorType: attrs.authorType,
           authorId: attrs.authorId ?? null,
+          extraMetadata: attrs.extraMetadata,
         });
       }
     }

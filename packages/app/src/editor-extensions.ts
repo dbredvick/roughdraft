@@ -47,6 +47,8 @@ export interface CriticChangeAttrs {
   authorType?: "user" | "ai";
   authorId?: string | null;
   createdAt: string;
+  /** Inline details the editor doesn't interpret, such as `status`. */
+  extraMetadata?: Record<string, string> | null;
 }
 
 export const SUGGESTED_PARAGRAPH_SENTINEL = "\u2060";
@@ -157,6 +159,23 @@ function isCriticChangeKind(value: unknown): value is CriticChangeKind {
     value === "substitution-old" ||
     value === "substitution-new"
   );
+}
+
+export function readExtraMetadata(
+  element: HTMLElement,
+): Record<string, string> | null {
+  const text = element.getAttribute("data-critic-change-extra");
+  if (!text) return null;
+
+  // Pasted HTML can carry anything here, so keep only string values.
+  try {
+    const entries = Object.entries(JSON.parse(text) ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    );
+    return entries.length > 0 ? Object.fromEntries(entries) : null;
+  } catch {
+    return null;
+  }
 }
 
 function readCriticChangeAttrs(element: HTMLElement): CriticChangeAttrs | null {
@@ -312,6 +331,18 @@ const CriticChange = Mark.create({
         renderHTML: (attributes) =>
           attributes.createdAt
             ? { "data-critic-change-at": attributes.createdAt }
+            : {},
+      },
+      extraMetadata: {
+        default: null,
+        parseHTML: (element) => readExtraMetadata(element as HTMLElement),
+        renderHTML: (attributes) =>
+          attributes.extraMetadata
+            ? {
+                "data-critic-change-extra": JSON.stringify(
+                  attributes.extraMetadata,
+                ),
+              }
             : {},
       },
     };
