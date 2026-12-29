@@ -11,26 +11,37 @@ import { replyInMarkdownFile } from "./markdown-review";
 
 const at = "2026-12-28T10:00:00.000Z";
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+// Tests run before the build, so read the rfm package from its source.
+const sourceTsconfig = fileURLToPath(
+  new URL("../tsconfig.source.json", import.meta.url),
+);
 
 /** Runs a script in its own process, as another agent's command would be. */
 function runScript(script: string, filePath: string) {
   const child = spawn(
     process.execPath,
     ["--import", "tsx", "--input-type=module", "-e", script, filePath],
-    { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] },
+    {
+      cwd: repoRoot,
+      env: { ...process.env, TSX_TSCONFIG_PATH: sourceTsconfig },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
   );
   let stderr = "";
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
-  });
-  const started = new Promise<void>((resolve) => {
-    child.stdout.once("data", () => resolve());
   });
   const finished = new Promise<void>((resolve, reject) => {
     child.on("exit", (code) =>
       code === 0 ? resolve() : reject(new Error(stderr)),
     );
   });
+  const started = Promise.race([
+    new Promise<void>((resolve) => {
+      child.stdout.once("data", () => resolve());
+    }),
+    finished,
+  ]);
   return { started, finished };
 }
 

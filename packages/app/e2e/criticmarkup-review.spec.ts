@@ -298,35 +298,40 @@ test.describe("CriticMarkup review flows", () => {
     });
   }
 
-  test("shows an agent's reply and resolution from the CLI without a reload @smoke", async ({
-    page,
-  }) => {
-    const text = `# Plan\n\nShip on {==Friday==}{>>Why Friday?<<}{#c1}.\n`;
-    const filePath = writeProjectFile(
-      projectDir,
-      "plan.md",
-      `${text}\n---\ncomments:\n  c1: { by: user, at: "${at}" }\n  c2: { body: Too long., by: user, at: "${at}" }\n`,
-    );
-    await openMarkdownFile(page, filePath, "rich-text");
-    const thread = page.getByTestId("comment-thread-c1");
-    await expect(thread).toBeVisible();
+  for (const [kind, id] of [
+    ["a comment tied to text", "c1"],
+    ["a whole-document comment", "c2"],
+  ]) {
+    test(`shows an agent's CLI reply to and resolution of ${kind} without a reload @smoke`, async ({
+      page,
+    }) => {
+      const text = `# Plan\n\nShip on {==Friday==}{>>Why Friday?<<}{#c1}.\n`;
+      const filePath = writeProjectFile(
+        projectDir,
+        "plan.md",
+        `${text}\n---\ncomments:\n  c1: { by: user, at: "${at}" }\n  c2: { body: Too long., by: user, at: "${at}" }\n`,
+      );
+      await openMarkdownFile(page, filePath, "rich-text");
+      const thread = page.getByTestId(`comment-thread-${id}`);
+      await expect(thread).toBeVisible();
 
-    expect(
-      await runCli(["reply", filePath, "c1", "Reworked it.", "--by", "Claude"]),
-    ).toBe(0);
-    await expect(thread).toContainText("Claude");
-    await expect(thread).toContainText("Reworked it.");
+      expect(
+        await runCli(["reply", filePath, id, "Reworked it.", "--by", "Claude"]),
+      ).toBe(0);
+      await expect(thread).toContainText("Claude");
+      await expect(thread).toContainText("Reworked it.");
 
-    expect(
-      await runCli(["resolve", filePath, "c1", "--summary", "Now shorter"]),
-    ).toBe(0);
-    await expect(page.getByTestId("comment-rail-c1-resolved")).toContainText(
-      "Resolved: Now shorter",
-    );
-    expect(readProjectFile(projectDir, "plan.md").split("\n---\n")[0]).toBe(
-      text,
-    );
-  });
+      expect(
+        await runCli(["resolve", filePath, id, "--summary", "Now shorter"]),
+      ).toBe(0);
+      await expect(
+        page.getByTestId(`comment-rail-${id}-resolved`),
+      ).toContainText("Resolved: Now shorter");
+      expect(readProjectFile(projectDir, "plan.md").split("\n---\n")[0]).toBe(
+        text,
+      );
+    });
+  }
 
   test("creates a new root comment and saves it to disk @smoke", async ({
     page,
