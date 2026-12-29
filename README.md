@@ -392,7 +392,7 @@ Inline code stays literal: `{==not a comment==}`.
 ```
 ````
 
-So a comment on code goes just below the code block, with the code it's about in `quote`. The code itself never changes:
+So a comment on code goes just below the code block, with the code it's about in `quote`. Commenting leaves the code as it was:
 
 ````markdown
 ```ts

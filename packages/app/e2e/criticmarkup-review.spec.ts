@@ -538,6 +538,7 @@ test.describe("CriticMarkup review flows", () => {
     await selectRichText(page, "Write comments");
     await page.getByTestId("selection-menu-action-comment").click();
     await expect(move).toBeDisabled();
+    await expect(page.getByTestId("comments-in-code-draft-hint")).toBeVisible();
     await page.getByTestId("comment-rail-c3-editor").fill("Shorten this.");
     await page.getByTestId("comment-rail-c3-action-save").click();
     await expect.poll(read).toContain("Shorten this.");

@@ -99,7 +99,7 @@ With a compact reference, both go in the YAML entry with the other metadata.
 
 A comment with a `quote` applies to the nearest code block above it, with nothing in between but blank lines and other comments on that code. Readers MUST match `quote` with any whitespace in the code standing for a space in the quote. When the quoted code is gone, for example because it was rewritten in answer to the comment, readers MUST still show the comment, and writers MUST keep its `quote`.
 
-Comment blocks that directly follow on the same line belong to the same quote unless they have their own. Replies are written that way, without a `quote`. A comment without a `quote` is a comment on the paragraph or document, even just below a code block.
+Comment blocks that directly follow on the same line belong to the same quote unless they have their own. Inline replies are written that way, without a `quote`. Replies kept in the YAML need none either, because `re` names the comment they answer. A comment without a `quote` is a comment on the paragraph or document, even just below a code block.
 
 ### Comments Saved Inside A Fence
 

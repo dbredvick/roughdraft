@@ -34,10 +34,15 @@ export function CommentsInCodeNotice({
     >
       <h2 className="pr-8 font-semibold">Is this feedback?</h2>
       <p className="pr-8 text-stone-500 dark:text-slate-400">
-        {hasDraft
-          ? "Finish the comment you're writing, then come back to these."
-          : "Agents skip comments written inside a code block. Move the ones they should read, and leave any that are examples."}
+        Agents skip anything written as a comment inside a code block. If they
+        should read it, make it a comment on the code. If it's an example, leave
+        it.
       </p>
+      {hasDraft ? (
+        <p data-testid="comments-in-code-draft-hint" className="mt-1 pr-8">
+          Save or discard your open draft first.
+        </p>
+      ) : null}
       <Button
         type="button"
         variant="ghost"
@@ -67,11 +72,11 @@ export function CommentsInCodeNotice({
               variant="outline"
               size="sm"
               disabled={hasDraft}
-              aria-label={`Move below the code: ${text}`}
+              aria-label={`Make it a comment: ${text}`}
               data-testid={`comment-in-code-${id}-move`}
               onClick={() => onMove(id)}
             >
-              Move below the code
+              Make it a comment
             </Button>
           </li>
         ))}
