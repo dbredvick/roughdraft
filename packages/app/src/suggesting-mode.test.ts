@@ -80,7 +80,7 @@ describe("feedback on HTML in the middle of a line", () => {
 
   it("removes the whole highlight when a comment is deleted", () => {
     const editor = selectHtml();
-    editor.commands.setCommentRef({ commentIds: ["c1"] });
+    editor.commands.addCommentId("c1");
     editor.commands.removeCommentId("c1");
 
     expect(editor.getHTML()).not.toContain("data-comment-ids");

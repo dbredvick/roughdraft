@@ -17,7 +17,10 @@ import {
   withResolved,
 } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
-import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
+import {
+  extractRoughdraftReviewIndex,
+  validateRoughdraftMarkdown,
+} from "../../rfm/src/index";
 
 function readMarkdownFixture(name: string): string {
   return `${fs
@@ -788,7 +791,7 @@ describe("CriticMarkup comments", () => {
       const end = text.indexOf(" by default") + " by default".length;
 
       editor.commands.setTextSelection({ from: start + 1, to: end + 1 });
-      editor.commands.setCommentRef({ commentIds: ["c1"] });
+      editor.commands.addCommentId("c1");
 
       expect(
         editorStateToCriticMarkdown(
@@ -897,7 +900,7 @@ const command = "roughdraft open";
       const end = start + "roughdraft open".length;
 
       editor.commands.setTextSelection({ from: start + 1, to: end + 1 });
-      const added = editor.commands.setCommentRef({ commentIds: ["c1"] });
+      const added = editor.commands.addCommentId("c1");
 
       expect(added).toBe(true);
       expect(editor.getJSON().content?.[0]).toMatchObject({
@@ -1284,6 +1287,157 @@ suggestions:
     expect(editorStateToCriticMarkdown(doc, comments)).toBe(
       `{++two++}{id="s1" ${by}}{>>Why?<<}{id="c1" ${by}} three.\n`,
     );
+  });
+
+  describe("when comments overlap", () => {
+    // Comments are written {c1} or {c2 re="c1"} here, and in full in the file.
+    const expand = (markdown: string) =>
+      markdown.replace(/\{([sc]\d)( re="\w+")?\}/g, `{id="$1" ${by}$2}`);
+    const shorten = (markdown: string) =>
+      markdown.replace(
+        /\{id="(\w+)" by="user" at="[^"]+"( re="\w+")?\}/g,
+        "{$1$2}",
+      );
+
+    /** The words each comment is on, with a line break as a new line. */
+    function wordsByComment(node: JSONContent, words = new Map()) {
+      for (const mark of node.marks ?? []) {
+        if (mark.type !== "commentRef") continue;
+        for (const id of mark.attrs?.commentIds ?? []) {
+          words.set(id, (words.get(id) ?? "") + (node.text ?? "\n"));
+        }
+      }
+      for (const child of node.content ?? []) wordsByComment(child, words);
+      return words;
+    }
+
+    /** Comments on `words` as c9, and checks that the saved file reads back. */
+    function comment(markdown: string, words: string) {
+      const { doc, comments } = criticMarkdownToEditorState(expand(markdown));
+      const editor = new Editor({
+        element: document.createElement("div"),
+        extensions: createEditorExtensions(""),
+        content: doc,
+      });
+      const text = editor.state.doc.textBetween(
+        0,
+        editor.state.doc.content.size,
+        "",
+        "\n",
+      );
+      const from = text.indexOf(words) + 1;
+      editor.commands.setTextSelection({ from, to: from + words.length });
+      editor.commands.addCommentId("c9");
+      comments.set(
+        "c9",
+        createCriticComment({
+          id: "c9",
+          content: "New",
+          createdAt: "2024-01-15T10:30:00.000Z",
+        }),
+      );
+      const edited = editor.getJSON();
+      editor.destroy();
+
+      const saved = editorStateToCriticMarkdown(edited, comments);
+      const reread = criticMarkdownToEditorState(saved);
+      expect(wordsByComment(edited).get("c9")).toBe(words);
+      expect(wordsByComment(reread.doc)).toEqual(wordsByComment(edited));
+      expect(editorStateToCriticMarkdown(reread.doc, reread.comments)).toBe(
+        saved,
+      );
+      expect(validateRoughdraftMarkdown(saved).diagnostics).toEqual([]);
+      return shorten(saved);
+    }
+
+    it.each([
+      [
+        "inside another",
+        "{==Use one two three.==}{>>Why?<<}{c1}\n",
+        "two",
+        "{==Use one ==}{>>Why?<<}{c1}{==two==}{#c1}{>>New<<}{c9}{== three.==}{#c1}\n",
+      ],
+      [
+        "around another",
+        "Use one {==two==}{>>Why?<<}{c1} three.\n",
+        "one two three",
+        "Use {==one ==}{>>New<<}{c9}{==two==}{#c9}{>>Why?<<}{c1}{== three==}{#c9}.\n",
+      ],
+      [
+        "across the start of another",
+        "Use one {==two three==}{>>Why?<<}{c1}.\n",
+        "one two",
+        "Use {==one ==}{>>New<<}{c9}{==two==}{#c9}{>>Why?<<}{c1}{== three==}{#c1}.\n",
+      ],
+      [
+        "across the end of another",
+        "Use {==one two==}{>>Why?<<}{c1} three.\n",
+        "two three",
+        "Use {==one ==}{>>Why?<<}{c1}{==two==}{#c1}{>>New<<}{c9}{== three==}{#c9}.\n",
+      ],
+      [
+        "where two others already overlap",
+        "{==one ==}{>>A<<}{c1}{==two three==}{#c1}{>>B<<}{c2}{== four==}{#c2} five\n",
+        "three four five",
+        "{==one ==}{>>A<<}{c1}{==two ==}{#c1}{>>B<<}{c2}{==three==}{#c1}{#c2}{>>New<<}{c9}{== four==}{#c2}{#c9}{== five==}{#c9}\n",
+      ],
+      [
+        "inside one that has a reply",
+        '{==Use one two.==}{>>Why?<<}{c1}{>>Because<<}{c2 re="c1"}\n',
+        "one",
+        '{==Use ==}{>>Why?<<}{c1}{>>Because<<}{c2 re="c1"}{==one==}{#c1}{>>New<<}{c9}{== two.==}{#c1}\n',
+      ],
+      [
+        "inside another and an HTML element in it",
+        '{==Use <b id="tag">one two</b> three.==}{>>Why?<<}{c1}\n',
+        "two",
+        '{==Use ==}{>>Why?<<}{c1}<b id="tag">{==one ==}{#c1}{==two==}{#c1}{>>New<<}{c9}</b>{== three.==}{#c1}\n',
+      ],
+      [
+        "on a suggestion at the edge of another, and the words after it",
+        "{==Use {++one++}{s1}==}{>>Why?<<}{c1} two.\n",
+        "one two",
+        "{==Use ==}{>>Why?<<}{c1}{=={++one++}{s1}==}{#c1}{>>New<<}{c9}{== two==}{#c9}.\n",
+      ],
+      [
+        "just after a line break in another",
+        "{==Use one  \ntwo three.==}{>>Why?<<}{c1}\n",
+        "two",
+        "{==Use one  \n==}{>>Why?<<}{c1}{==two==}{#c1}{>>New<<}{c9}{== three.==}{#c1}\n",
+      ],
+    ])("writes each once when one is made %s", (_, markdown, words, expected) => {
+      expect(comment(markdown, words)).toBe(expected);
+    });
+
+    it("keeps their details in YAML", () => {
+      const at = '"2024-01-15T10:30:00.000Z"';
+      const input = `{==one ==}{>>A<<}{#c1}{==two==}{#c1}{>>B<<}{#c2}{== three==}{#c2}
+
+---
+comments:
+  c1:
+    by: user
+    at: ${at}
+  c2:
+    by: user
+    at: ${at}
+`;
+      const { doc, comments } = criticMarkdownToEditorState(input);
+
+      expect(Object.fromEntries(wordsByComment(doc))).toEqual({
+        c1: "one two",
+        c2: "two three",
+      });
+      expect(editorStateToCriticMarkdown(doc, comments)).toBe(input);
+    });
+
+    it("keeps a comment on its words when the one it continues is gone", () => {
+      const { doc } = criticMarkdownToEditorState(
+        expand("Use {==two==}{#c1}{>>New<<}{c2} three.\n"),
+      );
+
+      expect(Object.fromEntries(wordsByComment(doc))).toEqual({ c2: "two" });
+    });
   });
 
   it("preserves suggested changes in headings and list items", () => {

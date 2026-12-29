@@ -1252,6 +1252,53 @@ suggestions:
     );
   });
 
+  describe("when a comment covers more than one block", () => {
+    const details = '{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}';
+    const comment = `{>>Why?<<}${details}`;
+    const source = `#  Title\n\nUse one {==two.==}${comment}\n\n{==Three==}{#c1} four.\n\n*  five\n`;
+
+    it("writes it once when only the later block is edited", () => {
+      expect(save(source, replaceText("four", "4"))).toBe(
+        source.replace("four", "4"),
+      );
+    });
+
+    it("keeps the blank line under a heading out of the highlight", () => {
+      const heading = "# Head one\n\nBody two\n";
+      const original = criticMarkdownToEditorState(heading);
+      const doc = structuredClone(original.doc);
+      const marks = [{ type: "commentRef", attrs: { commentIds: ["c1"] } }];
+      for (const block of doc.content ?? []) {
+        for (const text of block.content ?? []) text.marks = marks;
+      }
+      const comments = new Map([
+        [
+          "c1",
+          createCriticComment({
+            id: "c1",
+            content: "Why?",
+            createdAt: "2026-04-28T12:00:00.000Z",
+          }),
+        ],
+      ]);
+
+      expect(
+        createSourcePreservingSerializer(heading, original)(doc, comments),
+      ).toBe(`# {==Head one==}${comment}\n\n{==Body two==}{#c1}\n`);
+    });
+
+    it("moves it to the later block when its words in the first are deleted", () => {
+      const saved = save(source, (doc) => {
+        const first = doc.content?.[1];
+        first?.content?.splice(1, 1);
+      });
+
+      expect(saved).toBe(
+        `#  Title\n\nUse one\n\n{==Three==}${comment} four.\n\n*  five\n`,
+      );
+    });
+  });
+
   it("saves a changed comment without rewriting its anchor or attribute spacing", () => {
     const source =
       '# Review\n\nCheck {==this==}{>>Why?<<}{id="c1"  by="user" at="2026-12-28T10:00:00.000Z"}.\n\n* Done\n';

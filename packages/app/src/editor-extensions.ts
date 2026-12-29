@@ -37,7 +37,7 @@ import {
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     commentRef: {
-      setCommentRef: (attributes: { commentIds: string[] }) => ReturnType;
+      addCommentId: (commentId: string) => ReturnType;
       removeCommentId: (commentId: string) => ReturnType;
       unsetCommentRef: () => ReturnType;
     };
@@ -134,10 +134,30 @@ const CommentRef = Mark.create({
 
   addCommands() {
     return {
-      setCommentRef:
-        (attributes) =>
-        ({ commands }) =>
-          commands.setMark(this.name, attributes),
+      addCommentId:
+        (commentId) =>
+        ({ tr, state, dispatch }) => {
+          const markType = state.schema.marks.commentRef;
+          if (!dispatch) return true;
+
+          // Selected table cells are a range each.
+          for (const { $from, $to } of state.selection.ranges) {
+            state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+              if (!node.isInline) return;
+
+              // Another comment may cover only part of the selection, so each
+              // piece of text keeps its own.
+              const commentIds: string[] =
+                markType.isInSet(node.marks)?.attrs.commentIds ?? [];
+              tr.addMark(
+                Math.max($from.pos, pos),
+                Math.min($to.pos, pos + node.nodeSize),
+                markType.create({ commentIds: [...commentIds, commentId] }),
+              );
+            });
+          }
+          return true;
+        },
       removeCommentId:
         (commentId) =>
         ({ tr, state, dispatch }) => {
