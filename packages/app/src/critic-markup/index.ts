@@ -148,6 +148,7 @@ const attributeMetadataBlockPattern = new RegExp(
 const metadataAttributePattern =
   /([A-Za-z][A-Za-z0-9_-]*)="((?:\\[\s\S]|[^"\\])*)"/g;
 const metadataReferencePattern = /^\{#([A-Za-z][A-Za-z0-9_-]*)\}$/;
+const highlightReferencesPattern = /^(?:\{#[A-Za-z][A-Za-z0-9_-]*\})+/;
 const unanchoredCommentSentinel = "\u2060";
 
 interface ParsedEndmatter {
@@ -769,35 +770,48 @@ function tokenizeCriticCommentAnchor(
 
   if (!anchorMatch) return undefined;
 
-  const [, anchor] = anchorMatch;
+  const [highlight, anchor] = anchorMatch;
+  // Comments that started in an earlier highlight and continue in this one.
+  const [references = ""] =
+    src.slice(highlight.length).match(highlightReferencesPattern) ?? [];
+  const continuedIds = [...references.matchAll(/[^{}#]+/g)]
+    .map(([id]) => id)
+    .filter((id) => existingComments.has(id));
   const blocks = tokenizeCriticCommentBlocks(
     src,
-    anchorMatch[0].length,
+    highlight.length + references.length,
     existingComments.values(),
     endmatter,
   );
-  let raw = anchorMatch[0] + blocks.raw;
-  const commentIds = blocks.comments.map((comment) => comment.id);
-  if (!commentIds.length) {
-    // A highlight continuing across a tag refers back to an existing thread.
-    while (raw.length < src.length) {
-      const ref = src.slice(raw.length).match(/^\{#([A-Za-z][A-Za-z0-9_-]*)\}/);
-      if (!ref || !existingComments.has(ref[1])) break;
-      commentIds.push(ref[1]);
-      raw += ref[0];
-    }
-    if (!commentIds.length) return undefined;
-  }
+  const commentIds = [
+    ...continuedIds,
+    ...blocks.comments.map((comment) => comment.id),
+  ];
+  if (!commentIds.length) return undefined;
 
   return {
     token: {
       type: "criticCommentAnchor",
-      raw,
+      raw: highlight + references + blocks.raw,
       commentIds,
-      tokens: lexer.inlineTokens(anchor),
+      tokens: tokenizeHighlightedText(lexer, anchor),
     },
     comments: blocks.comments,
   };
+}
+
+/** Marked drops a hard break at the end, but here the line goes on after it. */
+function tokenizeHighlightedText(
+  lexer: TokenizerThis["lexer"],
+  text: string,
+): Token[] {
+  const [raw] = text.match(/(?: {2,}|\\)\n$/) ?? [];
+  if (!raw) return lexer.inlineTokens(text);
+
+  return [
+    ...lexer.inlineTokens(text.slice(0, -raw.length)),
+    { type: "br", raw },
+  ];
 }
 
 function getTrailingAttributeMetadata(src: string, offset: number) {
@@ -1172,23 +1186,15 @@ function addCriticCommentRule(
         return content;
       }
 
-      if (node.dataset.split === "continuation") {
-        const refs = commentIds
-          .filter(
-            (id) => comments.has(id) && !comments.get(id)?.parentCommentId,
-          )
-          .map((id) => `{#${id}}`)
-          .join("");
-        return content + refs;
-      }
       const commentBlocks = serializeCommentBlocks(
         commentIds,
         comments,
         useEndmatter,
       );
       if (content === unanchoredCommentSentinel) return commentBlocks;
+      const { references } = (node as HTMLElement).dataset;
+      if (references !== undefined) return content + references + commentBlocks;
       if (!commentBlocks) return content;
-      if (node.dataset.split === "start") return content + commentBlocks;
       // A comment on a suggestion follows it directly, with no highlight.
       if (holdsOneSuggestion(node as HTMLElement)) {
         return `${content}${commentBlocks}`;
@@ -1872,23 +1878,6 @@ function placeCommentsBelowCode(
   return { doc: visit(doc), comments: quotedComments };
 }
 
-/**
- * Whether a comment on code is anchored outside that code block too. It is
- * written in one of those places, so they can't be serialized separately.
- */
-export function hasCommentAcrossCode(doc: JSONContent): boolean {
-  const places = new Map<string, JSONContent | null>();
-  const visit = (node: JSONContent, code: JSONContent | null): boolean => {
-    for (const id of getCommentIds(node)) {
-      if (places.has(id) && places.get(id) !== code) return true;
-      places.set(id, code);
-    }
-    const place = node.type === "codeBlock" ? node : code;
-    return Boolean(node.content?.some((child) => visit(child, place)));
-  };
-  return visit(doc, null);
-}
-
 export function editorStateToCriticMarkdown(
   doc: JSONContent,
   comments: Map<string, CriticComment>,
@@ -2084,29 +2073,48 @@ function nestFeedbackInTags(parent: EditorNode): EditorNode {
   );
 }
 
-/** Put the delimiters inside split spans so Turndown won't move a selected
- * space outside the highlight. Only the first piece carries the comment. */
-function linkSplitHighlights(root: ParentNode) {
-  let previous: HTMLElement | undefined;
+/**
+ * A comment is written once, on the first highlight it covers. Where a tag, a
+ * new block or another comment's edge splits its text, the later highlights
+ * refer back to it.
+ */
+function linkSplitHighlights(
+  root: ParentNode,
+  comments: ReadonlyMap<string, CriticComment>,
+  useEndmatter: boolean,
+) {
+  // A reply goes wherever the comment it answers does.
+  const startsThread = (id: string) => {
+    const parentId = comments.get(id)?.parentCommentId;
+    return !parentId || (!useEndmatter && !comments.has(parentId));
+  };
+
+  const firstHighlights = new Map<string, HTMLElement>();
   for (const span of root.querySelectorAll<HTMLElement>(
     "span[data-comment-ids]",
   )) {
     // A suggestion's own comment sits inside a wider one without ending it.
     if (span.parentElement?.closest("span[data-comment-ids]")) continue;
-    const first = previous;
-    previous = span;
-    if (
-      !first ||
-      first.dataset.commentIds !== span.dataset.commentIds ||
-      !span.closest("p,h1,h2,h3,h4,h5,h6")?.contains(first)
-    )
-      continue;
-    if (!first.dataset.split) {
-      first.dataset.split = "start";
-      first.prepend("{==");
-      first.append("==}");
+
+    const ids = JSON.parse(span.dataset.commentIds ?? "[]") as string[];
+    const references = ids.filter(
+      (id) => firstHighlights.has(id) && startsThread(id),
+    );
+    for (const id of references) {
+      const first = firstHighlights.get(id);
+      if (first) first.dataset.references ??= "";
     }
-    span.dataset.split = "continuation";
+    if (references.length > 0) {
+      span.dataset.references = references.map((id) => `{#${id}}`).join("");
+    }
+    const added = ids.filter((id) => !firstHighlights.has(id));
+    span.dataset.commentIds = JSON.stringify(added);
+    for (const id of added) firstHighlights.set(id, span);
+  }
+
+  // With the delimiters already in place, Turndown won't move a space at the
+  // edge of a split out of the highlight.
+  for (const span of root.querySelectorAll("span[data-references]")) {
     span.prepend("{==");
     span.append("==}");
   }
@@ -2126,7 +2134,7 @@ export function editorStateToCriticBody(
     nestFeedbackInTags(root).content,
   );
   protectSourceTags(html);
-  linkSplitHighlights(html);
+  linkSplitHighlights(html, comments, useEndmatter);
   const service = createTurndownService();
   addCriticCommentRule(service, comments, useEndmatter);
   addCriticChangeRule(service, useEndmatter);

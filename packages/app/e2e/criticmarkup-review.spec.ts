@@ -1711,7 +1711,7 @@ test.describe("CriticMarkup review flows", () => {
     );
   });
 
-  test.describe("suggestions inside text a comment covers", () => {
+  test.describe("feedback inside text a comment covers", () => {
     const by = 'by="user" at="2026-04-23T18:00:00.000Z"';
     const read = () => readProjectFile(projectDir, "commented.md");
     /** The file with each item's details cut down to its id. */
@@ -1738,8 +1738,17 @@ test.describe("CriticMarkup review flows", () => {
         page.getByTestId("selection-menu-action-comment"),
       ).toBeHidden();
     };
-    const expectHealthy = async (filePath: string) => {
-      expect(read().match(/id="c1"/g)).toHaveLength(1);
+    const addComment = async (page: Page, words: string, body: string) => {
+      await select(page, words);
+      await page.getByTestId("selection-menu-action-comment").click();
+      await page.getByTestId("comment-rail-c2-editor").fill(body);
+      await page.getByTestId("comment-rail-c2-action-save").click();
+      await expect.poll(read).toContain(`{>>${body}<<}`);
+    };
+    const expectHealthy = async (filePath: string, ids = ["c1"]) => {
+      for (const id of ids) {
+        expect(read().match(new RegExp(`id="${id}"`, "g"))).toHaveLength(1);
+      }
       expect(await runCli(["doctor", filePath])).toBe(0);
     };
 
@@ -1903,6 +1912,114 @@ test.describe("CriticMarkup review flows", () => {
         await expectHealthy(filePath);
       });
     }
+
+    for (const { way, markdown, words, body, saved, covered } of [
+      {
+        way: "inside it",
+        markdown: "{==Use one two three.==}{>>Why?<<}{c1}\n",
+        words: "two",
+        body: "Which two?",
+        saved:
+          "{==Use one ==}{>>Why?<<}{c1}{==two==}{#c1}{>>Which two?<<}{c2}{== three.==}{#c1}\n",
+        covered: "Use one two three.",
+      },
+      {
+        way: "across its end",
+        markdown: "{==Use one two==}{>>Why?<<}{c1} three.\n",
+        words: "two three",
+        body: "How?",
+        saved:
+          "{==Use one ==}{>>Why?<<}{c1}{==two==}{#c1}{>>How?<<}{c2}{== three==}{#c2}.\n",
+        covered: "Use one two",
+      },
+    ]) {
+      test(`writes the comment once when another is made ${way} @smoke`, async ({
+        page,
+      }) => {
+        const filePath = await open(
+          page,
+          markdown.replace("{c1}", `{id="c1" ${by}}`),
+        );
+        await addComment(page, words, body);
+        expect(text()).toBe(saved);
+        await expectHealthy(filePath, ["c1", "c2"]);
+
+        await page.reload();
+        const wordsUnder = (id: string) => async () => {
+          const anchors = richTextEditor(page).locator(
+            `[data-comment-ids*='"${id}"']`,
+          );
+          return (await anchors.allTextContents()).join("");
+        };
+        await expect.poll(wordsUnder("c1")).toBe(covered);
+        await expect.poll(wordsUnder("c2")).toBe(words);
+        const rail = page.getByTestId("document-review-rail");
+        await expect(rail.getByText("Why?")).toHaveCount(1);
+        await expect(rail.getByText(body)).toHaveCount(1);
+      });
+    }
+
+    for (const { across, markdown, saved, edited } of [
+      {
+        across: "paragraphs",
+        markdown: "Use one two.\n\nThree four.\n",
+        saved: "Use one {==two.==}{>>Why?<<}{c1}\n\n{==Three==}{#c1} four.\n",
+        edited:
+          "Use one {==two.==}{>>Why?<<}{c1}\n\n{==Three==}{#c1} four{++X++}{s1}.\n",
+      },
+      {
+        across: "list items",
+        markdown: "- Use one two.\n- Three four.\n",
+        saved: "- Use one {==two.==}{>>Why?<<}{c1}\n- {==Three==}{#c1} four.\n",
+        edited:
+          "- Use one {==two.==}{>>Why?<<}{c1}\n- {==Three==}{#c1} four{++X++}{s1}.\n",
+      },
+    ]) {
+      test(`writes a comment once when it covers two ${across} @smoke`, async ({
+        page,
+      }) => {
+        const filePath = await open(page, markdown);
+        await select(page, "two.", "Three");
+        await page.getByTestId("selection-menu-action-comment").click();
+        await page.getByTestId("comment-rail-c1-editor").fill("Why?");
+        await page.getByTestId("comment-rail-c1-action-save").click();
+        await expect.poll(read).toContain("{>>Why?<<}");
+        expect(text()).toBe(saved);
+        await expectHealthy(filePath);
+
+        await page.reload();
+        const anchors = richTextEditor(page).locator(
+          ".comment-anchor[data-comment-ids]",
+        );
+        await expect(anchors).toHaveText(["two.", "Three"]);
+        const rail = page.getByTestId("document-review-rail");
+        await expect(rail.getByText("Why?")).toHaveCount(1);
+
+        // The first block is untouched, and still holds the comment itself.
+        await placeCaretAfter(page, "four");
+        await page.keyboard.type("X");
+        await expect.poll(read).toContain("{++X++}");
+        expect(text()).toBe(edited);
+        await expectHealthy(filePath);
+      });
+    }
+
+    test("resolves only the outer comment when another was made inside it @smoke", async ({
+      page,
+    }) => {
+      const filePath = await open(
+        page,
+        `{==Use one two three.==}{>>Why?<<}{id="c1" ${by}}\n`,
+      );
+      await addComment(page, "two", "Which two?");
+      expect(await runCli(["resolve", filePath, "c1"])).toBe(0);
+
+      const { items } = extractRoughdraftReviewIndex(read());
+      expect(items.map(({ id, status }) => ({ id, status }))).toEqual([
+        { id: "c1", status: "resolved" },
+        { id: "c2", status: null },
+      ]);
+    });
 
     test("keeps the comment apart from a suggestion in it in a narrow window @smoke", async ({
       page,

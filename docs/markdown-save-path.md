@@ -53,7 +53,7 @@ Saves are faster too. In the slowest file, one save went from 25 seconds to 3 in
 
 ## 3. What changed
 
-- `source-preserving-markdown.ts` matches the edited document to the original blocks by content. Whatever still matches is copied. Everything else is written block by block and read back in context.
+- `source-preserving-markdown.ts` matches the edited document to the original blocks by content. Whatever still matches is copied. Everything else is written block by block and read back in context. The blocks that one comment covers are written together, because the comment is stored in the first of them.
 - A file is always read again with the options it was opened with.
 - Heading levels 4 to 6 are headings in the editor.
 - A new comment leaves the YAML entries of other comments as they were written.
@@ -65,32 +65,30 @@ Less code went away than hoped. The fallback's special cases for trailing paragr
 
 **Drop:** *Keep a suggestion in one piece when someone types inside struck-out text or replaces text across a line break*. The document's text is safe. What goes wrong is that one suggestion is stored in two pieces, and `roughdraft doctor` reports the repeated id. It was found by a probe and by reading the code, not by a reader.
 
-**Waiting on the decision below:** *Save each comment once when a comment is made inside another comment's text*, which is already being worked on.
+### One decision for Drew: comments on part of a code span, link or bold text
 
-### One decision for Drew: comments on part of something
-
-CriticMarkup can't go inside backticks, or inside another highlight. So commenting on `auth` in `` `/api/auth` `` saves this today:
+CriticMarkup can't go inside backticks. So commenting on `auth` in `` `/api/auth` `` saves this today:
 
 ```markdown
 `/api/`{==`auth`==}{>>Why?<<}{id="c1" ...}
 ```
 
-Once an agent removes the comment, `` `/api/``auth` `` is left behind, which no longer reads as the same code. Bold text and links are split the same way, and a link's address is written two or three times. A comment inside another comment splits the outer one, which is the task above. This is the most common mark a review still leaves: when the two places are picked without avoiding formatting, it accounts for most of the 73 files out of 747 that don't come back exactly.
+Once an agent removes the comment, `` `/api/``auth` `` is left behind, which no longer reads as the same code. Bold text and links are split the same way, and a link's address is written two or three times. This is the most common mark a review still leaves: when the two places are picked without avoiding formatting, it accounts for most of the 73 files out of 747 that don't come back exactly.
 
-Comments on fenced code already solve this with a `quote`. I would use it here too: highlight the whole span and name the part.
+I would fix the two cases differently:
 
-```markdown
-{==`/api/auth`==}{>>Why?<<}{id="c1" quote="auth" ...}
-```
+- **Code spans** are literal, like fenced code, where a `quote` already names the part a comment is about. Highlight the whole span and do the same: ``{==`/api/auth`==}{>>Why?<<}{id="c1" quote="auth" ...}``. This adds to the stored format. ADR 0002 rejects a `quote` in ordinary text, where a highlight can mark the words itself. Inside backticks it can't.
+- **Links and bold text** can hold a highlight, so put it inside: `[the {==guide==}{>>Which one?<<}{id="c1" ...}](guide.md)`. This needs no new markup, but it changes what agents see in the file.
 
-That one answer covers code, links, bold text and a comment inside a comment. It changes the stored format, so it isn't part of this change.
+Neither is part of this change.
 
 ### Shapes left alone
 
-These still change more than the edit. Only the last two can reach past the block being edited:
+These still change more than the edit. Only the last three can reach past the block being edited:
 
 - Adding an item to a list with `*` bullets writes the whole list with `-` and joins its wrapped lines. One of the 757 files uses `*`.
 - Deleting an item can move a line break in the item after it (2 of 754 files).
 - Commenting on or editing part of a bare web address turns it into `[address](address)` (2 of 756 files, for an edit). In a table, or after a wrapped line, the lines around it are reformatted as well.
+- Adding a paragraph right beside a comment that covers several paragraphs can reformat the paragraphs it covers (2 of 685 files).
 - A file that mixes Windows and Unix line endings still goes through the whole-file comparison.
 - Deleting a paragraph between two indented code blocks turns them into fenced ones (3 of 754 files). That one is right: they would become a single block otherwise.

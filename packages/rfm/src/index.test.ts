@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   appendRoughdraftReply,
@@ -289,6 +290,61 @@ describe("extractRoughdraftReviewIndex", () => {
     const { items, diagnostics } = extractRoughdraftReviewIndex(markdown);
     expect(diagnostics).toEqual([]);
     expect(items).toMatchObject([{ id: "c1", anchorText: "two now" }]);
+  });
+
+  it("reads all the words of comments that overlap", () => {
+    const { source, comments } = JSON.parse(
+      readFileSync(
+        new URL(
+          "../../../docs/spec/fixtures/overlapping-comments.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    const { items, diagnostics } = extractRoughdraftReviewIndex(
+      source.markdown,
+    );
+
+    expect(diagnostics).toEqual([]);
+    expect(
+      items.map(({ id, text, anchorText }) => ({ id, text, anchorText })),
+    ).toEqual(
+      comments.map(
+        (comment: { id: string; body: string; anchor: { text: string } }) => ({
+          id: comment.id,
+          text: comment.body,
+          anchorText: comment.anchor.text,
+        }),
+      ),
+    );
+  });
+
+  it.each([
+    ["paragraphs", "{==one==}C\n\n{==two==}{#c1}\n"],
+    ["list items", "- {==one==}C\n- {==two==}{#c1}\n"],
+    ["table cells", "| {==one==}C | {==two==}{#c1} |\n| --- | --- |\n"],
+    ["HTML cells", "<td>{==one==}C</td><td>{==two==}{#c1}</td>\n"],
+  ])("keeps the words apart when a comment covers two %s", (_, markdown) => {
+    const { items } = extractRoughdraftReviewIndex(
+      markdown.replace(
+        "C",
+        '{>>Why?<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}',
+      ),
+    );
+
+    expect(items).toMatchObject([{ id: "c1", anchorText: "one\ntwo" }]);
+  });
+
+  it("warns about a highlight that continues a missing comment, and keeps the other one on it", () => {
+    const { items, diagnostics } = extractRoughdraftReviewIndex(
+      'Use {==two==}{#c1}{>>New<<}{id="c2" by="user" at="2026-04-28T12:00:00.000Z"}.\n',
+    );
+
+    expect(diagnostics).toMatchObject([
+      { severity: "warning", code: "missing-continued-comment", column: 14 },
+    ]);
+    expect(items).toMatchObject([{ id: "c2", anchorText: "two" }]);
   });
 
   it("extracts comments, anchored comments, replies, and suggestions", () => {

@@ -8,7 +8,6 @@ import {
   editorStateToCriticBody,
   editorStateToCriticMarkdown,
   foldCommentLines,
-  hasCommentAcrossCode,
   serializeReviewEndmatter,
 } from "./critic-markup";
 import { findLinkDefinitions, textElementTag } from "./markdown";
@@ -502,7 +501,7 @@ export function createSourcePreservingSerializer(
 
   return (doc, comments) => {
     const after = doc.content;
-    if (!after || hasCommentAcrossCode(doc)) return serializeAll(doc, comments);
+    if (!after) return serializeAll(doc, comments);
 
     // Build the metadata once from all marks, including untouched blocks.
     const nextEndmatter = serializeReviewEndmatter(endmatter, comments, doc);
@@ -519,6 +518,7 @@ export function createSourcePreservingSerializer(
     ).map((position, index) =>
       commentIds[index].some((id) => changedIds.has(id)) ? -1 : position,
     );
+    rewriteSharedComments(keptNodes, commentIds, after.map(findCommentIds));
 
     const written: WrittenRegions = new Map();
     const rewritten = new Set<number>();
@@ -587,6 +587,44 @@ function findCommentIds(node: JSONContent): string[] {
       .flatMap((mark) => mark.attrs?.commentIds ?? []),
     ...(node.content ?? []).flatMap(findCommentIds),
   ];
+}
+
+/**
+ * A comment on several blocks is written in the first and referred to in the
+ * others. If one of them changes, all of them are written anew, together with
+ * what is in between. Takes the comments of each node before and after.
+ */
+function rewriteSharedComments(
+  keptNodes: number[],
+  before: string[][],
+  after: string[][],
+) {
+  const shared = [...new Set([...before.flat(), ...after.flat()])]
+    .map((id) =>
+      [before, after].map((nodes) =>
+        nodes.flatMap((ids, index) => (ids.includes(id) ? index : [])),
+      ),
+    )
+    .filter((places) => places.some((indexes) => indexes.length > 1));
+  const isBetween = (index: number, places: number[]) =>
+    index >= places[0] && index <= places[places.length - 1];
+
+  // Writing one comment's blocks anew can take in a block of another comment.
+  for (let isDone = false; !isDone; ) {
+    isDone = true;
+    for (const [from, to] of shared) {
+      const isKept =
+        from.every((index) => keptNodes[index] >= 0) &&
+        to.every((index) => keptNodes.includes(index));
+      if (isKept) continue;
+      for (const [index, position] of keptNodes.entries()) {
+        if (position < 0) continue;
+        if (!isBetween(index, from) && !isBetween(position, to)) continue;
+        keptNodes[index] = -1;
+        isDone = false;
+      }
+    }
+  }
 }
 
 /** The comments that were added, changed or removed, and those they reply to. */
