@@ -23,6 +23,7 @@ import {
   criticMarkdownHasReviewRail,
   criticMarkdownToEditorState,
   getCommentDescendantIds,
+  isResolved,
   withResolved,
 } from "./critic-markup";
 import { DocumentReviewRail } from "./DocumentReviewRail";
@@ -67,12 +68,18 @@ import {
 } from "./storage";
 import { createDraftRecovery, DraftRecoveryDialog } from "./DraftRecovery";
 import {
-  createRemovals,
-  getDocumentCriticChanges,
+  getSelectedRanges,
   insertSuggestion,
+  mapRanges,
   suggestContent,
   suggestDeletion,
 } from "./suggesting-mode";
+import {
+  getDocumentCriticChanges,
+  getElementSuggestionId,
+  getSuggestionId,
+  getSuggestionPartIds,
+} from "./suggestion-parts";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
 
@@ -162,9 +169,14 @@ interface CodeEditorSurfaceProps {
 /** What a draft shows of the document: the text it replaces, or its place. */
 function getDraftSourceText(
   doc: ProseMirrorNode,
-  { type, from, to }: Pick<DraftSuggestionState, "type" | "from" | "to">,
+  { type, ranges }: Pick<DraftSuggestionState, "type" | "ranges">,
 ) {
-  if (type === "replacement") return doc.textBetween(from, to, "\n");
+  if (type === "replacement") {
+    return ranges
+      .map(({ from, to }) => doc.textBetween(from, to, "\n"))
+      .join("\n");
+  }
+  const [{ from }] = ranges;
   const before = doc.textBetween(Math.max(1, from - 24), from, " ");
   const after = doc.textBetween(
     from,
@@ -226,10 +238,10 @@ function getSelectionCommentIds(editor: Editor | null): string[] {
 function getSelectionCriticChangeIds(editor: Editor | null): string[] {
   if (!editor) return [];
 
-  const directChangeId = editor.getAttributes("criticChange").changeId;
+  const direct = editor.getAttributes("criticChange");
 
-  if (typeof directChangeId === "string" && directChangeId.length > 0) {
-    return [directChangeId];
+  if (typeof direct.changeId === "string" && direct.changeId.length > 0) {
+    return [getSuggestionId(direct as CriticChangeAttrs)];
   }
 
   const { from, to, empty, $from } = editor.state.selection;
@@ -239,7 +251,7 @@ function getSelectionCriticChangeIds(editor: Editor | null): string[] {
     for (const mark of $from.marks()) {
       if (mark.type.name !== "criticChange") continue;
       if (typeof mark.attrs.changeId === "string") {
-        changeIds.add(mark.attrs.changeId);
+        changeIds.add(getSuggestionId(mark.attrs as CriticChangeAttrs));
       }
     }
   } else {
@@ -249,7 +261,7 @@ function getSelectionCriticChangeIds(editor: Editor | null): string[] {
       for (const mark of node.marks) {
         if (mark.type.name !== "criticChange") continue;
         if (typeof mark.attrs.changeId === "string") {
-          changeIds.add(mark.attrs.changeId);
+          changeIds.add(getSuggestionId(mark.attrs as CriticChangeAttrs));
         }
       }
     });
@@ -321,7 +333,7 @@ function findCriticChangeElement(editor: Editor | null, changeId: string) {
 
   return (
     [...(elements ?? [])].find(
-      (element) => element.dataset.criticChangeId === changeId,
+      (element) => getElementSuggestionId(element) === changeId,
     ) ?? null
   );
 }
@@ -387,7 +399,7 @@ function getDocumentCriticChangeRailItems(
   const editorRect = editorElement.getBoundingClientRect();
 
   for (const element of changeElements) {
-    const changeId = element.dataset.criticChangeId;
+    const changeId = getElementSuggestionId(element);
     if (!changeId) continue;
 
     const rect = getVisibleAnchorRect(element);
@@ -408,6 +420,7 @@ function getDocumentCriticChangeRailItems(
 
   /** The suggestions each comment is on, and undefined for any other text. */
   const commentPlaces = new Map<string, Set<string | undefined>>();
+  const lastPartIds = new Map<string, string>();
   editor.state.doc.descendants((node) => {
     if (!isReviewable(node)) return;
 
@@ -421,12 +434,17 @@ function getDocumentCriticChangeRailItems(
         .commentIds ?? [];
     for (const commentId of commentIds) {
       const places = commentPlaces.get(commentId) ?? new Set();
-      commentPlaces.set(commentId, places.add(changeMark?.attrs.changeId));
+      commentPlaces.set(
+        commentId,
+        places.add(
+          changeMark && getSuggestionId(changeMark.attrs as CriticChangeAttrs),
+        ),
+      );
     }
     if (!changeMark) return;
 
     const change = changeMark.attrs as CriticChangeAttrs;
-    const changeId = change.changeId;
+    const changeId = getSuggestionId(change);
     const kind =
       change.kind === "substitution-new" ? "substitution-old" : change.kind;
     const existing =
@@ -442,11 +460,15 @@ function getDocumentCriticChangeRailItems(
         anchorBottom: anchors.get(changeId)?.anchorBottom ?? 24,
       } satisfies CriticChangeRailItem);
 
-    existing.change = {
-      ...change,
-      kind,
-    };
-    existing.kind = kind;
+    // Parts can differ: one paragraph loses text, another has it replaced.
+    if (existing.kind !== kind) existing.kind = "substitution-old";
+    // It stays open until every part of it is resolved.
+    if (isResolved(existing.change.extraMetadata)) existing.change = change;
+
+    // Words from two paragraphs or table cells would otherwise run together.
+    const lastPartId = lastPartIds.get(changeId) ?? change.changeId;
+    if (lastPartId !== change.changeId) existing.oldText += " ";
+    lastPartIds.set(changeId, change.changeId);
 
     const text = node.textContent || node.attrs.alt || "Image";
     if (change.kind === "addition" || change.kind === "substitution-new") {
@@ -460,9 +482,19 @@ function getDocumentCriticChangeRailItems(
     changes.set(changeId, existing);
   });
 
+  const suggestionIds = new Map(
+    getDocumentCriticChanges(editor.state.doc).map((part) => [
+      part.changeId,
+      getSuggestionId(part),
+    ]),
+  );
   for (const change of changes.values()) {
+    // An agent can answer any part of the suggestion.
     const rootCommentIds = [...comments.values()]
-      .filter((comment) => comment.parentCommentId === change.changeId)
+      .filter(
+        ({ parentCommentId }) =>
+          suggestionIds.get(parentCommentId ?? "") === change.changeId,
+      )
       .map((comment) => comment.id);
     const descendantIds = rootCommentIds.flatMap((commentId) =>
       getCommentDescendantIds(commentId, comments),
@@ -487,7 +519,8 @@ function getCriticChangeRange(editor: Editor | null, changeId: string) {
   return findMarkedRange(
     editor,
     (mark) =>
-      mark.type.name === "criticChange" && mark.attrs.changeId === changeId,
+      mark.type.name === "criticChange" &&
+      getSuggestionId(mark.attrs as CriticChangeAttrs) === changeId,
   );
 }
 
@@ -584,9 +617,11 @@ function setCriticChangeResolved(
   const tr = editor.state.tr;
 
   editor.state.doc.descendants((node, pos) => {
-    for (const mark of isReviewable(node) ? node.marks : []) {
+    for (const mark of node.marks) {
       if (mark.type.name !== "criticChange") continue;
-      if (mark.attrs.changeId !== changeId) continue;
+      if (getSuggestionId(mark.attrs as CriticChangeAttrs) !== changeId) {
+        continue;
+      }
 
       // Adding a mark replaces the one of the same type already there.
       tr.addMark(
@@ -830,7 +865,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             event.clipboardData?.setData("text/plain", text);
 
             const tr = view.state.tr;
-            suggestDeletion(tr, selection.from, selection.to);
+            suggestDeletion(tr, getSelectedRanges(selection));
             view.dispatch(tr.scrollIntoView());
             return true;
           },
@@ -866,7 +901,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           if (!pasted.length || !doc.resolve(target).parent.inlineContent)
             return true;
           const tr = view.state.tr;
-          if (moved) suggestDeletion(tr, selection.from, selection.to);
+          if (moved) suggestDeletion(tr, getSelectedRanges(selection));
           const position = tr.mapping.map(target);
           // A drop stays independently reviewable even beside another addition.
           insertSuggestion(
@@ -904,7 +939,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
           event.preventDefault();
           const { selection, tr } = view.state;
-          suggestContent(tr, selection.from, selection.to, pasted);
+          suggestContent(tr, getSelectedRanges(selection), pasted);
           view.dispatch(tr.scrollIntoView());
           return true;
         },
@@ -916,8 +951,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             return true;
           }
 
-          const tr = view.state.tr;
-          suggestContent(tr, from, to, [view.state.schema.text(text)]);
+          const { selection, tr } = view.state;
+          // Autocorrect can replace a word that isn't selected.
+          const ranges =
+            from === selection.from && to === selection.to
+              ? getSelectedRanges(selection)
+              : [{ from, to }];
+          suggestContent(tr, ranges, [view.state.schema.text(text)]);
           view.dispatch(tr.scrollIntoView());
           return true;
         },
@@ -1025,11 +1065,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           event.preventDefault();
 
           const tr = view.state.tr;
-          suggestDeletion(tr, from, to);
+          suggestDeletion(
+            tr,
+            selection.empty ? [{ from, to }] : getSelectedRanges(selection),
+          );
 
           const basePos = event.key === "Backspace" ? from : to;
           const mappedPos = tr.mapping.map(basePos, -1);
-          tr.setSelection(TextSelection.create(tr.doc, mappedPos));
+          tr.setSelection(TextSelection.near(tr.doc.resolve(mappedPos)));
           tr.scrollIntoView();
 
           view.dispatch(tr);
@@ -1047,14 +1090,16 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         cursorMovedByEditRef.current = true;
         // The document can be edited while a suggestion is being written. Keep
         // showing what it will replace, or where it goes if that's deleted.
-        const { mapping, doc } = transaction;
         setDraftSuggestion((current) => {
           if (!current) return current;
-          const from = mapping.map(current.from, 1);
-          const to = Math.max(from, mapping.map(current.to, -1));
+          const ranges = mapRanges(current.ranges, transaction);
+          const [{ from, to }] = ranges;
           const type = from === to ? "insertion" : current.type;
-          const sourceText = getDraftSourceText(doc, { type, from, to });
-          return { ...current, type, from, to, sourceText };
+          const sourceText = getDraftSourceText(transaction.doc, {
+            type,
+            ranges,
+          });
+          return { ...current, type, ranges, sourceText };
         });
       },
       onUpdate: ({ transaction }) => {
@@ -1211,10 +1256,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           )
         : [];
     const getChangeIdAt = (target: EventTarget | null) =>
-      (target instanceof Element &&
-        target.closest<HTMLElement>(".critic-change[data-critic-change-id]")
-          ?.dataset.criticChangeId) ||
-      null;
+      target instanceof Element
+        ? getElementSuggestionId(
+            target.closest<HTMLElement>(
+              ".critic-change[data-critic-change-id]",
+            ),
+          )
+        : null;
 
     const handleMouseOver = (event: MouseEvent) => {
       const nextCommentId = getPreferredCommentId(
@@ -1342,17 +1390,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       .chain()
       .focus()
       .command(({ tr, state }) => {
-        // Selected table cells are a range each.
-        for (const { $from, $to } of state.selection.ranges) {
-          const range = { from: $from.pos, to: $to.pos };
-          for (const removal of createRemovals(tr.doc, range, "deletion")) {
-            tr.addMark(
-              removal.from,
-              removal.to,
-              state.schema.marks.criticChange.create(removal.change),
-            );
-          }
-        }
+        suggestDeletion(tr, getSelectedRanges(state.selection));
         return true;
       })
       .run();
@@ -1364,8 +1402,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     const currentEditor = editorRef.current;
     if (!currentEditor || currentEditor.state.selection.empty) return;
 
-    const { from, to } = currentEditor.state.selection;
-    const target = { type: "replacement", from, to } as const;
+    const ranges = getSelectedRanges(currentEditor.state.selection);
+    const target = { type: "replacement", ranges } as const;
     setDraftSuggestion({
       ...target,
       startedAt: Date.now(),
@@ -1393,46 +1431,13 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       return;
     }
 
-    if (draftSuggestion.type === "insertion") {
-      const { from } = draftSuggestion;
-      const { tr } = currentEditor.state;
-      const changeId = suggestContent(tr, from, from, [
-        currentEditor.schema.text(nextText),
-      ]);
-      currentEditor.view.dispatch(tr);
-      currentEditor.commands.focus();
-      showAppliedSuggestion(changeId);
-      return;
-    }
-
-    const { from, to } = draftSuggestion;
-    const removals = createRemovals(
-      currentEditor.state.doc,
-      { from, to },
-      "substitution-old",
-    );
-
-    currentEditor
-      .chain()
-      .focus()
-      .command(({ tr, state }) => {
-        const { criticChange } = state.schema.marks;
-        for (const { change, ...range } of removals) {
-          tr.addMark(range.from, range.to, criticChange.create(change));
-          if (change.kind !== "substitution-old") continue;
-          insertSuggestion(
-            tr,
-            range.to,
-            [state.schema.text(nextText)],
-            criticChange.create({ ...change, kind: "substitution-new" }),
-            { doc: tr.doc, ...range },
-          );
-        }
-        return true;
-      })
-      .run();
-    // Split between comments, the last one is where the new text went.
-    showAppliedSuggestion(removals[removals.length - 1].change.changeId);
+    const { tr } = currentEditor.state;
+    const changeId = suggestContent(tr, draftSuggestion.ranges, [
+      currentEditor.schema.text(nextText),
+    ]);
+    currentEditor.view.dispatch(tr);
+    currentEditor.commands.focus();
+    showAppliedSuggestion(changeId);
   }, [draftSuggestion, emitMarkdownChange, refreshCriticChangesNow]);
 
   const handleSuggestInsertion = useCallback(() => {
@@ -1440,7 +1445,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (!currentEditor) return;
 
     const { from } = currentEditor.state.selection;
-    const target = { type: "insertion", from, to: from } as const;
+    const ranges = [{ from, to: from }];
+    const target = { type: "insertion", ranges } as const;
     setDraftSuggestion({
       ...target,
       startedAt: Date.now(),
@@ -1523,9 +1529,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   );
 
   const removeSuggestionComments = useCallback(
-    (changeId: string, currentEditor: Editor) => {
+    (partIds: string[], currentEditor: Editor) => {
       const directCommentIds = [...commentsRef.current.values()]
-        .filter((comment) => comment.parentCommentId === changeId)
+        .filter(({ parentCommentId }) =>
+          partIds.includes(parentCommentId ?? ""),
+        )
         .map((comment) => comment.id);
       const commentIdsToDelete = [
         ...directCommentIds,
@@ -1559,8 +1567,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const currentEditor = editorRef.current;
       if (!currentEditor) return;
 
+      const partIds = getSuggestionPartIds(currentEditor.state.doc, changeId);
       currentEditor.chain().focus().acceptCriticChange(changeId).run();
-      const nextComments = removeSuggestionComments(changeId, currentEditor);
+      const nextComments = removeSuggestionComments(partIds, currentEditor);
       setSelectedChangeId((current) => (current === changeId ? null : current));
       setHoveredChangeId((current) => (current === changeId ? null : current));
       emitMarkdownChange(nextComments);
@@ -1574,8 +1583,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const currentEditor = editorRef.current;
       if (!currentEditor) return;
 
+      const partIds = getSuggestionPartIds(currentEditor.state.doc, changeId);
       currentEditor.chain().focus().rejectCriticChange(changeId).run();
-      const nextComments = removeSuggestionComments(changeId, currentEditor);
+      const nextComments = removeSuggestionComments(partIds, currentEditor);
       setSelectedChangeId((current) => (current === changeId ? null : current));
       setHoveredChangeId((current) => (current === changeId ? null : current));
       emitMarkdownChange(nextComments);
@@ -1589,9 +1599,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const currentEditor = editorRef.current;
       if (!currentEditor) return;
 
+      // A reply is written once, beside the first part of the suggestion.
+      const [partId = changeId] = getSuggestionPartIds(
+        currentEditor.state.doc,
+        changeId,
+      );
       const comment = createCriticComment(
         {
-          parentCommentId: changeId,
+          parentCommentId: partId,
         },
         {
           existingComments: getExistingComments(),
@@ -1600,7 +1615,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       suppressNextMarkdownUpdateRef.current = true;
       const didAddCommentId = addCommentIdsToCriticChange(
         currentEditor,
-        changeId,
+        partId,
         [comment.id],
       );
       if (suppressNextMarkdownUpdateRef.current) {

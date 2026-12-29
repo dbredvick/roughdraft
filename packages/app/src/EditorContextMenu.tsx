@@ -34,13 +34,23 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "./components/ui/tooltip";
-import { selectsText, touchesCode } from "./editor-extensions";
+import {
+  type CriticChangeAttrs,
+  selectsText,
+  touchesCode,
+} from "./editor-extensions";
 import { rawInlineHtmlAttribute, toHtml } from "./markdown";
 import type { DocumentInteractionMode } from "./PageCard";
 import type { StorageBackend } from "./storage";
+import { getSuggestionId } from "./suggestion-parts";
 
 /** Room left between the menu and the edge of the window. */
 const MENU_MARGIN = 8;
+
+function getActiveSuggestionId(editor: Editor | null): string | null {
+  const change = editor?.getAttributes("criticChange");
+  return change?.changeId ? getSuggestionId(change as CriticChangeAttrs) : null;
+}
 
 interface EditorContextMenuProps {
   editor: Editor | null;
@@ -279,10 +289,7 @@ export function EditorContextMenu({
       isInCode: currentEditor
         ? touchesCode(currentEditor.state.doc, currentEditor.state.selection)
         : false,
-      activeCriticChangeId:
-        (currentEditor?.getAttributes("criticChange").changeId as
-          | string
-          | null) ?? null,
+      activeCriticChangeId: getActiveSuggestionId(currentEditor),
       canToggleBold:
         currentEditor?.can().chain().focus().toggleBold().run() ?? false,
       canToggleItalic:

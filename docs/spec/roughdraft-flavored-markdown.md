@@ -235,6 +235,30 @@ suggestions:
     at: "2026-04-28T12:07:00.000Z"
 ```
 
+### One Edit In Several Parts
+
+A marker is read within one paragraph, heading, list item or table cell. An edit that covers more than one is written as a suggestion in each, with its own `id`. Every part after the first names the first in `with`:
+
+```markdown
+One {--two.--}{#s1}
+
+{~~Three~>3~~}{#s2} four.
+
+---
+suggestions:
+  s1:
+    by: user
+    at: "2026-04-28T12:07:00.000Z"
+  s2:
+    by: user
+    at: "2026-04-28T12:07:00.000Z"
+    with: s1
+```
+
+Parts can differ in kind. New text goes in one of them. Writers also split an edit this way where it runs from one highlight into the next.
+
+Implementations SHOULD show the parts as one suggestion, and accept, reject or resolve all of them together. Parts with the same `with` still belong together when the suggestion it names is gone, and writers MUST NOT give that id to anything else. A reader that doesn't know `with` can treat each part as a suggestion of its own.
+
 Trailing comment blocks after a suggestion attach discussion to that suggestion:
 
 ```markdown
@@ -319,6 +343,7 @@ Known metadata attributes:
 | `by` | Comments and suggestions | Yes | Author or agent label. `AI` identifies an agent author. |
 | `at` | Comments and suggestions | Yes | ISO 8601 timestamp. |
 | `re` | Comments | No | Parent comment or suggestion id for threaded replies. |
+| `with` | Suggestions | When it continues an edit | The first part of the same edit. See [One Edit In Several Parts](#one-edit-in-several-parts). |
 | `quote` | Comments on code | Yes | The code the comment is about. See [Comments On Code](#comments-on-code). |
 | `occurrence` | Comments on code | No | Which match of `quote` is meant, when it isn't the first. |
 | `status` | Comments and suggestions | No | Review state. Roughdraft currently writes `resolved` when an item has been addressed. An item without a `status` is open, and reopening one removes both `status` and `resolved`. |

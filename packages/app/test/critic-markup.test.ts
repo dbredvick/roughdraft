@@ -5,7 +5,6 @@ import { Editor, type JSONContent } from "@tiptap/core";
 import {
   createCriticChange,
   createCriticComment,
-  createNextChangeId,
   createNextCommentId,
   criticMarkdownHasReviewRail,
   criticMarkdownToEditorState,
@@ -17,6 +16,7 @@ import {
   withResolved,
 } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
+import { createNextChangeId } from "../src/suggestion-parts";
 import {
   extractRoughdraftReviewIndex,
   validateRoughdraftMarkdown,
