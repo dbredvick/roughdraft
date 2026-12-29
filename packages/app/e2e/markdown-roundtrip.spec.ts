@@ -658,6 +658,123 @@ test.describe("markdown round-trips", () => {
     });
   });
 
+  for (const element of [
+    '<b id="tag">one <!-- ask Sam --> two</b>',
+    '<a href="my file.md">one <!-- ask Sam --> two</a>',
+  ]) {
+    test(`keeps one element when reviewing part of ${element} @smoke`, async ({
+      page,
+    }) => {
+      const original = `Ship ${element}.\n`;
+      const file = writeProjectFile(projectDir, "review.md", original);
+      const read = () => readProjectFile(projectDir, "review.md");
+      const editor = richTextEditor(page);
+      const html = "<!-- ask Sam -->";
+
+      await openMarkdownFile(page, file, "rich-text");
+      await editor.getByText(html).click();
+      await page.keyboard.press("Backspace");
+      await expect.poll(read).toContain("{--");
+      logE2eEvent("markdown-roundtrip.html-deletion", { saved: read() });
+      expect(read().replace(/\{id="s1"[^}]*\}/, "")).toBe(
+        original.replace(html, `{--${html}--}`),
+      );
+
+      await page.reload();
+      await expect(editor).toHaveText(`Ship one ${html} two.`);
+      await page.getByTestId("comment-rail-s1-action-reject").click();
+      await expect.poll(read).toBe(original);
+
+      await selectRichText(page, "one");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await page.getByTestId("comment-rail-c1-editor").fill("Why?");
+      await page.getByTestId("comment-rail-c1-action-save").click();
+      await expect.poll(read).toContain("{>>Why?<<}");
+      expect(read().replace(/\{id="c1"[^}]*\}/, "")).toBe(
+        original.replace("one", "{==one==}{>>Why?<<}"),
+      );
+
+      await page.reload();
+      await page.getByTestId("comment-thread-c1").click();
+      await page.getByTestId("comment-rail-c1-action-delete").click();
+      await expect.poll(read).toBe(original);
+      logE2eEvent("markdown-roundtrip.html-restored", { element });
+    });
+  }
+
+  test("keeps one thread across the end of an HTML tag @smoke", async ({
+    page,
+  }) => {
+    const original =
+      'Ship <b id="tag">one two</b> now. <code>x ~&gt; y</code>\n';
+    const file = writeProjectFile(projectDir, "review.md", original);
+    const read = () => readProjectFile(projectDir, "review.md");
+    const editor = richTextEditor(page);
+    await openMarkdownFile(page, file, "rich-text");
+    await expect(editor).toHaveText("Ship one two now. x ~> y");
+    await selectRichText(page, "two now");
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
+      "two now",
+    );
+    await page.getByTestId("selection-menu-action-comment").click();
+    await page.getByTestId("comment-rail-c1-editor").fill("Why?");
+    await page.getByTestId("comment-rail-c1-action-save").click();
+    await expect.poll(read).toContain("{>>Why?<<}");
+    logE2eEvent("markdown-roundtrip.crossing-saved", { saved: read() });
+    expect(read().replace(/\{id="c1"[^}]*\}/, "")).toBe(
+      original.replace("two</b> now", "{==two==}{>>Why?<<}</b>{== now==}{#c1}"),
+    );
+    await page.reload();
+    await expect(editor).toHaveText("Ship one two now. x ~> y");
+    await expect(page.getByTestId("comment-thread-c1")).toHaveCount(1);
+    await page.getByTestId("comment-thread-c1").click();
+    await page.getByTestId("comment-rail-c1-action-delete").click();
+    await expect.poll(read).not.toContain("{>>Why?<<}");
+    logE2eEvent("markdown-roundtrip.crossing-deleted", { saved: read() });
+    expect(read()).toBe(original);
+  });
+
+  for (const method of ["typed", "pasted", "right-click Paste"]) {
+    test(`keeps a ${method} replacement inside its HTML link`, async ({
+      page,
+    }) => {
+      const original = 'Ship <a href="my file.md">one more day</a>.\n';
+      const file = writeProjectFile(projectDir, "replace.md", original);
+      const read = () => readProjectFile(projectDir, "replace.md");
+      await openMarkdownFile(page, file, "rich-text");
+      await expect(richTextEditor(page)).toContainText("one more day");
+      const { x, y } = await selectRichText(page, "day");
+      if (method === "typed") {
+        await page.keyboard.type("week");
+      } else if (method === "right-click Paste") {
+        await page.evaluate(() => {
+          navigator.clipboard.readText = async () => "week";
+        });
+        await page.mouse.click(x, y, { button: "right" });
+        await page.getByTestId("editor-context-menu-action-paste").click();
+      } else {
+        await richTextEditor(page).evaluate((editor) => {
+          const clipboardData = new DataTransfer();
+          clipboardData.setData("text/plain", "week");
+          editor.dispatchEvent(
+            new ClipboardEvent("paste", {
+              clipboardData,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        });
+      }
+      await expect.poll(read).toContain("week");
+      expect(read().replace(/\{id="s1"[^}]*\}/, "")).toBe(
+        original.replace("day", "{~~day~>week~~}"),
+      );
+      await page.reload();
+      await page.getByTestId("comment-rail-s1-action-accept").click();
+      await expect.poll(read).toBe(original.replace("day", "week"));
+    });
+  }
+
   for (const [name, link] of [
     ["an HTML link", '<a href="my file.md">one <!-- ask Sam --> two</a>'],
     ["a Markdown link", "[one <!-- ask Sam --> two](my.md)"],
