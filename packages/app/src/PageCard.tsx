@@ -63,12 +63,12 @@ import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import {
   getMarkdownConflict,
   getOwnMarkdown,
-  keepsBothSides,
   type MergedReview,
   mergeReview,
   type PassageConflict,
   previewSavedFeedback,
   reopenThread,
+  serializeMergedReview,
   updateDocument,
   withoutUnsubmitted,
 } from "./merge-review";
@@ -142,7 +142,7 @@ interface RichTextMerger {
     base: string,
     next: string,
     own: string | null,
-    reattachId?: string,
+    options: { reattachId?: string; restoring: boolean },
   ) => string | PassageConflict | null;
   /** What's still in a box. */
   getUnsavedText: (withLabels: boolean) => string;
@@ -2045,7 +2045,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     base,
     source,
     own,
-    reattachId,
+    { reattachId, restoring },
   ) => {
     const currentEditor = editorRef.current;
     if (!currentEditor) return null;
@@ -2055,7 +2055,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       comments: commentsRef.current,
     };
     const before = readReview(base, currentEditor);
-    if (own !== null && !showsEdits(base, before, live, own)) return null;
+    if (own !== null) {
+      const draftSource = restoring ? own : base;
+      const draft = restoring ? readReview(own, currentEditor) : before;
+      if (!showsEdits(draftSource, draft, live, own)) return null;
+    }
     const file = readReview(source, currentEditor);
 
     const merged = mergeReview(before, live, file, {
@@ -2082,21 +2086,19 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     let markdown = source;
     if (own !== null) {
       const review = withoutUnsubmitted(merged, (id) => openIds.includes(id));
-      markdown = createSourcePreservingSerializer(source, file.content)(
-        review.doc.toJSON(),
-        review.comments,
-      );
-      const isSafe = keepsBothSides(
-        { base, ours: own, theirs: source, merged: markdown },
-        merged.renamed,
+      const serialized = serializeMergedReview(
+        { base, ours: own, theirs: source },
+        { ...review, renamed: merged.renamed },
         (text) =>
           text === base
             ? before.content
             : text === source
               ? file.content
               : readMarkdown(text),
+        { restoring },
       );
-      if (!isSafe) return null;
+      if (serialized === null) return null;
+      markdown = serialized;
     }
 
     const renameOrNull = (id: string | null) => id && rename(id);
@@ -2829,7 +2831,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
           base,
           content,
           own === base ? null : own,
-          reattachId,
+          { reattachId, restoring: previewBase !== undefined },
         );
         if (typeof review !== "string") return review;
         merged = review;

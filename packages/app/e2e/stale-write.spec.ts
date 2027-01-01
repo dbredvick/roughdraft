@@ -181,6 +181,48 @@ test.describe("stale writes", () => {
     await expect.poll(read).toBe(outside.replace("Friday", suggestion));
   });
 
+  test("restores a hand-written suggestion saved in Code view", async ({
+    page,
+  }) => {
+    const original = "# Launch plan\n\nShip on Friday.\n\nCall the team.\n";
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText("Ship on Friday.");
+    const saved = original.replace("Friday", "Friday{++ at noon++}");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(saved);
+    await expect.poll(read).toBe(saved);
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+
+    const notice = fileConflictNotice(page);
+    const updatedHeading = "# This week's launch plan";
+    const withUpdatedHeading = (text: string) =>
+      text.replace("# Launch plan", updatedHeading);
+    fs.writeFileSync(filePath, withUpdatedHeading(saved));
+    await expect(editor).toContainText(updatedHeading);
+    await expect(notice).toHaveCount(0);
+    expect(read()).toBe(withUpdatedHeading(saved));
+
+    const outside = withUpdatedHeading(original).replace("Call", "Email");
+    fs.writeFileSync(filePath, outside);
+    const restore = notice.getByRole("button", { name: "Restore feedback" });
+    await expect(restore).toBeVisible();
+    await expect(notice).toContainText("older copy");
+    await expect(editor).toContainText("{++ at noon++}");
+    await expect(editor).toContainText("Email the team.");
+    expect(read()).toBe(outside);
+
+    await restore.click();
+    await expect
+      .poll(read)
+      .toBe(withUpdatedHeading(saved).replace("Call", "Email"));
+    await expect(notice).toHaveCount(0);
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+  });
+
   test("explains that a saved suggestion may have been applied on disk", async ({
     page,
   }) => {

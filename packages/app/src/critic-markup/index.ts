@@ -1422,7 +1422,8 @@ function createCriticMarked(
 ) {
   const comments = new Map<string, CriticComment>();
   const changes = new Map<string, CriticChangeAttrs>();
-  const usedIds = findWrittenIds(body, endmatter);
+  const writtenIds = findWrittenIds(body, endmatter);
+  const usedIds = new Set(writtenIds);
   const addComments = (added: CriticComment[]) => {
     for (const comment of added) {
       comments.set(comment.id, comment);
@@ -1584,7 +1585,7 @@ function createCriticMarked(
     ],
   });
 
-  return { parser, comments, changes };
+  return { parser, comments, changes, writtenIds };
 }
 
 export function criticMarkdownHasReviewRail(
@@ -1779,6 +1780,7 @@ export function criticMarkdownToEditorState(
   doc: JSONContent;
   blocks: SourceBlock[] | null;
   comments: Map<string, CriticComment>;
+  writtenIds: ReadonlySet<string>;
   frontmatter: string | null;
   endmatter: string | null;
   /** Reads other Markdown with the same options, so that links come out alike. */
@@ -1791,7 +1793,7 @@ export function criticMarkdownToEditorState(
       ? splitYamlDocumentMetadata(markdown)
       : markdown;
   const parsedEndmatter = parseReviewEndmatter(endmatter);
-  const { parser, comments } = createCriticMarked(
+  const { parser, comments, writtenIds } = createCriticMarked(
     body,
     options,
     parsedEndmatter,
@@ -1833,7 +1835,7 @@ export function criticMarkdownToEditorState(
     })) ?? null;
   const reread = (other: string | YamlDocumentMetadataSplit) =>
     criticMarkdownToEditorState(other, options);
-  return { doc, comments, frontmatter, endmatter, blocks, reread };
+  return { doc, comments, writtenIds, frontmatter, endmatter, blocks, reread };
 }
 
 export function collectCriticChangesFromDoc(

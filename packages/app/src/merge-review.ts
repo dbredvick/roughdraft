@@ -21,6 +21,7 @@ import {
   withResolved,
 } from "./critic-markup";
 import { splitYamlDocumentMetadata } from "./markdown";
+import { savedFeedback } from "./saved-review";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
   createEditorExtensions,
@@ -1346,15 +1347,65 @@ export function previewSavedFeedback(
     };
   };
   const file = read(theirs);
-  const review = mergeReview(read(base), read(ours), file, {
+  const before = read(base);
+  const own = read(ours);
+  const review = mergeReview(before, own, file, {
     reservedIds: findCommentsInCode(theirs).flatMap(({ ids }) => ids),
   });
   if (!review || "passage" in review) return review;
-  const merged = createSourcePreservingSerializer(theirs, file.content)(
-    review.doc.toJSON(),
-    review.comments,
+  return serializeMergedReview(
+    { base, ours, theirs },
+    review,
+    (text) => {
+      if (text === base) return before.content;
+      if (text === ours) return own.content;
+      if (text === theirs) return file.content;
+      return criticMarkdownToEditorState(text);
+    },
+    { restoring: true },
   );
-  return keepsBothSides({ base, ours, theirs, merged }, review.renamed)
+}
+
+export function serializeMergedReview(
+  { base, ours, theirs }: { base: string; ours: string; theirs: string },
+  review: MergedReview,
+  read: (markdown: string) => FileContent,
+  { restoring = false } = {},
+): string | null {
+  let merged: string;
+  const before = restoring ? savedFeedback(read(base)) : new Map();
+  const anonymous = restoring
+    ? [...savedFeedback(read(ours))].filter(
+        ([key, ids]) =>
+          key !== ids[0] && ids.length > (before.get(key)?.length ?? 0),
+      )
+    : [];
+  if (anonymous.length > 0) {
+    // A rewritten editor block would give hand-written feedback an ID. Reuse
+    // its source passage when the prose on disk leaves that passage intact.
+    try {
+      merged = mergeSequences(
+        toCopiedPassages(base),
+        toCopiedPassages(ours),
+        toCopiedPassages(theirs),
+        { getKey: (text) => text, isAlike: shareWords, merge: mergeExactly },
+      ).join("");
+    } catch (error) {
+      if (error instanceof SamePassageError) return null;
+      throw error;
+    }
+    const kept = savedFeedback(read(merged));
+    if (
+      anonymous.some(([key, ids]) => (kept.get(key)?.length ?? 0) < ids.length)
+    )
+      return null;
+  } else {
+    merged = createSourcePreservingSerializer(theirs, read(theirs))(
+      review.doc.toJSON(),
+      review.comments,
+    );
+  }
+  return keepsBothSides({ base, ours, theirs, merged }, review.renamed, read)
     ? merged
     : null;
 }
