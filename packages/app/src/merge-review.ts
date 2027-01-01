@@ -21,6 +21,7 @@ import {
   withResolved,
 } from "./critic-markup";
 import { splitYamlDocumentMetadata } from "./markdown";
+import { markdownSourceOffset } from "./markdown-source";
 import { compareSavedFeedback, indexSavedFeedback } from "./saved-review";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
@@ -190,7 +191,7 @@ function quoteDiskPassages(
   passages: Passage[],
   {
     markdown,
-    content: { blocks, frontmatter },
+    content: { blocks, frontmatter, nestedSourceRange },
   }: {
     markdown: string;
     content: FileContent;
@@ -198,27 +199,33 @@ function quoteDiskPassages(
 ) {
   if (!blocks) return null;
   const remaining = new Set(passages);
-  const roots: number[] = [];
+  let start = Infinity;
+  let end = 0;
   doc.descendants((node, pos) => {
-    if (remaining.delete(node)) roots.push(doc.resolve(pos).index(0));
+    if (!remaining.has(node)) return;
+    const place = doc.resolve(pos);
+    const path = Array.from({ length: place.depth + 1 }, (_, depth) =>
+      place.index(depth),
+    );
+    const range =
+      nestedSourceRange(path) ??
+      blocks.find(
+        ({ fromNode, toNode }) => fromNode <= path[0] && path[0] < toNode,
+      );
+    if (!range) return;
+    remaining.delete(node);
+    start = Math.min(start, range.start);
+    end = Math.max(end, range.end);
   });
-  if (remaining.size || !roots.length) return null;
-
-  const first = blocks.find(({ toNode }) => toNode > roots[0]);
-  const last = blocks.find(({ toNode }) => toNode > roots[roots.length - 1]);
-  if (!first || !last) return null;
+  if (remaining.size || !Number.isFinite(start)) return null;
 
   // Block offsets are in the body with LF line endings. Slice the original
   // so the excerpt preserves everything the writer typed.
-  const body = markdown.slice(frontmatter?.length ?? 0);
-  const sourceOffset = (offset: number) => {
-    for (const { index } of body.matchAll(/\r\n/g)) {
-      if (index >= offset) break;
-      offset++;
-    }
-    return offset;
-  };
-  return body.slice(sourceOffset(first.start), sourceOffset(last.end));
+  const bodyStart = frontmatter?.length ?? 0;
+  return markdown.slice(
+    markdownSourceOffset(markdown, bodyStart, start),
+    markdownSourceOffset(markdown, bodyStart, end),
+  );
 }
 
 function passageText(

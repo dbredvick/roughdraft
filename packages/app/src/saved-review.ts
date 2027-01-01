@@ -3,6 +3,7 @@ import {
   type CriticChangeAttrs,
   criticMarkdownToEditorState,
 } from "./critic-markup";
+import { markdownSourceOffset } from "./markdown-source";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import type { Page } from "./storage";
 
@@ -326,9 +327,15 @@ export class SavedReview {
 
     // Start from today's prose, so Restore only replays changes to feedback.
     const base = removeFeedback(current.content, state, remove);
-    return moved.length
+    const restoredBase = moved.length
       ? restoreMoveSources(base, incoming.content, nextState, next, moved)
       : base;
+    if (restoredBase === null) return null;
+    return {
+      base: restoredBase,
+      kind:
+        moved.length === missing.length ? "moved-feedback" : "missing-feedback",
+    } as const;
   }
 }
 
@@ -342,12 +349,16 @@ function removeFeedback(source: string, state: EditorState, ids: Set<string>) {
   );
 }
 
-function sourceRange(state: EditorState, { root }: Passage) {
+function sourceRange(source: string, state: EditorState, { root }: Passage) {
   const offset = state.frontmatter?.length ?? 0;
   const block = state.blocks?.find(
     ({ fromNode, toNode }) => fromNode === root && toNode === root + 1,
   );
-  if (block) return { start: block.start + offset, end: block.end + offset };
+  if (block)
+    return {
+      start: markdownSourceOffset(source, offset, block.start),
+      end: markdownSourceOffset(source, offset, block.end),
+    };
 }
 
 /** Put a stale marker back into the merge base so Restore moves it instead
@@ -377,12 +388,13 @@ function restoreMoveSources(
     const match = matches.get(index);
     const plainMatch = plainMatches.get(index);
     if (!match?.certain || !plainMatch?.certain) return null;
-    const original = sourceRange(state, from.passages[index]);
+    const original = sourceRange(incoming, state, from.passages[index]);
     const plain = sourceRange(
+      stripped,
       strippedState,
       plainIndex.passages[plainMatch.index],
     );
-    const target = sourceRange(baseState, to.passages[match.index]);
+    const target = sourceRange(base, baseState, to.passages[match.index]);
     if (!original || !plain || !target) return null;
     const text = incoming.slice(original.start, original.end);
     const existing = base.slice(target.start, target.end);

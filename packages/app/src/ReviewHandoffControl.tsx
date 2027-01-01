@@ -26,6 +26,7 @@ export type DiskChangeState =
   | "changed"
   | "conflict"
   | "missing-feedback"
+  | "moved-feedback"
   | "feedback-conflict"
   | "paused"
   | "deleted";

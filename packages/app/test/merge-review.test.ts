@@ -401,7 +401,7 @@ describe("writes from an older copy of a saved review", () => {
     review.record(commented, suggested);
     for (const copy of [plan, commented]) {
       const incoming = edit(copy);
-      const base = review.previewBase(page(suggested), page(incoming));
+      const base = review.previewBase(page(suggested), page(incoming))?.base;
       expect(merge(base ?? suggested, suggested, incoming)).toBe(
         edit(suggested),
       );
@@ -418,7 +418,7 @@ describe("writes from an older copy of a saved review", () => {
     const review = new SavedReview();
     review.record(plan, saved);
 
-    const base = review.previewBase(page(saved), page(incoming));
+    const base = review.previewBase(page(saved), page(incoming))?.base;
 
     expect(base).toBeDefined();
     expect(previewSavedFeedback(base ?? saved, saved, incoming)).toBe(
@@ -436,11 +436,82 @@ describe("writes from an older copy of a saved review", () => {
     const review = new SavedReview();
     review.record(original, saved);
 
-    const base = review.previewBase(page(saved), page(incoming));
+    const base = review.previewBase(page(saved), page(incoming))?.base;
 
     expect(base).toBeDefined();
     expect(previewSavedFeedback(base ?? saved, saved, incoming)).toEqual({
       passage,
+    });
+  });
+
+  it.each([
+    {
+      container: "a long list",
+      before: Array.from(
+        { length: 9 },
+        (_, i) => `${i + 1}. Step ${i + 1}\n`,
+      ).join(""),
+      original: "10. Ship on Friday.",
+      passage: "10. Ship on **Monday**{++ after approval++}.",
+      after: "\n11. Tell the team\n12. Close the project\n",
+    },
+    {
+      container: "a nested list in a blockquote",
+      before: "> * Launch\n>   * Get ready\n",
+      original: ">   * Ship on Friday.\n>     Confirm first.",
+      passage:
+        ">   * Ship on **Monday**{++ after approval++}.\n>     Confirm first.",
+      after: "\n>   * Tell the team\n> * Close the project\n",
+    },
+    {
+      container: "a blockquote",
+      before: "> Get ready.\n>\n",
+      original: "> Ship on Friday.\n> Confirm first.",
+      passage:
+        "> Ship on **Monday**{++ after approval++}.  \n> Confirm first.  ",
+      after: "\n>\n> Tell the team.\n",
+      frontmatter: "---\ntitle: Shipping plan\n---\n\n",
+      lineEnding: "\r\n",
+    },
+    {
+      container: "a table",
+      before: "| Step | Action |\n| --- | --- |\n| 1 | Get ready |\n",
+      original: "| 2 | Ship on Friday. |",
+      passage: "| 2 | Ship on **Monday**{++ after approval++}. |",
+      after: "\n| 3 | Tell the team |\n",
+    },
+    {
+      container: "a task list",
+      before: "- [x] Get ready\n",
+      original: "- [ ] Ship on Friday.",
+      passage: "- [ ] Ship on **Monday**{++ after approval++}.",
+      after: "\n- [ ] Tell the team\n",
+    },
+  ])("quotes only the rewritten passage in $container using the file's text", ({
+    before,
+    original,
+    passage,
+    after,
+    frontmatter = "",
+    lineEnding = "\n",
+  }) => {
+    const withLineEndings = (text: string) => text.replaceAll("\n", lineEnding);
+    const source = withLineEndings(
+      `${frontmatter}# Plan\n\n${before}${original}${after}`,
+    );
+    const saved = source.replace("Friday", "Friday{++ at noon++}");
+    const incoming = source.replace(
+      withLineEndings(original),
+      withLineEndings(passage),
+    );
+    const review = new SavedReview();
+    review.record(source, saved);
+
+    const base = review.previewBase(page(saved), page(incoming))?.base;
+
+    expect(base).toBeDefined();
+    expect(previewSavedFeedback(base ?? saved, saved, incoming)).toEqual({
+      passage: withLineEndings(passage),
     });
   });
 
@@ -458,30 +529,79 @@ describe("writes from an older copy of a saved review", () => {
     }
   });
 
-  it("restores a hand-written suggestion in the section it was moved to", () => {
-    const first = "## First\n\nShip on Friday{++ at noon++}.\n";
+  it.each([
+    ["suggestion", "Friday{++ at noon++}"],
+    ["comment", '{==Friday==}{>>Why Friday?<<}{at="2027-01-01T00:00:00.000Z"}'],
+  ])("restores a hand-written %s in the section it was moved to", (_kind, marked) => {
+    const first = `## First\n\nShip on ${marked}.\n`;
     const second = "## Second\n\nShip on Friday.\n";
     const previous = `# Plan\n\n${first}\n${second}`;
     const saved = previous
-      .replace(first, first.replace("{++ at noon++}", ""))
-      .replace(second, second.replace("Friday", "Friday{++ at noon++}"));
+      .replace(first, first.replace(marked, "Friday"))
+      .replace(second, second.replace("Friday", marked));
     const incoming = edit(previous);
     const review = new SavedReview();
     review.record(previous, saved);
 
     expect(review.previewBase(page(saved), page(edit(saved)))).toBeUndefined();
-    const base = review.previewBase(page(saved), page(incoming));
+    const recovery = review.previewBase(page(saved), page(incoming));
 
-    expect(base).toBeDefined();
-    expect(previewSavedFeedback(base ?? saved, saved, incoming)).toBe(
+    expect(recovery?.kind).toBe("moved-feedback");
+    expect(previewSavedFeedback(recovery?.base ?? saved, saved, incoming)).toBe(
       edit(saved),
     );
 
     const rewrittenOrigin = incoming.replace(
-      "Ship on Friday{++ at noon++}.",
-      "Ship the release on Friday{++ at noon++}.",
+      `Ship on ${marked}.`,
+      `Ship the release on ${marked}.`,
     );
     expect(review.previewBase(page(saved), page(rewrittenOrigin))).toBeNull();
+  });
+
+  it("reports missing feedback when a stale copy also undid a move", () => {
+    const plain = "Ship on Friday.";
+    const marked = "Ship on Friday{++ at noon++}.";
+    const document = (first: string, second: string, team: string) =>
+      `# Plan\n\n## First\n\n${first}\n\n## Second\n\n${second}\n\nTell ${team}.\n`;
+    const previous = document(marked, plain, "the team");
+    const saved = document(plain, marked, comment("the team", "Who?", "c1"));
+    const incoming = edit(previous);
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    const recovery = review.previewBase(page(saved), page(incoming));
+
+    expect(recovery?.kind).toBe("missing-feedback");
+    expect(previewSavedFeedback(recovery?.base ?? saved, saved, incoming)).toBe(
+      edit(saved),
+    );
+  });
+
+  it.each([
+    ["without frontmatter", ""],
+    ["with frontmatter", "---\r\ntitle: Shipping plan\r\n---\r\n\r\n"],
+  ])("restores a moved suggestion in a CRLF file %s", (_description, frontmatter) => {
+    const plain = "Check the weather.\r\nShip on Friday.\r\n";
+    const marked = plain.replace("Friday", "Friday{++ at noon++}");
+    const document = (first: string, second: string) =>
+      `${frontmatter}# Plan\r\n\r\n## First\r\n\r\n${first}\r\n## Second\r\n\r\n${second}`;
+    const previous = document(marked, plain);
+    const saved = document(plain, marked);
+    const editPlan = (text: string) =>
+      text.replace(
+        "# Plan\r\n\r\n",
+        "# Launch\r\n\r\nReview the checklist.\r\n\r\n",
+      );
+    const incoming = editPlan(previous);
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    const recovery = review.previewBase(page(saved), page(incoming));
+
+    expect(recovery?.kind).toBe("moved-feedback");
+    expect(previewSavedFeedback(recovery?.base ?? saved, saved, incoming)).toBe(
+      editPlan(saved),
+    );
   });
 
   it("keeps the draft available when a move has no distinguishing passage", () => {
@@ -514,11 +634,11 @@ describe("writes from an older copy of a saved review", () => {
     expect(
       review.previewBase(page(saved), page(copy(mark(west) + east, "Email"))),
     ).toBeUndefined();
-    const base = review.previewBase(page(saved), page(incoming));
+    const recovery = review.previewBase(page(saved), page(incoming));
 
-    expect(base).toBeDefined();
-    if (typeof base === "string") {
-      const preview = previewSavedFeedback(base, saved, incoming);
+    expect(recovery?.kind).toBe("moved-feedback");
+    if (recovery) {
+      const preview = previewSavedFeedback(recovery.base, saved, incoming);
       if (typeof preview === "string")
         expect(preview).toBe(copy(mark(west) + east, "Email"));
     }
@@ -544,7 +664,7 @@ describe("writes from an older copy of a saved review", () => {
     const review = new SavedReview();
     review.record(plan, saved);
 
-    const base = review.previewBase(page(saved), page(incoming));
+    const base = review.previewBase(page(saved), page(incoming))?.base;
 
     expect(base).toBeDefined();
     const preview = previewSavedFeedback(base ?? saved, saved, incoming);
@@ -557,11 +677,11 @@ describe("writes from an older copy of a saved review", () => {
     const review = new SavedReview();
     review.record(plan, saved);
 
-    const base = review.previewBase(page(saved), page(incoming));
+    const base = review.previewBase(page(saved), page(incoming))?.base;
 
     expect(base).toBeDefined();
     const preview = previewSavedFeedback(base ?? saved, saved, incoming);
-    if (typeof preview === "string") expect(preview).toBe(edit(saved));
+    expect(preview).toBe(edit(saved));
   });
 
   it("asks when one of two indistinguishable hand-written suggestions disappears", () => {
@@ -590,7 +710,10 @@ describe("writes from an older copy of a saved review", () => {
       }),
     ).toBeUndefined();
     review.accept(withoutComment);
-    const base = review.previewBase(page(withoutComment), page(edit(plan)));
+    const base = review.previewBase(
+      page(withoutComment),
+      page(edit(plan)),
+    )?.base;
     expect(merge(base ?? withoutComment, withoutComment, edit(plan))).toBe(
       edit(withoutComment),
     );
@@ -602,7 +725,10 @@ describe("writes from an older copy of a saved review", () => {
     const review = new SavedReview();
     review.record(plan, edit(commented));
     const incoming = plan.replace("Tell", "Ask");
-    const base = review.previewBase(page(edit(commented)), page(incoming));
+    const base = review.previewBase(
+      page(edit(commented)),
+      page(incoming),
+    )?.base;
     expect(merge(base ?? edit(commented), edit(commented), incoming)).toBe(
       commented.replace("Tell", "Ask"),
     );
@@ -614,7 +740,7 @@ describe("writes from an older copy of a saved review", () => {
     for (const baseVersion of [undefined, "old"]) {
       expect(
         review.previewBase(page(commented), { ...page(plan), baseVersion }),
-      ).toBe(plan);
+      ).toEqual({ base: plan, kind: "missing-feedback" });
     }
   });
 });

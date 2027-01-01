@@ -74,6 +74,15 @@ function reviewPanel(page: Page) {
     .filter({ visible: true });
 }
 
+const missingFeedbackTitle =
+  "The updated file is missing a comment or suggestion you saved";
+const movedFeedbackTitle =
+  "A comment or suggestion you saved is in a different place in the updated file";
+const discardMissingFeedback =
+  "“Use disk version” discards that feedback and any unsaved edits.";
+const leaveMovedFeedback =
+  "“Use disk version” leaves it where the file has it and discards any unsaved edits.";
+
 test.describe("stale writes", () => {
   let projectDir: string;
 
@@ -122,9 +131,7 @@ test.describe("stale writes", () => {
       const edited = original.replace("Then rest.", "Then celebrate.");
       fs.writeFileSync(filePath, edited);
       const notice = fileConflictNotice(page);
-      await expect(notice).toContainText(
-        "The updated file differs from your saved review",
-      );
+      await expect(notice).toContainText(missingFeedbackTitle);
       await expect(comment).toBeVisible();
       await expect(richTextEditor(page)).toContainText("Then celebrate.");
       await expect(notice).toContainText("Autosave is paused");
@@ -223,6 +230,89 @@ test.describe("stale writes", () => {
     await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
   });
 
+  async function saveCodeReview(page: Page, original: string, saved: string) {
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(saved);
+    await expect.poll(read).toBe(saved);
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    return { filePath, read, editor };
+  }
+
+  for (const width of [1280, 390]) {
+    for (const moved of [false, true]) {
+      for (const drafting of [false, true]) {
+        test(`explains a ${moved ? "moved" : "lost"} suggestion ${drafting ? "with a comment draft" : "without a draft"} at ${width}px`, async ({
+          page,
+        }) => {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 720,
+          });
+          const plain = "Ship on Friday.";
+          const marked = "Ship on Friday{++ at noon++}.";
+          const plan = (first: string, second: string, outro: string) =>
+            `# Launch plan\n\n## East\n\n${first}\n\n## West\n\n${second}\n\nConfirm support coverage.\n\n${outro} the team.\n`;
+          const original = plan(moved ? marked : plain, plain, "Call");
+          const saved = plan(plain, marked, "Call");
+          const { filePath, read } = await saveCodeReview(
+            page,
+            original,
+            saved,
+          );
+          await page.getByTestId("document-editor-view-toggle").click();
+          await expect(richTextEditor(page)).toContainText("at noon");
+          const box = reviewPanel(page).getByRole("textbox");
+          if (drafting) {
+            await selectRichText(page, "support coverage");
+            await page.getByTestId("selection-menu-action-comment").click();
+            await box.fill("Who is on call?");
+          }
+
+          const outside = original.replace("Call the team.", "Email the team.");
+          fs.writeFileSync(filePath, outside);
+          const notice = fileConflictNotice(page);
+          const restore = notice.getByRole("button", {
+            name: "Restore feedback",
+          });
+          await expect(restore).toBeVisible();
+          logE2eEvent("stale-write.feedback-notice", {
+            moved,
+            drafting,
+            width,
+            text: await notice.innerText(),
+          });
+          await expect(notice).toBeInViewport({ ratio: 1 });
+          await expect(notice).toContainText(
+            moved ? movedFeedbackTitle : missingFeedbackTitle,
+          );
+          await expect(notice).toContainText(
+            moved
+              ? "“Restore feedback” moves it back to where you saved it and keeps the other changes."
+              : "“Restore feedback” puts it back and keeps the other changes.",
+          );
+          if (drafting) {
+            await expect(notice).toContainText(
+              moved
+                ? "Reloading leaves it where the file has it, and discards any unsaved edits and the comment you’re writing. Copy them first."
+                : "Reloading discards that feedback, any unsaved edits and the comment you’re writing. Copy them first.",
+            );
+            await expect(box).toHaveValue("Who is on call?");
+          } else {
+            await expect(notice).toContainText(
+              moved ? leaveMovedFeedback : discardMissingFeedback,
+            );
+          }
+          expect(read()).toBe(outside);
+        });
+      }
+    }
+  }
+
   async function saveMovedSuggestion(page: Page, between: string) {
     const plain = "Ship on Friday.";
     const marked = "Ship on Friday{++ at noon++}.";
@@ -230,17 +320,12 @@ test.describe("stale writes", () => {
       `# Launch plan\n\n${first}\n\n${between}${second}\n\nCall the team.\n`;
     const original = plan(marked, plain);
     const moved = plan(plain, marked);
-    const filePath = writeProjectFile(projectDir, "plan.md", original);
-    const read = () => readProjectFile(projectDir, "plan.md");
-    await openMarkdownFile(page, filePath, "code");
-    const editor = codeEditor(page);
-    await expect(editor).toContainText(marked);
-    await editor.click();
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.insertText(moved);
-    await expect.poll(read).toBe(moved);
+    const { filePath, read, editor } = await saveCodeReview(
+      page,
+      original,
+      moved,
+    );
     const status = documentSaveStatus(page);
-    await expect(status).toHaveAccessibleName("Saved");
 
     const outside = original.replace("Call", "Email");
     fs.writeFileSync(filePath, outside);
@@ -257,12 +342,8 @@ test.describe("stale writes", () => {
     const notice = fileConflictNotice(page);
     const restore = notice.getByRole("button", { name: "Restore feedback" });
     await expect(notice).toBeVisible();
-    await expect(notice).toContainText(
-      "The updated file differs from your saved review",
-    );
-    await expect(notice).toContainText(
-      "“Use disk version” keeps the file as it is and discards this draft.",
-    );
+    await expect(notice).toContainText(movedFeedbackTitle);
+    await expect(notice).toContainText(leaveMovedFeedback);
     logE2eEvent("stale-write.moved-suggestion-notice", { visible: true });
     await expect(restore).toBeVisible();
     await expect(editor).toContainText("Email the team.");
@@ -272,6 +353,49 @@ test.describe("stale writes", () => {
     await expect(status).toHaveAccessibleName("Saved");
     logE2eEvent("stale-write.moved-suggestion-restored", { saved: true });
   });
+
+  for (const frontmatter of ["", "---\ntitle: Launch plan\n---\n\n"]) {
+    test(`restores a moved suggestion in CRLF ${frontmatter ? "with" : "without"} frontmatter`, async ({
+      page,
+    }) => {
+      const plain = "Check the weather.\nShip on Friday.\n";
+      const marked = plain.replace("Friday", "Friday{++ at noon++}");
+      const plan = (east: string, west: string) =>
+        `${frontmatter}# Launch plan\n\n## East\n\n${east}\n## West\n\n${west}`.replaceAll(
+          "\n",
+          "\r\n",
+        );
+      const original = plan(marked, plain);
+      const moved = plan(plain, marked);
+      const { filePath, read, editor } = await saveCodeReview(
+        page,
+        original,
+        moved,
+      );
+      const accepted = (text: string) =>
+        text.replace("# Launch plan", "# Launch notes");
+      fs.writeFileSync(filePath, accepted(moved));
+      await expect(editor).toContainText("# Launch notes");
+
+      const update = (text: string) =>
+        accepted(text).replace(
+          "\r\n\r\n## East",
+          "\r\n\r\nReview the checklist.\r\n\r\n## East",
+        );
+      fs.writeFileSync(filePath, update(original));
+      const notice = fileConflictNotice(page);
+      await expect(notice).toBeVisible();
+      logE2eEvent("stale-write.crlf-notice", {
+        frontmatter: Boolean(frontmatter),
+        text: await notice.innerText(),
+      });
+      const restore = notice.getByRole("button", { name: "Restore feedback" });
+      await expect(restore).toBeVisible();
+      await restore.click();
+      await expect.poll(read).toBe(update(moved));
+      await expect(notice).toHaveCount(0);
+    });
+  }
 
   test("copies the draft when a moved suggestion could belong to either passage", async ({
     page,
@@ -428,6 +552,30 @@ test.describe("stale writes", () => {
     await expect(page.getByTestId("draft-recovery")).toHaveCount(0);
   });
 
+  test("quotes just the rewritten item in a long list", async ({ page }) => {
+    const item = "10. Ship on Friday.";
+    const original = [
+      "# Launch checklist",
+      "",
+      ...Array.from({ length: 9 }, (_, i) => `${i + 1}. Check item ${i + 1}.`),
+      item,
+      "11. Tell the team.",
+      "12. Record the result.",
+      "",
+    ].join("\n");
+    const saved = original.replace("Friday", "Friday{++ at noon++}");
+    const { filePath, read } = await saveCodeReview(page, original, saved);
+    const diskItem = "10. Ship the release on **Friday**{++ after approval++}.";
+    const outside = original.replace(item, diskItem);
+    fs.writeFileSync(filePath, outside);
+    const quote = fileConflictNotice(page).getByTestId("file-conflict-passage");
+    await expect(quote).toHaveAccessibleName("New version on disk");
+    const passage = await quote.textContent();
+    logE2eEvent("stale-write.list-quote", { passage });
+    expect(passage).toBe(diskItem);
+    expect(read()).toBe(outside);
+  });
+
   test("asks before accepting missing feedback when an agent removed it and edited prose", async ({
     page,
   }) => {
@@ -441,9 +589,7 @@ test.describe("stale writes", () => {
     fs.writeFileSync(filePath, edited);
 
     const notice = fileConflictNotice(page);
-    await expect(notice).toContainText(
-      "“Use disk version” keeps the file as it is and discards this draft.",
-    );
+    await expect(notice).toContainText(discardMissingFeedback);
     await expect(comment).toBeVisible();
     expect(read()).toBe(edited);
     await notice.getByTestId("file-conflict-action-reload").click();
