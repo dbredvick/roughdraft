@@ -45,7 +45,7 @@ export interface MergedReview {
 }
 
 export interface PassageConflict {
-  /** null when this passage was removed from the file. */
+  /** null when the passage is missing at its original location. */
   passage: string | null;
   /** A new comment that can be moved onto this entire paragraph. */
   reattachId?: string;

@@ -557,7 +557,9 @@ test.describe("stale writes", () => {
 
       fs.writeFileSync(filePath, plan("Tuesday"));
       const notice = fileConflictNotice(page);
-      await expect(notice).toContainText("the comment you’re writing");
+      await expect(notice).toContainText(
+        "Move your comment to the whole paragraph above",
+      );
       const passage = notice.getByTestId("file-conflict-passage");
       await expect(passage).toHaveText("Ship it on Tuesday.");
       await expect(passage).toBeInViewport({ ratio: 1 });

@@ -811,7 +811,7 @@ export function DocumentWorkspace({
               </div>
               {conflictPassage === null ? (
                 <p className="mt-1 text-sm">
-                  This passage was removed from the file.
+                  The text you were working on may have moved or been deleted.
                 </p>
               ) : conflictPassage ? (
                 <blockquote
@@ -825,10 +825,10 @@ export function DocumentWorkspace({
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
                 {canReattach
                   ? keepState === "error"
-                    ? "Couldn’t check the file. Your draft is still here. Try again or copy it from More options."
+                    ? "Couldn’t check the file. Your draft is still here. Try again or open the three-dot menu to copy your comment."
                     : keepState === "updated"
                       ? "The file changed again. Check the new text before moving your comment."
-                      : "Keep the comment you’re writing on the whole paragraph above. Reloading discards it."
+                      : "Move your comment to the whole paragraph above. Reloading discards your draft."
                   : unsavedText && !isFileGone
                     ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
                     : conflictNotice.body}
