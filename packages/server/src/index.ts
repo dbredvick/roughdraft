@@ -1490,7 +1490,8 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   app.use(express.static(staticDirPath));
 
   app.get("/{*splat}", (_req, res) => {
-    res.sendFile(path.join(staticDirPath, "index.html"));
+    // The install path may include a dot-directory such as ~/.nvm.
+    res.sendFile("index.html", { root: staticDirPath });
   });
 
   return { app, port };

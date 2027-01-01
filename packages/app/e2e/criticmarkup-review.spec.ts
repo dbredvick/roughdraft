@@ -554,11 +554,15 @@ test.describe("CriticMarkup review flows", () => {
     await expect(commentEditor).toBeInViewport({ ratio: 1 });
 
     // Still there once the box has grown.
-    for (const line of ["Who owns this?", "By when?", "And then?", "Why?"]) {
+    const lines = ["Who owns this?", "By when?", "And then?", "Why?"];
+    for (const line of lines) {
       await page.keyboard.type(line);
       await page.keyboard.press("Enter");
     }
-    await page.keyboard.type("Say so here.");
+    const lastLine =
+      "Please include the name of the person placing the order before ten.";
+    await page.keyboard.type(lastLine);
+    await expect(commentEditor).toHaveValue([...lines, lastLine].join("\n"));
     await expectHeadingAboveBox();
     await expect(commentEditor).toBeInViewport({ ratio: 1 });
 
@@ -1871,12 +1875,7 @@ test.describe("CriticMarkup review flows", () => {
     await openMarkdownFile(page, filePath, "rich-text");
     const editor = richTextEditor(page);
     const commentButton = page.getByTestId("selection-menu-action-comment");
-    // The menu shows once the editor has the selection, so the caret that
-    // follows it is in the right place.
-    await selectRichText(page, "one ");
-    await expect(commentButton).toBeVisible();
-    await page.keyboard.press("ArrowRight");
-    await expect(commentButton).toBeHidden();
+    await placeCaretAfter(page, "one ");
     // Documents open in suggesting mode, so typing lands as an insertion.
     await page.keyboard.type("two ");
     await expect.poll(read).toContain("{++two++}");

@@ -169,7 +169,13 @@ pnpm test
 pnpm check
 ```
 
-`pnpm check` is the same command the pull request workflow runs before merge.
+CI runs `pnpm check` on every pull request. It lints the code, checks test selectors, runs the unit tests, then builds the app and server.
+
+CI runs the browser smoke tests separately with `pnpm test:smoke:built`, using the build from `pnpm check`.
+
+- To test your changes as users will see them in the installed app, run `pnpm build && pnpm test:smoke:built`.
+- To run the same tests on the Vite dev server without building first, run `pnpm test:smoke`.
+
 ## Publishing
 Roughdraft publishes from `main` when the root `package.json` version is newer than the current npm `latest` version.
 

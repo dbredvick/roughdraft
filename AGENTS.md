@@ -130,7 +130,7 @@ Then recompute `roughdraft_cmd` and use it.
 Before creating or updating a PR:
 
 1. Run `pnpm check`.
-2. Run `pnpm test:smoke`, especially after UI, routing, editor, file-backend, or workflow changes. This mirrors the browser smoke step in CI and is not covered by `pnpm check`.
+2. Run `pnpm test:smoke:built` against the build from step 1. This matches the separate browser smoke test step in CI.
 3. Fix any lint, format, test, smoke, or build failures.
 4. Confirm `git status --short` only shows intended changes.
 5. Make sure the current branch name is descriptive. If it is random or unclear, rename it before pushing.
