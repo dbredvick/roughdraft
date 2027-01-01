@@ -1,5 +1,5 @@
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ReviewEventQueue } from "./review-events";
 
 function eventInput(documentPath = "/tmp/project/draft.md") {
@@ -19,6 +19,12 @@ function eventInput(documentPath = "/tmp/project/draft.md") {
 }
 
 describe("ReviewEventQueue", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
   it("queues events in creation order", async () => {
     const queue = new ReviewEventQueue();
 
@@ -109,6 +115,36 @@ describe("ReviewEventQueue", () => {
       events: [emitted.event],
     });
     vi.useRealTimers();
+  });
+
+  it("waits as long as it was asked to, past five minutes", async () => {
+    vi.useFakeTimers();
+    const queue = new ReviewEventQueue();
+    const settled = vi.fn();
+    void queue.wait({ timeoutMs: 3_600_000 }).then(settled);
+
+    await vi.advanceTimersByTimeAsync(3_599_000);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toHaveBeenCalledWith(
+      expect.objectContaining({ timedOut: true }),
+    );
+
+    // Longer than a timer can hold must not mean no time at all.
+    void queue.wait({ timeoutMs: 1e12 }).then(settled);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(settled).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the review over even when the diagnostic log can't be written", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // A file stands where the log's folder would go.
+    vi.stubEnv("THOUGHTFUL_SLOG_FILE", path.join(import.meta.filename, "log"));
+    const queue = new ReviewEventQueue();
+    const waiting = queue.wait({ batchWindowMs: 0 });
+
+    expect(queue.emit(eventInput()).delivered).toBe(true);
+    expect((await waiting).events).toHaveLength(1);
   });
 
   it("ignores unrelated document paths", async () => {

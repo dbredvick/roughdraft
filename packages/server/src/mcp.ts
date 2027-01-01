@@ -128,47 +128,73 @@ const tools: ToolDefinition[] = [
   },
 ];
 
-export function startMcpServer(options: McpOptions = {}): void {
+/**
+ * Speaks MCP's stdio transport: one JSON message per line, each way. Resolves
+ * once the client has closed its end and every request has settled.
+ */
+export async function startMcpServer(options: McpOptions = {}): Promise<void> {
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
   const fetchImpl = options.fetchImpl ?? fetch;
   const env = options.env ?? process.env;
-  let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+  const running = new Map<JsonRpcRequest["id"], AbortController>();
+  const settling = new Set<Promise<void>>();
 
-  input.on("data", (chunk: Buffer) => {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (true) {
-      const parsed = takeMessage(buffer);
-      if (!parsed) break;
-      buffer = parsed.rest;
-      void handleMessage(parsed.message, output, env, fetchImpl);
+  const receive = (line: string) => {
+    if (!line.trim()) return;
+    let request: JsonRpcRequest | null;
+    try {
+      request = JSON.parse(line) as JsonRpcRequest | null;
+    } catch {
+      writeMessage(output, {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32700,
+          message: "Each message must be a line of JSON.",
+        },
+      });
+      return;
     }
-  });
 
-  input.resume();
-}
+    if (request?.method === "notifications/cancelled") {
+      const params = request.params as { requestId?: string | number } | null;
+      running.get(params?.requestId)?.abort();
+      return;
+    }
+    if (!request?.id && request?.id !== 0) return;
 
-function takeMessage(
-  buffer: Buffer<ArrayBufferLike>,
-): { message: JsonRpcRequest; rest: Buffer<ArrayBufferLike> } | null {
-  const headerEnd = buffer.indexOf("\r\n\r\n");
-  if (headerEnd === -1) return null;
-
-  const header = buffer.subarray(0, headerEnd).toString("utf8");
-  const match = header.match(/content-length:\s*(\d+)/i);
-  if (!match) {
-    throw new Error("Missing Content-Length header.");
-  }
-
-  const length = Number.parseInt(match[1] ?? "0", 10);
-  const bodyStart = headerEnd + 4;
-  const bodyEnd = bodyStart + length;
-  if (buffer.length < bodyEnd) return null;
-
-  return {
-    message: JSON.parse(buffer.subarray(bodyStart, bodyEnd).toString("utf8")),
-    rest: buffer.subarray(bodyEnd),
+    const { id } = request;
+    const cancelled = new AbortController();
+    running.set(id, cancelled);
+    const settled = handleMessage(
+      request,
+      output,
+      env,
+      fetchImpl,
+      cancelled.signal,
+    ).finally(() => {
+      if (running.get(id) === cancelled) running.delete(id);
+      settling.delete(settled);
+    });
+    settling.add(settled);
   };
+
+  // A client that is gone can't be written to, and that isn't worth a crash.
+  output.on("error", () => {});
+  input.setEncoding("utf8");
+  let unfinished = "";
+  for await (const chunk of input) {
+    const lines = (unfinished + chunk).split("\n");
+    unfinished = lines.pop() ?? "";
+    for (const line of lines) receive(line);
+  }
+  receive(unfinished);
+
+  // Nobody is listening any more. A watch left open would count as an agent
+  // that is, and the reviewer would be told their review was sent.
+  for (const request of running.values()) request.abort();
+  await Promise.all(settling);
 }
 
 async function handleMessage(
@@ -176,9 +202,8 @@ async function handleMessage(
   output: NodeJS.WriteStream,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch,
+  signal: AbortSignal,
 ): Promise<void> {
-  if (!request.id && request.id !== 0) return;
-
   try {
     if (request.method === "initialize") {
       writeMessage(output, {
@@ -190,6 +215,11 @@ async function handleMessage(
           serverInfo: { name: "roughdraft", version: "0.1.0" },
         },
       });
+      return;
+    }
+
+    if (request.method === "ping") {
+      writeMessage(output, { jsonrpc: "2.0", id: request.id, result: {} });
       return;
     }
 
@@ -209,7 +239,9 @@ async function handleMessage(
         objectArgs(params?.arguments),
         env,
         fetchImpl,
+        signal,
       );
+      if (signal.aborted) return;
       writeMessage(output, {
         jsonrpc: "2.0",
         id: request.id,
@@ -231,6 +263,7 @@ async function handleMessage(
       error: { code: -32601, message: `Unknown method: ${request.method}` },
     });
   } catch (error) {
+    if (signal.aborted) return;
     writeMessage(output, {
       jsonrpc: "2.0",
       id: request.id,
@@ -247,6 +280,7 @@ export async function callTool(
   args: Record<string, unknown>,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   if (name === "roughdraft_get_open_documents") {
     return { documents: [] };
@@ -329,6 +363,7 @@ export async function callTool(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal,
       },
     );
     if (!response.ok) {
@@ -381,9 +416,7 @@ export async function callTool(
 }
 
 function writeMessage(output: NodeJS.WriteStream, value: unknown): void {
-  const body = Buffer.from(JSON.stringify(value), "utf8");
-  output.write(`Content-Length: ${body.byteLength}\r\n\r\n`);
-  output.write(body);
+  output.write(`${JSON.stringify(value)}\n`);
 }
 
 function objectArgs(value: unknown): Record<string, unknown> {

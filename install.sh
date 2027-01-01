@@ -21,6 +21,7 @@ fail() {
 # doesn't count: what matters is the one the next agent session starts with.
 in_new_terminal() {
   env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" TERM="${TERM:-dumb}" \
+    ${ZDOTDIR:+"ZDOTDIR=$ZDOTDIR"} \
     SHELL="$login_shell" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     "$login_shell" -lic 'roughdraft --version >/dev/null && echo "found:$(command -v roughdraft)"' \
     </dev/null 2>/dev/null | sed -n 's/^found://p' | tail -1 || true
@@ -38,6 +39,14 @@ startup_file() {
       echo "$HOME/$file"
       ;;
   esac
+}
+
+# Upstream's package, moved aside while ours goes in. It comes back if ours
+# doesn't make it.
+restore_upstream() {
+  [ -d "$set_aside" ] || return 0
+  mv "$set_aside" "$upstream"
+  if [ -L "$work/upstream-bin" ]; then mv -f "$work/upstream-bin" "$bin"; fi
 }
 
 # In a function, so a download cut off halfway runs nothing.
@@ -73,20 +82,27 @@ main() {
 
   # Upstream's package owns the same command name, so npm refuses to install
   # over it.
-  if [ -d "$prefix/lib/node_modules/roughdraft" ]; then
+  upstream="$prefix/lib/node_modules/roughdraft"
+  # npm ignores names that start with a dot.
+  set_aside="$prefix/lib/node_modules/.roughdraft-before-fork"
+  trap 'restore_upstream; rm -rf "$work"' EXIT
+  if [ -d "$upstream" ]; then
     say "Replacing the npm version of Roughdraft."
-    npm uninstall --global --prefix "$prefix" roughdraft >/dev/null
+    if [ -L "$bin" ]; then mv "$bin" "$work/upstream-bin"; fi
+    mv "$upstream" "$set_aside"
   fi
 
   npm install --global --prefix "$prefix" --no-audit --no-fund --loglevel=error \
     "$work/roughdraft.tgz" >/dev/null
+  rm -rf "$set_aside"
 
   # A server left running would keep serving the old version. It stops after the
   # install because an agent that is waiting on a review starts it right back up.
   "$bin" stop --all >/dev/null 2>&1 || true
 
   # Say it's installed only once a new terminal can run it.
-  path_line="export PATH=\"$prefix/bin:\$PATH\""
+  # The folder's name can hold characters that mean something in quotes.
+  path_line="export PATH=\"$(printf '%s' "$prefix/bin" | sed 's/[\\"$`]/\\&/g'):\$PATH\""
   found="$(in_new_terminal)"
   startup="$(startup_file)"
   if [ ! "$found" -ef "$bin" ] && [ -n "$startup" ] &&

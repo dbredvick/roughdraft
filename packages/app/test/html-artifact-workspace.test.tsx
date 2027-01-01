@@ -10,6 +10,15 @@ const ARTIFACT_READY = {
   path: "/api/html-artifact/frame/x/pricing.html",
 };
 
+// What the page says it is showing, which needn't be what the API last said.
+const SHOWN_VERSION = "a".repeat(64);
+const ARTIFACT_PARTS = {
+  type: "parts",
+  parts: [],
+  outsidePartsHash: "b".repeat(64),
+  version: SHOWN_VERSION,
+};
+
 const anchor = {
   selector: "#cta",
   tag: "button",
@@ -150,6 +159,80 @@ describe("HtmlArtifactWorkspace", () => {
     });
   }
 
+  /** The page finishes loading, and describes itself whenever it is asked. */
+  async function finishLoading(frame: HTMLIFrameElement) {
+    const artifactWindow = frame.contentWindow as Window;
+    vi.spyOn(artifactWindow, "postMessage").mockImplementation(
+      (message: { type?: string; request?: string }) => {
+        if (message.type !== "describe-parts") return;
+        void fromFrame(frame, { ...ARTIFACT_PARTS, request: message.request });
+      },
+    );
+    await fromFrame(frame, ARTIFACT_READY);
+    await fromFrame(frame, ARTIFACT_PARTS);
+  }
+
+  const openThread = {
+    id: "c1",
+    body: "Make this the primary action",
+    by: "user",
+    at: "2026-12-05T12:00:00.000Z",
+    status: "open",
+    anchor,
+    replies: [],
+  };
+
+  it("finishes a review only for the draft the page says it is showing", async () => {
+    currentReview = review([openThread]);
+    const completeReview = vi.fn(async () => ({ delivered: true }));
+    const frame = await render({ ...backend, completeReview });
+    const button = () =>
+      byTestId(container, "review-handoff-button") as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+
+    await finishLoading(frame);
+    expect(button().disabled).toBe(false);
+    await act(async () => button().click());
+    await vi.waitFor(() =>
+      expect(completeReview).toHaveBeenCalledWith(
+        "pricing.html",
+        expect.objectContaining({ artifactVersion: SHOWN_VERSION }),
+      ),
+    );
+  });
+
+  it("doesn't send a review when the page reloads before it is sent", async () => {
+    currentReview = review([openThread]);
+    const completeReview = vi.fn(async () => ({ delivered: true }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const frame = await render({ ...backend, completeReview });
+    await finishLoading(frame);
+    vi.spyOn(frame.contentWindow as Window, "postMessage").mockImplementation(
+      (message: { type?: string; request?: string }) => {
+        if (message.type !== "describe-parts") return;
+        void fromFrame(frame, { type: "leaving" });
+        void fromFrame(frame, ARTIFACT_READY);
+        void fromFrame(frame, {
+          ...ARTIFACT_PARTS,
+          version: "c".repeat(64),
+          request: message.request,
+        });
+      },
+    );
+
+    await act(async () =>
+      (
+        byTestId(container, "review-handoff-button") as HTMLButtonElement
+      ).click(),
+    );
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "The draft reloaded before your review was sent.",
+      ),
+    );
+    expect(completeReview).not.toHaveBeenCalled();
+  });
+
   it("renders the artifact in a sandbox without same-origin access", async () => {
     const frame = await render();
     const sandbox = frame.getAttribute("sandbox") ?? "";
@@ -167,17 +250,7 @@ describe("HtmlArtifactWorkspace", () => {
   });
 
   it("offers to finish the review when reopened with saved feedback and a waiting agent", async () => {
-    currentReview = review([
-      {
-        id: "c1",
-        body: "Make this the primary action",
-        by: "user",
-        at: "2026-12-05T12:00:00.000Z",
-        status: "open",
-        anchor,
-        replies: [],
-      },
-    ]);
+    currentReview = review([openThread]);
     await render({
       ...backend,
       getReviewWatchStatus: async () => ({ watching: true, watcherCount: 1 }),
@@ -189,17 +262,7 @@ describe("HtmlArtifactWorkspace", () => {
   });
 
   it("can still send comments after the agent's command was cut off", async () => {
-    currentReview = review([
-      {
-        id: "c1",
-        body: "Make this the primary action",
-        by: "user",
-        at: "2026-12-05T12:00:00.000Z",
-        status: "open",
-        anchor,
-        replies: [],
-      },
-    ]);
+    currentReview = review([openThread]);
     await render({
       ...backend,
       getReviewWatchStatus: async () => ({ watching: false, watcherCount: 0 }),
@@ -211,18 +274,8 @@ describe("HtmlArtifactWorkspace", () => {
   });
 
   it("says only that the review is saved when it is sent with no agent listening", async () => {
-    currentReview = review([
-      {
-        id: "c1",
-        body: "Make this the primary action",
-        by: "user",
-        at: "2026-12-05T12:00:00.000Z",
-        status: "open",
-        anchor,
-        replies: [],
-      },
-    ]);
-    await render({
+    currentReview = review([openThread]);
+    const frame = await render({
       ...backend,
       getReviewWatchStatus: async () => ({ watching: false, watcherCount: 0 }),
       completeReview: async () => {
@@ -235,6 +288,7 @@ describe("HtmlArtifactWorkspace", () => {
         return { delivered: false };
       },
     } as unknown as StorageBackend);
+    await finishLoading(frame);
 
     await act(async () => {
       (
@@ -254,15 +308,6 @@ describe("HtmlArtifactWorkspace", () => {
   });
 
   it("doesn't call the review saved while it is still on its way to the agent", async () => {
-    const openThread = {
-      id: "c1",
-      body: "Make this the primary action",
-      by: "user",
-      at: "2026-12-05T12:00:00.000Z",
-      status: "open",
-      anchor,
-      replies: [],
-    };
     const submitted = (submissionStatus: string) =>
       Object.assign(review([openThread]), {
         submissionStatus,
@@ -270,7 +315,7 @@ describe("HtmlArtifactWorkspace", () => {
       });
     currentReview = review([openThread]);
     let agentReceives = () => {};
-    await render({
+    const frame = await render({
       ...backend,
       getReviewWatchStatus: async () => ({ watching: true, watcherCount: 1 }),
       completeReview: async () => {
@@ -283,6 +328,7 @@ describe("HtmlArtifactWorkspace", () => {
         return { delivered: true };
       },
     } as unknown as StorageBackend);
+    await finishLoading(frame);
 
     const button = () => byTestId(container, "review-handoff-button");
     const banner = () => byTestId(container, "html-artifact-waiting");

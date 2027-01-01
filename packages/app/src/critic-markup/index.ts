@@ -49,6 +49,7 @@ import {
 } from "../markdown";
 import { convertMarkdownEscapes, markdownEscapes } from "../markdown-escapes";
 import { createNextChangeId } from "../suggestion-parts";
+import { nextId } from "../../../rfm/src/ids";
 import {
   readCommentText,
   unindentCommentLines,
@@ -173,7 +174,7 @@ function commentPartialFromFields(
   );
 
   return {
-    id: fields.get("id"),
+    id: fields.get("id") || undefined,
     createdAt: fields.get("at") ?? new Date().toISOString(),
     authorType: author.toUpperCase() === "AI" ? "ai" : "user",
     authorId: author.toUpperCase() === "AI" ? null : author,
@@ -581,19 +582,10 @@ function updateYaml(
 export function createNextCommentId(
   existingComments: Iterable<Pick<CriticComment, "id">>,
 ): string {
-  let maxId = 0;
-
-  for (const comment of existingComments) {
-    const match = comment.id.match(/^c(\d+)$/);
-    if (!match) continue;
-
-    const parsed = Number.parseInt(match[1] || "0", 10);
-    if (parsed > maxId) {
-      maxId = parsed;
-    }
-  }
-
-  return `c${maxId + 1}`;
+  return nextId(
+    "c",
+    [...existingComments].map(({ id }) => id),
+  );
 }
 
 function createCommentWithContext(
@@ -617,13 +609,13 @@ function createCommentWithContext(
 function createChangeWithContext(
   kind: CriticChangeKind,
   partial?: Partial<CriticChangeAttrs>,
-  existingChanges: Iterable<Pick<CriticChangeAttrs, "changeId">> = [],
+  usedIds: Iterable<string> = [],
 ): CriticChangeAttrs {
   const authorType = partial?.authorType ?? "user";
 
   return {
     kind,
-    changeId: partial?.changeId ?? createNextChangeId(existingChanges),
+    changeId: partial?.changeId ?? createNextChangeId(usedIds),
     createdAt: partial?.createdAt ?? new Date().toISOString(),
     authorType,
     authorId: partial?.authorId ?? (authorType === "ai" ? null : "user"),
@@ -673,12 +665,29 @@ function buildCommentThreadsFromOrderedComments(
     repliesByParentId.set(parentCommentId, replies);
   }
 
-  const buildNode = (comment: CriticComment): CriticCommentThread => ({
-    comment,
-    replies: (repliesByParentId.get(comment.id) ?? []).map(buildNode),
-  });
+  // Ids come from the file, so replies can lead back to where they started.
+  const placed = new Set<CriticComment>();
+  const answeredIds = new Set<string>();
+  const buildNode = (comment: CriticComment): CriticCommentThread => {
+    placed.add(comment);
+    const replies = answeredIds.has(comment.id)
+      ? []
+      : (repliesByParentId.get(comment.id) ?? []);
+    answeredIds.add(comment.id);
+    return {
+      comment,
+      replies: replies.flatMap((reply) =>
+        placed.has(reply) ? [] : buildNode(reply),
+      ),
+    };
+  };
 
-  return rootComments.map(buildNode);
+  const threads = rootComments.map(buildNode);
+  // Comments that only reply to each other have no first one to start from.
+  for (const comment of orderedComments) {
+    if (!placed.has(comment)) threads.push(buildNode(comment));
+  }
+  return threads;
 }
 
 export function buildCommentThreads(
@@ -797,6 +806,7 @@ function tokenizeCriticCommentAnchor(
   lexer: TokenizerThis["lexer"],
   src: string,
   existingComments: ReadonlyMap<string, CriticComment>,
+  usedIds: ReadonlySet<string>,
   endmatter?: ParsedEndmatter,
 ):
   | {
@@ -818,7 +828,7 @@ function tokenizeCriticCommentAnchor(
   const blocks = tokenizeCriticCommentBlocks(
     src,
     highlight.length + references.length,
-    existingComments.values(),
+    usedIds,
     endmatter,
   );
   const commentIds = [
@@ -865,7 +875,7 @@ function getTrailingAttributeMetadata(src: string, offset: number) {
 function tokenizeCriticCommentBlocks(
   src: string,
   offset: number,
-  existingComments: Iterable<Pick<CriticComment, "id">>,
+  usedIds: ReadonlySet<string>,
   endmatter?: ParsedEndmatter,
 ) {
   let raw = "";
@@ -884,19 +894,20 @@ function tokenizeCriticCommentBlocks(
       attributeMetadataText,
       referenceMetadataText,
     ] = nextMatch;
-    const comment = createCommentWithContext(
-      {
-        ...parseMetadata(
-          legacyMetadataText,
-          attributeMetadataText,
-          referenceMetadataText,
-          endmatter,
-          "comment",
-        ),
-        content: readCommentText(commentText),
-      },
-      [...existingComments, ...parsedComments],
+    const metadata = parseMetadata(
+      legacyMetadataText,
+      attributeMetadataText,
+      referenceMetadataText,
+      endmatter,
+      "comment",
     );
+    const comment = createCommentWithContext({
+      ...metadata,
+      id:
+        metadata.id ??
+        nextId("c", [...usedIds, ...parsedComments.map(({ id }) => id)]),
+      content: readCommentText(commentText),
+    });
     parsedComments.push(comment);
     raw += nextMatch[0];
     nextOffset += nextMatch[0].length;
@@ -910,7 +921,7 @@ function tokenizeCriticCommentBlocks(
 
 function tokenizeCriticStandaloneComment(
   src: string,
-  existingComments: Iterable<Pick<CriticComment, "id">>,
+  usedIds: ReadonlySet<string>,
   endmatter?: ParsedEndmatter,
 ):
   | {
@@ -918,12 +929,7 @@ function tokenizeCriticStandaloneComment(
       comments: CriticComment[];
     }
   | undefined {
-  const result = tokenizeCriticCommentBlocks(
-    src,
-    0,
-    existingComments,
-    endmatter,
-  );
+  const result = tokenizeCriticCommentBlocks(src, 0, usedIds, endmatter);
 
   if (result.comments.length === 0) return undefined;
 
@@ -940,8 +946,7 @@ function tokenizeCriticStandaloneComment(
 function tokenizeCriticChange(
   lexer: TokenizerThis["lexer"],
   src: string,
-  existingChanges: Iterable<Pick<CriticChangeAttrs, "changeId">>,
-  existingComments: Iterable<Pick<CriticComment, "id">>,
+  usedIds: ReadonlySet<string>,
   endmatter?: ParsedEndmatter,
 ):
   | {
@@ -957,13 +962,13 @@ function tokenizeCriticChange(
     const trailingComments = tokenizeCriticCommentBlocks(
       src,
       additionMatch[0].length + metadata.raw.length,
-      existingComments,
+      usedIds,
       endmatter,
     );
     const change = createChangeWithContext(
       "addition",
       parseChangeMetadata(metadata.metadataText, endmatter),
-      existingChanges,
+      usedIds,
     );
 
     return {
@@ -986,13 +991,13 @@ function tokenizeCriticChange(
     const trailingComments = tokenizeCriticCommentBlocks(
       src,
       deletionMatch[0].length + metadata.raw.length,
-      existingComments,
+      usedIds,
       endmatter,
     );
     const change = createChangeWithContext(
       "deletion",
       parseChangeMetadata(metadata.metadataText, endmatter),
-      existingChanges,
+      usedIds,
     );
 
     return {
@@ -1018,13 +1023,13 @@ function tokenizeCriticChange(
     const trailingComments = tokenizeCriticCommentBlocks(
       src,
       substitutionMatch[0].length + metadata.raw.length,
-      existingComments,
+      usedIds,
       endmatter,
     );
     const change = createChangeWithContext(
       "substitution-old",
       parseChangeMetadata(metadata.metadataText, endmatter),
-      existingChanges,
+      usedIds,
     );
 
     return {
@@ -1075,13 +1080,13 @@ function renderCriticChangeSpan(
 function tokenizeCriticCodeComments(
   src: string,
   code: CommentedCodeToken,
-  existingComments: Iterable<Pick<CriticComment, "id">>,
+  usedIds: ReadonlySet<string>,
   endmatter?: ParsedEndmatter,
 ): { token: CriticCodeCommentsToken; comments: CriticComment[] } | undefined {
   const { raw, comments } = tokenizeCriticCommentBlocks(
     src,
     0,
-    existingComments,
+    usedIds,
     endmatter,
   );
   const lineEnd = src.slice(raw.length).match(/^[ \t]*(?:\n|$)/);
@@ -1391,12 +1396,37 @@ export function foldCommentLines(source: string) {
   return { markdown, folds };
 }
 
+/** Ids written anywhere in a document, so that none is given out before it. */
+function findWrittenIds(body: string, endmatter: ParsedEndmatter): Set<string> {
+  const ids = new Set([
+    ...endmatter.comments.keys(),
+    ...endmatter.suggestions.keys(),
+  ]);
+  for (const { with: suggestionId } of endmatter.suggestions.values()) {
+    if (typeof suggestionId === "string") ids.add(suggestionId);
+  }
+  for (const [, reference, attribute, legacy] of body.matchAll(
+    /\{#([\w-]+)\}|\b(?:id|with)="([\w-]+)"|\{@[^@]*?\bid:\s*([\w-]+)/g,
+  )) {
+    ids.add(reference ?? attribute ?? legacy);
+  }
+  return ids;
+}
+
 function createCriticMarked(
-  markdownOptions?: MarkdownOptions,
-  endmatter?: ParsedEndmatter,
+  body: string,
+  markdownOptions: MarkdownOptions | undefined,
+  endmatter: ParsedEndmatter,
 ) {
   const comments = new Map<string, CriticComment>();
   const changes = new Map<string, CriticChangeAttrs>();
+  const usedIds = findWrittenIds(body, endmatter);
+  const addComments = (added: CriticComment[]) => {
+    for (const comment of added) {
+      comments.set(comment.id, comment);
+      usedIds.add(comment.id);
+    }
+  };
   const renderer = createMarkedRenderer(markdownOptions);
   renderer.code = renderCriticCodeBlock;
   const parser = new Marked({
@@ -1422,14 +1452,12 @@ function createCriticMarked(
           const result = tokenizeCriticCodeComments(
             src,
             code as CommentedCodeToken,
-            comments.values(),
+            usedIds,
             endmatter,
           );
           if (!result) return undefined;
 
-          for (const comment of result.comments) {
-            comments.set(comment.id, comment);
-          }
+          addComments(result.comments);
           return result.token;
         },
         renderer(token: Tokens.Generic) {
@@ -1450,13 +1478,12 @@ function createCriticMarked(
             this.lexer,
             src,
             comments,
+            usedIds,
             endmatter,
           );
           if (!result) return undefined;
 
-          for (const comment of result.comments) {
-            comments.set(comment.id, comment);
-          }
+          addComments(result.comments);
           return result.token;
         },
         renderer(this: RendererThis, token: Tokens.Generic) {
@@ -1476,14 +1503,12 @@ function createCriticMarked(
         tokenizer(src: string) {
           const result = tokenizeCriticStandaloneComment(
             src,
-            comments.values(),
+            usedIds,
             endmatter,
           );
           if (!result) return undefined;
 
-          for (const comment of result.comments) {
-            comments.set(comment.id, comment);
-          }
+          addComments(result.comments);
           return result.token;
         },
         renderer(token: Tokens.Generic) {
@@ -1505,16 +1530,14 @@ function createCriticMarked(
           const result = tokenizeCriticChange(
             this.lexer,
             src,
-            changes.values(),
-            comments.values(),
+            usedIds,
             endmatter,
           );
           if (!result) return undefined;
 
-          for (const comment of result.comments) {
-            comments.set(comment.id, comment);
-          }
+          addComments(result.comments);
           changes.set(result.token.change.changeId, result.token.change);
+          usedIds.add(result.token.change.changeId);
           // Marked needs every list in `childTokens` to be there.
           return { tokens: [], oldTokens: [], newTokens: [], ...result.token };
         },
@@ -1569,6 +1592,7 @@ export function criticMarkdownHasReviewRail(
   const { body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments, changes } = createCriticMarked(
+    body,
     options,
     parsedEndmatter,
   );
@@ -1590,6 +1614,7 @@ export function criticMarkdownToRenderedHtml(
   const { frontmatter, body, endmatter } = splitYamlDocumentMetadata(markdown);
   const parsedEndmatter = parseReviewEndmatter(endmatter);
   const { parser, comments, changes } = createCriticMarked(
+    body,
     options,
     parsedEndmatter,
   );
@@ -1724,7 +1749,11 @@ export function criticMarkdownToEditorState(
       ? splitYamlDocumentMetadata(markdown)
       : markdown;
   const parsedEndmatter = parseReviewEndmatter(endmatter);
-  const { parser, comments } = createCriticMarked(options, parsedEndmatter);
+  const { parser, comments } = createCriticMarked(
+    body,
+    options,
+    parsedEndmatter,
+  );
   parser.use(editorInlineExtension, markdownEscapes);
   const { markdown: foldedBody, folds } = foldCommentLines(body);
   const tokens = parser.lexer(foldedBody);
@@ -2178,8 +2207,8 @@ export function createCriticChange(
   kind: CriticChangeKind,
   partial?: Partial<CriticChangeAttrs>,
   options?: {
-    existingChanges?: Iterable<Pick<CriticChangeAttrs, "changeId">>;
+    usedIds?: Iterable<string>;
   },
 ): CriticChangeAttrs {
-  return createChangeWithContext(kind, partial, options?.existingChanges);
+  return createChangeWithContext(kind, partial, options?.usedIds);
 }

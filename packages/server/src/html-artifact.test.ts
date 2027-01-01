@@ -57,6 +57,21 @@ describe("injectBridge", () => {
       "<script data-roughdraft-bridge>B</script><p>hi</p>",
     );
   });
+
+  it("goes into the real head, not text that looks like one", () => {
+    const script = "<script data-roughdraft-bridge>B</script>";
+    expect(
+      injectBridge(
+        '<!doctype html><!-- fills <head> --><html lang="en"><head data-x="a>b"><title>T</title>',
+        "B",
+      ),
+    ).toBe(
+      `<!doctype html><!-- fills <head> --><html lang="en"><head data-x="a>b">${script}<title>T</title>`,
+    );
+    expect(injectBridge("<!doctype html><!-- <head> --><p>hi</p>", "B")).toBe(
+      `<!doctype html>${script}<!-- <head> --><p>hi</p>`,
+    );
+  });
 });
 
 describe("HTML artifact routes", () => {
@@ -125,6 +140,38 @@ describe("HTML artifact routes", () => {
     expect(asset.headers["content-security-policy"]).toBe(
       `sandbox ${ARTIFACT_SANDBOX}`,
     );
+  });
+
+  it.runIf(path.sep === "/")(
+    "shows the file whose name has a backslash, not one in a folder",
+    async () => {
+      fs.writeFileSync(path.join(projectDir, "a\\b.html"), "<p>Backslash</p>");
+      fs.mkdirSync(path.join(projectDir, "a"));
+      fs.writeFileSync(path.join(projectDir, "a", "b.html"), "<p>Folder</p>");
+
+      const { body } = await request(app())
+        .get("/api/html-artifact")
+        .query({ projectPath: projectDir, path: "a\\b.html" });
+
+      expect((await request(app()).get(body.frameUrl)).text).toContain(
+        "Backslash",
+      );
+    },
+  );
+
+  it("serves assets from a folder whose name starts with two dots", async () => {
+    fs.mkdirSync(path.join(projectDir, "..assets"));
+    fs.writeFileSync(path.join(projectDir, "..assets", "chart.png"), "png");
+    const { frameUrl } = await loadArtifact();
+
+    const framed = await request(app()).get(
+      frameUrl.replace("dashboard.html", "..assets/chart.png"),
+    );
+    const file = await request(app())
+      .get("/api/files")
+      .query({ projectPath: projectDir, path: "..assets/chart.png" });
+
+    expect([framed.status, file.status]).toEqual([200, 200]);
   });
 
   it("never serves dotfiles or anything outside the artifact's directory", async () => {

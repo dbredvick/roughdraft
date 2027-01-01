@@ -231,6 +231,179 @@ test.describe("review handoff", () => {
     await pendingWatch;
   });
 
+  test("says it is sending until the handoff is done, not that it was sent", async ({
+    page,
+    request,
+  }) => {
+    const relativePath = "pending-handoff.md";
+    const filePath = writeProjectFile(projectDir, relativePath, "# Plan\n");
+    pendingWatch = request.post("/api/review-events/watch", {
+      data: { projectPath: projectDir, path: relativePath, timeoutSeconds: 10 },
+    });
+    const save = await holdNextSave(page);
+
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("review-handoff-comment-trigger").click();
+    await page
+      .getByTestId("review-handoff-overall-comment")
+      .fill("Looks good overall.");
+    await page.getByTestId("review-handoff-submit-comment").click();
+    await save.started;
+
+    const status = page.getByTestId("review-handoff-status");
+    await expect(status).toContainText("Sending your review");
+    await expect(page.getByTestId("review-handoff-close-window")).toHaveCount(
+      0,
+    );
+
+    save.release();
+    await expect(page.getByTestId("review-handoff-close-window")).toBeVisible();
+  });
+
+  for (const [width, list] of [
+    [1280, "rail"],
+    [390, "banner"],
+  ] as const) {
+    test(`doesn't send the review while a comment is half written at ${width}px`, async ({
+      page,
+      request,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const relativePath = `half-written-${width}.md`;
+      const filePath = writeProjectFile(projectDir, relativePath, "# Plan\n");
+      pendingWatch = request.post("/api/review-events/watch", {
+        data: {
+          projectPath: projectDir,
+          path: relativePath,
+          timeoutSeconds: 10,
+        },
+      });
+      await openMarkdownFile(page, filePath);
+      await selectRichText(page, "Plan");
+      await page.getByTestId("selection-menu-action-comment").click();
+      const box = page.getByTestId(`comment-${list}-c1-editor`);
+      await box.fill("Which plan?");
+      await page.getByTestId("review-handoff-button").click();
+      await expect(page.getByTestId("review-handoff-status")).toContainText(
+        "You’re still writing a comment",
+      );
+
+      await page.getByTestId("review-handoff-back").click();
+      await expect(box).toBeFocused();
+      await expect(box).toHaveValue("Which plan?");
+      await page.getByTestId(`comment-${list}-c1-action-save`).click();
+      await page.getByTestId("review-handoff-button").click();
+      await expect(
+        page.getByTestId("review-handoff-close-window"),
+      ).toBeVisible();
+      expect(readProjectFile(projectDir, relativePath)).toContain(
+        "Which plan?",
+      );
+    });
+  }
+
+  for (const { kind, width, list } of [
+    { kind: "reply", width: 1280, list: "rail" },
+    { kind: "reply", width: 390, list: "banner" },
+    { kind: "suggestion", width: 1280, list: "rail" },
+    { kind: "suggestion", width: 390, list: "banner" },
+  ]) {
+    test(`takes the reviewer back to a half-written ${kind} at ${width}px`, async ({
+      page,
+      request,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const relativePath = `back-to-${kind}-${width}.md`;
+      const filePath = writeProjectFile(
+        projectDir,
+        relativePath,
+        `# Plan\n\n{==Ship it==}{>>Too soon?<<}{#c1} on Friday.\n\n${"Steps.\n\n".repeat(80)}The {==end==}{>>Really?<<}{#c2} of it.\n`,
+      );
+      pendingWatch = request.post("/api/review-events/watch", {
+        data: {
+          projectPath: projectDir,
+          path: relativePath,
+          timeoutSeconds: 10,
+        },
+      });
+      await openMarkdownFile(page, filePath);
+      const visible = page.locator(
+        list === "rail"
+          ? '[data-testid="document-review-rail"]'
+          : '[data-testid="document-comment-fallback"]',
+      );
+      if (kind === "reply") {
+        await richTextEditor(page).getByText("Ship it").click();
+        await visible.getByTestId(`comment-${list}-c1-action-reply`).click();
+      } else {
+        const { x, y } = await selectRichText(page, "Friday");
+        await page.mouse.click(x, y, { button: "right" });
+        await page
+          .getByTestId("editor-context-menu-action-suggest-replacement")
+          .click();
+      }
+      const box = visible.getByRole("textbox");
+      await box.fill("Not before Monday.");
+
+      // The reader moves on to another thread at the far end.
+      await richTextEditor(page).getByText("end", { exact: true }).click();
+      await page.getByTestId("review-handoff-button").click();
+      const back = page.getByTestId("review-handoff-back");
+      await expect(back).toHaveText(`Back to your ${kind}`);
+      await back.click();
+
+      await expect(box).toBeFocused();
+      await expect(box).toBeInViewport({ ratio: 1 });
+      await expect(box).toHaveValue("Not before Monday.");
+      await expect(richTextEditor(page).getByText("Ship it")).toBeInViewport();
+      await page.keyboard.type(" Or later.");
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await expect
+        .poll(() => readProjectFile(projectDir, relativePath))
+        .toContain("Not before Monday. Or later.");
+    });
+  }
+
+  test("keeps one copy of an overall comment when the review has to be sent again", async ({
+    page,
+  }) => {
+    const relativePath = "undelivered.md";
+    const filePath = writeProjectFile(projectDir, relativePath, "# Plan\n");
+    // An agent that has gone by the time the review is sent, then comes back.
+    let watcherCount = 1;
+    await page.route("**/api/review-events/status?**", (route) =>
+      route.fulfill({ json: { watching: watcherCount > 0, watcherCount } }),
+    );
+
+    await openMarkdownFile(page, filePath);
+    await page.getByTestId("review-handoff-comment-trigger").click();
+    await page
+      .getByTestId("review-handoff-overall-comment")
+      .fill("Ship the CLI first.");
+    watcherCount = 0;
+    await page.getByTestId("review-handoff-submit-comment").click();
+    await expect(page.getByTestId("review-handoff-status")).toContainText(
+      "Your comment is saved in the file.",
+    );
+    await expect(page.getByTestId("comment-thread-c1")).toBeVisible();
+
+    watcherCount = 1;
+    await expect(
+      page.getByTestId("review-handoff-overall-comment"),
+    ).toHaveValue("");
+    await page.keyboard.press("Escape");
+    const sentAgain = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/review-events?") &&
+        response.request().method() === "POST",
+    );
+    await page.getByTestId("review-handoff-button").click();
+    expect((await sentAgain).status()).toBe(201);
+    expect(
+      readProjectFile(projectDir, relativePath).match(/Ship the CLI first\./g),
+    ).toHaveLength(1);
+  });
+
   test("delivers feedback when Done Reviewing is clicked right after commenting @smoke", async ({
     page,
     request,

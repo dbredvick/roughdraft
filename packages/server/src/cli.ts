@@ -10,6 +10,7 @@ import {
   validateRoughdraftMarkdown,
 } from "@roughdraft/rfm";
 import { installAgentSkills } from "./agent-setup.js";
+import { withCommandLock } from "./file-lock.js";
 import {
   describeVersion,
   INSTALL_COMMAND,
@@ -29,7 +30,8 @@ import {
   resolveInMarkdownFile,
   withMarkdownFileLock,
 } from "./markdown-review.js";
-import type { ReviewCompletedEvent } from "./review-events.js";
+import { MAX_TIMER_MS, type ReviewCompletedEvent } from "./review-events.js";
+import { escapeTerminalControls } from "./terminal-text.js";
 import {
   ROUGHDRAFT_BIND_HOST,
   ROUGHDRAFT_DEFAULT_PORT,
@@ -108,6 +110,7 @@ export interface CliDependencies {
     projectDir: string;
   }) => Promise<SpawnedServer> | SpawnedServer;
   isProcessRunning: (pid: number) => boolean;
+  isServerProcess: (pid: number) => boolean;
   stopProcess: (pid: number) => Promise<void>;
   openUrl: (url: string) => OpenMode;
   resolveUpdateStatus: () => Promise<UpdateStatus>;
@@ -194,6 +197,7 @@ interface ParsedWatchOptions {
 const currentServerRoot = path.resolve(
   fileURLToPath(new URL("../../..", import.meta.url)),
 );
+const serverEntryPath = fileURLToPath(new URL("./child.js", import.meta.url));
 
 function readPackageVersion(): string {
   try {
@@ -757,6 +761,14 @@ function defaultIsProcessRunning(pid: number): boolean {
   }
 }
 
+/** Recognizes a server that is too busy to answer by the file it runs. */
+function defaultIsServerProcess(pid: number): boolean {
+  const { stdout } = spawnSync("ps", ["-p", String(pid), "-o", "command="], {
+    encoding: "utf8",
+  });
+  return stdout?.includes(serverEntryPath) ?? false;
+}
+
 async function defaultStopProcess(pid: number): Promise<void> {
   if (process.platform === "win32") {
     spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
@@ -797,7 +809,6 @@ function defaultSpawnServerProcess(options: {
   port: number;
   projectDir: string;
 }): SpawnedServer {
-  const serverEntryPath = fileURLToPath(new URL("./child.js", import.meta.url));
   const child = spawn(
     process.execPath,
     [
@@ -839,6 +850,7 @@ export function createCliDependencies(
     spawnServerProcess:
       overrides.spawnServerProcess ?? defaultSpawnServerProcess,
     isProcessRunning: overrides.isProcessRunning ?? defaultIsProcessRunning,
+    isServerProcess: overrides.isServerProcess ?? defaultIsServerProcess,
     stopProcess: overrides.stopProcess ?? defaultStopProcess,
     openUrl: overrides.openUrl ?? defaultOpenUrl,
     resolveUpdateStatus:
@@ -1619,19 +1631,31 @@ async function runRemoteOpen(
   );
   eventsUrl.searchParams.set("role", "cli");
 
-  let eventsResponse: Response;
-  try {
-    eventsResponse = await deps.fetchImpl(eventsUrl.toString(), {
-      headers: { Accept: "text/event-stream", ...authHeaders },
-      signal: AbortSignal.timeout(SSE_CONNECT_TIMEOUT_MS),
-    });
-  } catch (error) {
+  const lostConnection = (error: unknown) => {
     deps.error(
       `Lost connection to remote host: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
     return 1;
+  };
+  // The signal covers the body too, which stays open as long as the review
+  // does, so the timer has to stop once we're connected.
+  const connecting = new AbortController();
+  const connectTimer = setTimeout(
+    () => connecting.abort(new Error("Timed out connecting.")),
+    SSE_CONNECT_TIMEOUT_MS,
+  );
+  let eventsResponse: Response;
+  try {
+    eventsResponse = await deps.fetchImpl(eventsUrl.toString(), {
+      headers: { Accept: "text/event-stream", ...authHeaders },
+      signal: connecting.signal,
+    });
+  } catch (error) {
+    return lostConnection(error);
+  } finally {
+    clearTimeout(connectTimer);
   }
 
   if (!eventsResponse.ok || !eventsResponse.body) {
@@ -1650,8 +1674,8 @@ async function runRemoteOpen(
       let chunk: ReadableStreamReadResult<Uint8Array>;
       try {
         chunk = await reader.read();
-      } catch {
-        break;
+      } catch (error) {
+        return lostConnection(error);
       }
       if (chunk.done) break;
       buffer += decoder.decode(chunk.value, { stream: true });
@@ -1815,7 +1839,9 @@ function isValidServerState(value: unknown): value is RoughdraftServerState {
     typeof candidate.port === "number" &&
     Number.isFinite(candidate.port) &&
     typeof candidate.pid === "number" &&
-    Number.isFinite(candidate.pid) &&
+    // Signalling 0 or a negative number reaches a whole group of processes.
+    Number.isSafeInteger(candidate.pid) &&
+    candidate.pid > 0 &&
     typeof candidate.startedAt === "string" &&
     candidate.startedAt.length > 0 &&
     typeof candidate.url === "string" &&
@@ -2129,6 +2155,25 @@ export async function ensureServerRunning(
     return { server: reusableServer, reused: true, portChanged: false };
   }
 
+  // Two commands that each start a server would leave an agent waiting on one
+  // and the reviewer's page talking to the other.
+  return withCommandLock(
+    `${getServerStateFilePath(deps.env)}.lock`,
+    async () => {
+      const startedMeanwhile = await findReusableServer(deps, {
+        serverRoot: currentServerRoot,
+      });
+      return startedMeanwhile
+        ? { server: startedMeanwhile, reused: true, portChanged: false }
+        : startServer(deps, options);
+    },
+  );
+}
+
+async function startServer(
+  deps: CliDependencies,
+  options: { projectDir?: string },
+): Promise<EnsureRunningResult> {
   const preferredPort = getPreferredPort(deps.env);
   const port = await deps.findAvailablePortImpl(preferredPort);
   const projectDir = path.resolve(options.projectDir ?? deps.cwd);
@@ -2137,16 +2182,27 @@ export async function ensureServerRunning(
     projectDir,
   });
 
+  let status: StatusPayload;
   try {
-    await waitForServer(port, deps);
+    status = await waitForServer(port, deps);
   } catch (error) {
     await deps.stopProcess(spawned.pid);
     throw error;
   }
+  // Another command can take the port while ours is starting, and then the
+  // process we started has exited. Use theirs, or find another port if it
+  // belongs to a different installation.
+  if (
+    status.pid !== spawned.pid &&
+    status.serverRoot &&
+    path.resolve(status.serverRoot) !== currentServerRoot
+  ) {
+    return startServer(deps, options);
+  }
 
   const state: RoughdraftServerState = {
     port,
-    pid: spawned.pid,
+    pid: status.pid ?? spawned.pid,
     startedAt: new Date().toISOString(),
     url: buildPublicBaseUrl(port),
   };
@@ -2205,11 +2261,19 @@ async function stopTrackedServer(deps: CliDependencies): Promise<{
     };
   }
 
-  if (deps.isProcessRunning(persistedState.pid)) {
+  // The record outlives a crash or a restart of the computer, and by then its
+  // pid can belong to any other program.
+  const isTrackedServer =
+    deps.isProcessRunning(persistedState.pid) &&
+    ((await getStatusPayload(persistedState.port, deps))?.pid ===
+      persistedState.pid ||
+      deps.isServerProcess(persistedState.pid));
+  if (isTrackedServer) {
     await deps.stopProcess(persistedState.pid);
   }
 
-  const trackedPidStillRunning = deps.isProcessRunning(persistedState.pid);
+  const trackedPidStillRunning =
+    isTrackedServer && deps.isProcessRunning(persistedState.pid);
   const portIsQuiet = await waitForServerToStop(persistedState.port, deps);
 
   if (trackedPidStillRunning) {
@@ -2234,7 +2298,7 @@ async function stopTrackedServer(deps: CliDependencies): Promise<{
     failedPid: null,
     persistedState,
     portIsQuiet,
-    stopped: true,
+    stopped: isTrackedServer,
   };
 }
 
@@ -2522,7 +2586,11 @@ async function runWatch(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
         ...(options.timeoutSeconds !== undefined
-          ? { signal: AbortSignal.timeout((options.timeoutSeconds + 5) * 1000) }
+          ? {
+              signal: AbortSignal.timeout(
+                Math.min((options.timeoutSeconds + 5) * 1000, MAX_TIMER_MS),
+              ),
+            }
           : {}),
       },
     );
@@ -2720,7 +2788,9 @@ function relativeDisplayPath(cwd: string, absolutePath: string): string {
 }
 
 function formatMarkdownDiagnostic(diagnostic: RfmDiagnostic): string {
-  return `  ${diagnostic.line}:${diagnostic.column}  ${diagnostic.message}`;
+  return escapeTerminalControls(
+    `  ${diagnostic.line}:${diagnostic.column}  ${diagnostic.message}`,
+  );
 }
 
 function getConfidentStopCandidate(
@@ -3107,7 +3177,7 @@ export async function runCli(
 
         if (json) {
           emitJson(deps.log, {
-            stopped: true,
+            stopped: stopResult.stopped,
             pid: stopResult.persistedState.pid,
             url: buildPublicBaseUrl(stopResult.persistedState.port),
             anotherInstanceRunning: true,
@@ -3120,9 +3190,23 @@ export async function runCli(
         }
 
         deps.error(
-          `Stopped tracked Roughdraft process ${stopResult.persistedState.pid}, but another Roughdraft instance is still running at ${buildPublicBaseUrl(stopResult.persistedState.port)}.`,
+          `${stopResult.stopped ? "Stopped tracked Roughdraft process" : "Roughdraft had already stopped as process"} ${stopResult.persistedState.pid}, but another Roughdraft instance is still running at ${buildPublicBaseUrl(stopResult.persistedState.port)}.`,
         );
         return 1;
+      }
+
+      if (!stopResult.stopped) {
+        if (json) {
+          emitJson(deps.log, {
+            stopped: false,
+            running: false,
+            stateFile: stateFilePath,
+          });
+          return 0;
+        }
+
+        deps.log("Roughdraft is not running.");
+        return 0;
       }
 
       if (json) {
@@ -3188,8 +3272,8 @@ export async function runCli(
       }
 
       const { startMcpServer } = await import("./mcp.js");
-      startMcpServer({ env: deps.env, fetchImpl: deps.fetchImpl });
-      return new Promise<number>(() => {});
+      await startMcpServer({ env: deps.env, fetchImpl: deps.fetchImpl });
+      return 0;
     }
 
     if (command === "doctor") {

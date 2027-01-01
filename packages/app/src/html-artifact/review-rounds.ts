@@ -33,7 +33,10 @@ export function changeExcerpts(before?: string, after?: string) {
   ) {
     endContext += 1;
   }
-  const start = shared > 48 ? before.lastIndexOf(" ", shared - 32) + 1 : 0;
+  // At a whole word if one is near. A long URL has none, and starting at its
+  // first letter would cut the excerpt off before the edit.
+  const word = before.lastIndexOf(" ", shared - 32) + 1;
+  const start = shared > 48 ? Math.max(word, shared - 64) : 0;
   const excerpt = (value: string) => {
     const end = Math.min(
       value.length - Math.max(0, endContext - 42),

@@ -1,6 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 
+/** Whether a path is the folder itself or in it. `..assets` is a fine name. */
+export function isInsideDirectory(dir: string, targetPath: string): boolean {
+  const relative = path.relative(dir, targetPath);
+  return (
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
 /**
  * Resolves a file inside `rootDir` that is safe to serve to the browser, or
  * returns null. Projects and their assets often live in dot-directories
@@ -14,8 +24,7 @@ export function servableProjectFile(
   relativePath: string,
 ): string | null {
   const absolutePath = path.resolve(rootDir, relativePath);
-  const relative = path.relative(rootDir, absolutePath);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) return null;
+  if (!isInsideDirectory(rootDir, absolutePath)) return null;
   if (path.basename(absolutePath).startsWith(".")) return null;
   if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
     return null;

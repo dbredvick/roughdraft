@@ -77,6 +77,16 @@ describe("live events over a WebSocket", () => {
     ).resolves.toBe(404);
   });
 
+  it("keeps serving after a WebSocket request for an address that isn't a URL", async () => {
+    await expect(
+      firstEventOrRefusal("//", "https://example.com"),
+    ).resolves.toBe(403);
+    await expect(firstEventOrRefusal("//", `http://${host}`)).resolves.toBe(
+      400,
+    );
+    expect((await fetch(`http://${host}/api/status`)).status).toBe(200);
+  });
+
   it("reads events that arrive split across chunks, and skips keep-alives", () => {
     const events: unknown[] = [];
     const read = createEventStreamReader((event) => events.push(event));

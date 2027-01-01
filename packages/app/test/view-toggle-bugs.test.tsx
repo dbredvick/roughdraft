@@ -519,6 +519,23 @@ describe("saving/saved status indicator (issue 2 fix)", () => {
     ]);
   });
 
+  it.each([
+    ["a hard break", "First line\\\nSecond line"],
+    ["<br> and a new line", "First line<br>\nSecond line"],
+  ])("copies %s as one new line", async (_name, documentContent) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    await renderWorkspace({ documentContent });
+    await openFileMenu();
+    await click(getByTestId(document.body, "document-file-menu-rich-text"));
+
+    expect(writeText).toHaveBeenCalledWith("First line\nSecond line");
+  });
+
   it("strips comments and suggestions from copied rich text", async () => {
     const write = vi.fn().mockResolvedValue(undefined);
     const clipboardItems: Array<Record<string, Blob>> = [];

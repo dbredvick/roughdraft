@@ -194,6 +194,32 @@ describe("saving rich text over the author's Markdown", () => {
   });
 
   it.each([
+    ["LF", "\n"],
+    ["CRLF", "\r\n"],
+  ])("starts the body below frontmatter that ends the file, with %s", (_name, lineBreak) => {
+    const source = ["---", "title: Plan", "---"].join(lineBreak);
+
+    expect(save(source)).toBe(source);
+    expect(
+      save(source, (doc) => {
+        doc.content = [paragraph("Ship it")];
+      }),
+    ).toBe(`${source}${lineBreak}Ship it${lineBreak}`);
+  });
+
+  it("edits a details heading without its wrapper's tag", () => {
+    const source =
+      '<details>\n<summary><b title="1 > 0">Costs</b></summary>\n\nLunch\n\n</details>\n';
+
+    expect(save(source, replaceText("Costs", "Prices"))).toBe(
+      source.replace("Costs", "Prices"),
+    );
+    expect(criticMarkdownToEditorState(source).doc).toMatchObject({
+      content: [{ content: [{ content: [{ text: "Costs" }] }, {}] }],
+    });
+  });
+
+  it.each([
     ["Last words.", "Final words."],
     ["Rooms", "Our rooms"],
   ])("changes only the edited line: %s", (from, to) => {
@@ -1583,6 +1609,17 @@ describe("leaving the blocks a reader didn't touch alone", () => {
     expect(save(source, replaceText("lines", "rows"))).toBe(
       source.replace("lines", "rows"),
     );
+  });
+
+  it.each([
+    ["at the end", "", 2],
+    ["above more text", "\n\nLast.", 2],
+  ])("keeps a link definition right below a new paragraph, %s", (_name, after, index) => {
+    const source = `See [the guide][guide].\n\n## Links\n[guide]: /guide${after}\n`;
+
+    expect(
+      save(source, (doc) => doc.content?.splice(index, 0, paragraph("New."))),
+    ).toBe(source.replace("Links\n", "Links\n\nNew.\n\n"));
   });
 
   describe("with text that looks like a link definition", () => {

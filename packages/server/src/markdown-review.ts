@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import {
   appendRoughdraftReply,
@@ -9,6 +10,7 @@ import {
   type RfmReviewItem,
 } from "@roughdraft/rfm";
 import { withFileLock } from "./file-lock.js";
+import { escapeTerminalControls } from "./terminal-text.js";
 
 /**
  * Holds other Roughdraft processes off a Markdown file. Anything that writes
@@ -22,13 +24,28 @@ export function withMarkdownFileLock<T>(filePath: string, run: () => T): T {
   return withFileLock(realPath, `${realPath}.roughdraft.lock`, run);
 }
 
+export class NotUtf8Error extends Error {}
+
+/**
+ * Throws if writing the file back as UTF-8 would damage it. Every byte that
+ * didn't decode would be replaced, all through the file.
+ */
+export function assertUtf8(filePath: string, content: Buffer): void {
+  if (isUtf8(content)) return;
+  throw new NotUtf8Error(
+    `${filePath} isn't UTF-8, so saving it would damage its text. Convert it to UTF-8 first.`,
+  );
+}
+
 /** Reads, changes and writes a Markdown file as one step. */
 export function updateMarkdownFile<T>(
   filePath: string,
   update: (markdown: string) => { markdown: string; result: T },
 ): T {
   return withMarkdownFileLock(filePath, () => {
-    const current = fs.readFileSync(filePath, "utf8");
+    const content = fs.readFileSync(filePath);
+    assertUtf8(filePath, content);
+    const current = content.toString("utf8");
     const { markdown, result } = update(current);
     if (markdown !== current) fs.writeFileSync(filePath, markdown);
     return result;
@@ -80,7 +97,10 @@ export function formatMarkdownFeedbackForTerminal(
 ): string[] {
   // Further lines of a comment line up under its first.
   const says = (item: RfmReviewItem, text = item.text) =>
-    `    ${item.author ?? "unknown"}: ${text}`.replace(/\n(?=.)/g, "\n    ");
+    escapeTerminalControls(`    ${item.author ?? "unknown"}: ${text}`).replace(
+      /\n(?=.)/g,
+      "\n    ",
+    );
   return items.flatMap((root) => {
     if (findThreadRoot(root, items) !== root) return [];
 
@@ -88,7 +108,9 @@ export function formatMarkdownFeedbackForTerminal(
       (item) => item !== root && findThreadRoot(item, items) === root,
     );
     return [
-      `${root.id}  ${describePlace(root)}${root.with ? `, with ${root.with}` : ""}`,
+      escapeTerminalControls(
+        `${root.id}  ${describePlace(root)}${root.with ? `, with ${root.with}` : ""}`,
+      ),
       says(root, describeSuggestion(root) ?? root.text),
       ...replies.map((reply) => says(reply)),
     ];

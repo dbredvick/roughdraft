@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { CommentEditorList } from "./CommentEditorList";
+import { CommentEditorList, getUnsavedComments } from "./CommentEditorList";
 import { type CriticComment, flattenCommentThreads } from "./critic-markup";
 import {
   buildCommentThreadRailItems,
@@ -40,6 +40,8 @@ interface DocumentReviewRailProps {
   className?: string;
   layout?: "anchored" | "flow";
   testId?: string;
+  commentDrafts: ReadonlyMap<string, string>;
+  onCommentDraftChange: (commentId: string, text: string | null) => void;
   onDeleteComment: (commentId: string) => void;
   onUpdateComment: (commentId: string, nextContent: string) => void;
   onReplyComment: (commentId: string) => void;
@@ -92,6 +94,8 @@ export function DocumentReviewRail({
   className,
   layout: railLayout = "anchored",
   testId,
+  commentDrafts,
+  onCommentDraftChange,
   onDeleteComment,
   onUpdateComment,
   onReplyComment,
@@ -170,7 +174,7 @@ export function DocumentReviewRail({
     () =>
       visibleCommentThreads.map((thread) => ({
         type: "comment" as const,
-        key: thread.key,
+        key: `comment:${thread.key}`,
         wholeDocument: false,
         anchorTop: thread.anchorTop,
         anchorBottom: thread.anchorBottom,
@@ -185,7 +189,7 @@ export function DocumentReviewRail({
         const visibleComments = flattenCommentThreads([thread]);
         return {
           type: "comment" as const,
-          key: thread.comment.id,
+          key: `comment:${thread.comment.id}`,
           wholeDocument: true,
           anchorTop: 0,
           anchorBottom: 0,
@@ -203,7 +207,7 @@ export function DocumentReviewRail({
     () =>
       suggestions.map((suggestion) => ({
         type: "suggestion" as const,
-        key: suggestion.changeId,
+        key: `suggestion:${suggestion.changeId}`,
         anchorTop: suggestion.anchorTop,
         anchorBottom: suggestion.anchorBottom,
         suggestion,
@@ -252,11 +256,11 @@ export function DocumentReviewRail({
         ...(draftEntry ? [draftEntry] : []),
       ].sort((left, right) => left.anchorTop - right.anchorTop),
     ];
+    const activeSuggestionId = selectedChangeId ?? activeSuggestionIdForComment;
     const activeKey =
       draftEntry?.key ??
-      selectedChangeId ??
-      activeSuggestionIdForComment ??
-      activeRootThreadId;
+      (activeSuggestionId && `suggestion:${activeSuggestionId}`) ??
+      (activeRootThreadId && `comment:${activeRootThreadId}`);
 
     return resolveAnchoredRailLayouts(entries, itemHeights, activeKey);
   }, [
@@ -356,7 +360,11 @@ export function DocumentReviewRail({
             const isSelected =
               !!activeRootThreadId &&
               layout.thread.rootCommentId === activeRootThreadId;
-            const isExpanded = isSelected;
+            // Folding a half-written comment would look like losing it.
+            const isExpanded =
+              isSelected ||
+              getUnsavedComments(layout.thread.visibleComments, commentDrafts)
+                .length > 0;
             const primaryCommentId =
               getPreferredCommentId(
                 layout.thread.commentIds,
@@ -400,6 +408,8 @@ export function DocumentReviewRail({
                   collapseResolved={!isExpanded}
                   selectedCommentId={selectedCommentId}
                   hoveredCommentId={hoveredCommentId}
+                  commentDrafts={commentDrafts}
+                  onCommentDraftChange={onCommentDraftChange}
                   onDeleteComment={onDeleteComment}
                   onUpdateComment={onUpdateComment}
                   onReplyComment={onReplyComment}
@@ -482,6 +492,8 @@ export function DocumentReviewRail({
                 hoveredCommentId={
                   hoveredCommentId ?? (isHovered ? suggestion.changeId : null)
                 }
+                commentDrafts={commentDrafts}
+                onCommentDraftChange={onCommentDraftChange}
                 onDeleteComment={onDeleteComment}
                 onUpdateComment={onUpdateComment}
                 onReplyComment={onReplyComment}

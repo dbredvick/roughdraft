@@ -156,6 +156,14 @@ describe("HTML parts between review rounds", () => {
       changed: true,
     },
     {
+      // The script may bring the CSS that makes the line break show.
+      id: "line break, CSS from an external script",
+      head: '<script src="https://cdn.example.com/tailwind.js"></script>',
+      before: '<p class="whitespace-pre-wrap">if (a) b()</p>',
+      after: '<p class="whitespace-pre-wrap">if (a)\n  b()</p>',
+      changed: true,
+    },
+    {
       id: "reformat only, external stylesheet",
       head: '<link rel="stylesheet" href="plan.css">',
       before: "<p>Keep it short.</p>",

@@ -42,6 +42,49 @@ test.describe("markdown round-trips", () => {
     removeMarkdownProject(projectDir);
   });
 
+  for (const kind of ["comment", "reply", "suggestion"]) {
+    test(`asks for a half-written ${kind} to be finished before showing the source @smoke`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        `switch-${kind}.md`,
+        "# Plan\n\n{==Ship it==}{>>Too soon?<<}{#c1} on Friday.\n",
+      );
+      await openMarkdownFile(page, filePath);
+      const rail = page.getByTestId("document-review-rail");
+      if (kind === "reply") {
+        await richTextEditor(page).getByText("Ship it").click();
+        await rail.getByTestId("comment-rail-c1-action-reply").click();
+      } else {
+        const { x, y } = await selectRichText(page, "Friday");
+        await page.mouse.click(x, y, { button: "right" });
+        await page
+          .getByTestId(
+            `editor-context-menu-action-${kind === "comment" ? "add-comment" : "suggest-replacement"}`,
+          )
+          .click();
+      }
+      const box = rail.getByRole("textbox");
+      await box.fill("Monday");
+
+      const toggle = page.getByTestId("document-editor-view-toggle");
+      await toggle.click();
+      const notice = page.getByTestId("view-switch-blocked");
+      await expect(notice).toContainText(`Finish your ${kind} first`);
+      await expect(codeEditor(page)).toHaveCount(0);
+      await page.getByTestId("view-switch-blocked-back").click();
+      await expect(notice).toHaveCount(0);
+      await expect(box).toBeFocused();
+      await expect(box).toHaveValue("Monday");
+
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await expect(box).toHaveCount(0);
+      await toggle.click();
+      await expect(codeEditor(page)).toContainText("Monday");
+    });
+  }
+
   test("toggles rich text and code mode without rewriting literal CriticMarkup @smoke", async ({
     page,
   }) => {
@@ -407,6 +450,51 @@ test.describe("markdown round-trips", () => {
     await reopened.reload();
     await expect(richTextEditor(reopened)).toContainText("External");
     await expect(reopened.getByTestId("draft-recovery-restore")).toBeHidden();
+  });
+
+  test("offers the unsaved edits of each closed tab, and not one that was undone", async ({
+    page,
+    context,
+  }) => {
+    const filePath = writeProjectFile(projectDir, "tabs.md", "# Plan\n");
+    const tabs: Page[] = [];
+    for (const _ of ["first", "second", "undone"]) {
+      const tab = await context.newPage();
+      await openMarkdownFile(tab, filePath, "code");
+      await expect(codeEditor(tab)).toContainText("Plan");
+      await tab.route("**/api/markdown-file?**", (route) => route.abort());
+      tabs.push(tab);
+    }
+    for (const [index, words] of ["first", "second", "undone"].entries()) {
+      const tab = tabs[index];
+      await tab.bringToFront();
+      await appendInCodeEditor(tab, words);
+      await expect(documentSaveStatus(tab)).toHaveAccessibleName("Save failed");
+      if (words === "undone") {
+        await tab.evaluate(() =>
+          window.dispatchEvent(new PageTransitionEvent("pagehide")),
+        );
+        await tab.keyboard.press("ControlOrMeta+z");
+        await expect(codeEditor(tab)).not.toContainText("undone");
+        await expect(documentSaveStatus(tab)).toHaveAccessibleName("Saved");
+      }
+      tab.on("dialog", (dialog) => dialog.accept());
+      await tab.goto("about:blank");
+      await tab.close();
+    }
+
+    await openMarkdownFile(page, filePath, "code");
+    const dialog = page.getByTestId("draft-recovery");
+    await expect(dialog).toContainText("the newest of 2 drafts");
+    await page.getByTestId("draft-recovery-discard").click();
+    await expect(dialog).not.toContainText("the newest of");
+    await page.getByTestId("draft-recovery-restore").click();
+    await expect
+      .poll(() => readProjectFile(projectDir, "tabs.md"))
+      .toContain("first");
+    await page.reload();
+    await expect(codeEditor(page)).toContainText("first");
+    await expect(page.getByTestId("draft-recovery-restore")).toBeHidden();
   });
 
   test("save shortcut prevents browser default in rich-text and code modes", async ({

@@ -55,6 +55,9 @@ describe("changes to an open Markdown file", () => {
         resolve();
       });
     });
+    // The version the file starts with. The tests are about what follows.
+    await vi.waitFor(() => expect(changes).toHaveLength(1));
+    changes.length = 0;
   });
 
   afterEach(async () => {
@@ -167,6 +170,20 @@ describe("changes to an open Markdown file", () => {
     fs.unlinkSync(planPath);
     return read();
   };
+
+  it("starts with the version on disk, so a page that lost touch can catch up", async () => {
+    const response = await fetch(documentUrl(PLAN, "/events"));
+    const received: unknown[] = [];
+    const read = createEventStreamReader(({ event, data }) =>
+      received.push(event, JSON.parse(data)),
+    );
+    const reader = response.body?.pipeThrough(new TextDecoderStream());
+    for await (const chunk of reader ?? []) {
+      read(chunk);
+      if (received.length > 0) break;
+    }
+    expect(received).toEqual(["change", await currentChange()]);
+  });
 
   it.each([
     ["just after its content is read", deleteAfter],

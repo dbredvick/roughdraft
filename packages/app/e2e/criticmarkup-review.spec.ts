@@ -61,9 +61,18 @@ test.describe("CriticMarkup review flows", () => {
   // editor's own selection, so wait for it before pressing the next key.
   const select = async (page: Page, words: string, lastWords?: string) => {
     await selectRichText(page, words, lastWords);
-    await expect(
-      page.getByTestId("selection-menu-action-comment"),
-    ).toBeVisible();
+    const comment = page.getByTestId("selection-menu-action-comment");
+    await expect(comment).toBeVisible();
+    // The menu slides along as the page makes room for the comments. A click
+    // that gives up waiting for it scrolls the page, and misses.
+    let left: number | undefined;
+    await expect
+      .poll(async () => {
+        const before = left;
+        left = (await comment.boundingBox())?.x;
+        return left !== undefined && left === before;
+      })
+      .toBe(true);
   };
   const placeCaretAfter = async (page: Page, words: string) => {
     await select(page, words);
@@ -196,6 +205,53 @@ test.describe("CriticMarkup review flows", () => {
         page.getByTestId("editor-context-menu-action-paste-markdown"),
       ).toBeDisabled();
     });
+  });
+
+  test("suggests links instead of changing them in Suggesting mode @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(
+      projectDir,
+      "links.md",
+      "Read the notes.\n\nThen [`the docs`](https://old.example) again.\n\n[![Map](./map.png)](https://map.example)\n",
+    );
+    await openMarkdownFile(page, filePath);
+    const url = page.getByTestId("link-url-input");
+    const source = () =>
+      readProjectFile(projectDir, "links.md").replace(/\{id="s\d"[^}]*\}/g, "");
+
+    await selectRichText(page, "the notes");
+    await page.getByTestId("selection-menu-action-link").click();
+    await url.fill("https://notes.example");
+    await url.press("Enter");
+    await expect(page.getByTestId("link-popover")).toBeHidden();
+    await expect
+      .poll(source)
+      .toContain("Read {~~the notes~>[the notes](https://notes.example)~~}.");
+
+    // Opening a link and clicking away changes nothing.
+    await richTextEditor(page).getByText("the docs").click();
+    await expect(url).toHaveValue("https://old.example");
+    await richTextEditor(page).getByText("again.").click();
+    await richTextEditor(page).getByText("the docs").click();
+    await url.fill("https://new.example");
+    await richTextEditor(page).getByText("again.").click();
+    await expect
+      .poll(source)
+      .toContain(
+        "Then {~~[`the docs`](https://old.example)~>[`the docs`](https://new.example)~~} again.",
+      );
+
+    await richTextEditor(page)
+      .locator('img[alt="Map"]')
+      .first()
+      .click({ force: true });
+    await page.getByTestId("link-action-delete").click();
+    await expect
+      .poll(source)
+      .toContain(
+        "{~~[![Map](./map.png)](https://map.example)~>![Map](./map.png)~~}",
+      );
   });
 
   for (const gesture of ["paste", "drop"] as const) {
@@ -655,6 +711,53 @@ test.describe("CriticMarkup review flows", () => {
         .toContain(`## {~~Section 140~>${replacement}~~}`);
     });
   }
+
+  test("keeps the words being replaced in view inside a longer comment in a narrow window", async ({
+    page,
+  }) => {
+    const passage = Array.from(
+      { length: 200 },
+      (_, index) => `word${index + 1}`,
+    ).join(" ");
+    const filePath = writeProjectFile(
+      projectDir,
+      "long-comment.md",
+      `# Plan\n\n{==${passage}==}{>>Too long<<}{id="c1" ${by}} end.\n\n${"After it.\n\n".repeat(30)}`,
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMarkdownFile(page, filePath);
+    const editor = richTextEditor(page);
+    await selectRichText(page, "word199");
+    const box = page.getByTestId("document-comment-fallback");
+    // Just above the box the comment opened, with the comment's start off the top.
+    const { y } = await richTextPoint(page, "word199");
+    const top = (await box.boundingBox())?.y ?? 0;
+    await editor.evaluate(
+      (element, distance) => {
+        for (
+          let node = element.parentElement;
+          node;
+          node = node.parentElement
+        ) {
+          node.scrollTop += distance;
+        }
+      },
+      y - top + 20,
+    );
+    await page.mouse.click((await richTextPoint(page, "word199")).x, top - 20, {
+      button: "right",
+    });
+    // By keyboard, because pressing the menu item closes the comment first.
+    await page
+      .getByTestId("editor-context-menu-action-suggest-replacement")
+      .press("Enter");
+    await expect(box.getByTestId("draft-suggestion-editor")).toBeFocused();
+    await expect(async () => {
+      const { y } = await richTextPoint(page, "word199");
+      expect(y).toBeGreaterThan(0);
+      expect(y).toBeLessThan((await box.boundingBox())?.y ?? 0);
+    }).toPass({ timeout: 3_000 });
+  });
 
   test("puts a suggestion where it was started when the text before it changes @smoke", async ({
     page,
@@ -2397,6 +2500,8 @@ test.describe("CriticMarkup review flows", () => {
         `${paragraphs}[Docs](https://example.com)\n\n${paragraphs}`,
       );
       await openMarkdownFile(page, filePath);
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-option-editing").click();
       const link = richTextEditor(page).getByRole("link", { name: "Docs" });
       await link.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await link.tap();

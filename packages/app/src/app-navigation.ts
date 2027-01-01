@@ -142,7 +142,12 @@ function linkedMarkdownPathParts(href: string) {
 
 function fileUrlForAbsolutePath(absolutePath: string) {
   const normalizedPath = normalizePathSeparators(absolutePath);
-  return new URL(`file://${encodeURI(normalizedPath)}`);
+  // A folder name can contain the characters that end a path in a URL.
+  const encodedPath = encodeURI(normalizedPath).replace(
+    /[?#]/g,
+    encodeURIComponent,
+  );
+  return new URL(`file://${encodedPath}`);
 }
 
 export function buildLocationForLinkedMarkdownDocument({
@@ -160,11 +165,17 @@ export function buildLocationForLinkedMarkdownDocument({
   if (!linkedPath) return null;
 
   const currentAbsolutePath = joinPath(projectPath, currentDocumentPath);
+  // A link can already be escaped ("my%20notes.md") or contain a bare "%".
   const targetUrl = new URL(
-    encodeURI(linkedPath.documentPath),
+    linkedPath.documentPath.replace(/%(?![0-9a-f]{2})/gi, "%25"),
     fileUrlForAbsolutePath(currentAbsolutePath),
   );
-  const targetPath = decodeURI(targetUrl.pathname);
+  let targetPath: string;
+  try {
+    targetPath = decodeURIComponent(targetUrl.pathname);
+  } catch {
+    return null;
+  }
   const url = new URL(window.location.href);
 
   url.pathname = "/";
@@ -179,18 +190,11 @@ function buildLocationForPath(path?: string | null) {
   const nextPath = path?.trim() || null;
   const url = new URL(window.location.href);
 
-  if (nextPath) {
-    if (!nextPath.startsWith("/") && !nextPath.includes("\\")) {
-      url.pathname = nextPath.startsWith("/") ? nextPath : `/${nextPath}`;
-      url.searchParams.delete("path");
-    } else {
-      url.pathname = "/";
-      url.searchParams.set("path", nextPath);
-    }
-  } else {
-    url.searchParams.delete("path");
-    url.pathname = "/";
-  }
+  // Always in the query. In the address itself, a relative path would be read
+  // back as an absolute one.
+  url.pathname = "/";
+  if (nextPath) url.searchParams.set("path", nextPath);
+  else url.searchParams.delete("path");
 
   return `${url.pathname}${url.search}${url.hash}`;
 }

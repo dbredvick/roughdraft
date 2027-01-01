@@ -10,25 +10,30 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: fork-release
   cancel-in-progress: true
 
 jobs:
-  release:
+  build:
     if: github.repository == 'dbredvick/roughdraft'
     runs-on: ubuntu-latest
 
-    steps:
-      - uses: actions/checkout@v4
+    outputs:
+      checksums: ${{ steps.checksums.outputs.checksums }}
 
-      - uses: pnpm/action-setup@v4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: pnpm
@@ -42,9 +47,37 @@ jobs:
       - name: Pack, and install the result in an empty home folder
         run: pnpm test:install
 
-      - name: Publish the release
+      - name: Record what was tested
+        id: checksums
+        run: |
+          {
+            echo "checksums<<END"
+            sha256sum release/roughdraft.tgz release/build-info.json
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that can write to the repository. It runs no dependency, no
+  # action and none of the repository's own code.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      - name: Publish the files that were tested
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
         run: |
           set -euo pipefail
           tag="fork-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
@@ -52,10 +85,13 @@ jobs:
             echo "$tag is already released."
             exit 0
           fi
+          gh run download "$GITHUB_RUN_ID" --name release --dir release
+          sha256sum --check --strict <<<"$CHECKSUMS"
+          subject="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.commit.message | split("\n")[0]')"
           gh release create "$tag" release/roughdraft.tgz release/build-info.json \
             --target "$GITHUB_SHA" \
             --latest \
             --title "Roughdraft fork ${GITHUB_SHA::7}" \
-            --notes "$(git log -1 --format=%s)
+            --notes "$subject
 
           Install or update: \`curl -fsSL https://raw.githubusercontent.com/dbredvick/roughdraft/main/install.sh | bash\`"

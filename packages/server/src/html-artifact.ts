@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Express, Request, Response } from "express";
+import { type DefaultTreeAdapterTypes, parse } from "parse5";
 import { watchFileVersion } from "./file-versions.js";
 import { artifactSourceSnapshot } from "./html-artifact-parts.js";
 import {
@@ -87,10 +88,10 @@ function decodeRoot(encoded: string): string | null {
   }
 }
 
-function artifactFrameUrl(projectDir: string, relativePath: string): string {
-  const encodedPath = relativePath
-    .split(/[\\/]/)
-    .filter(Boolean)
+function artifactFrameUrl({ projectDir, absolutePath }: ArtifactTarget) {
+  const encodedPath = path
+    .relative(projectDir, absolutePath)
+    .split(path.sep)
     .map(encodeURIComponent)
     .join("/");
   return `${ARTIFACT_FRAME_ROUTE}/${encodeRoot(projectDir)}/${encodedPath}`;
@@ -106,19 +107,32 @@ export function injectBridge(
   script = bridgeScript(html),
 ): string {
   const tag = `<script data-roughdraft-bridge>${script}</script>`;
-  for (const pattern of [/<head(\s[^>]*)?>/i, /<html(\s[^>]*)?>/i]) {
-    const match = pattern.exec(html);
-    if (match) {
-      const end = match.index + match[0].length;
-      return `${html.slice(0, end)}${tag}${html.slice(end)}`;
-    }
-  }
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  if (doctype) {
-    const end = doctype.index + doctype[0].length;
-    return `${html.slice(0, end)}${tag}${html.slice(end)}`;
-  }
-  return `${tag}${html}`;
+  const end = endOfHeadStart(html);
+  return `${html.slice(0, end)}${tag}${html.slice(end)}`;
+}
+
+/**
+ * Where the head's content starts in the file. The parser decides, because a
+ * comment or a script can contain `<head>` too. It supplies an element the
+ * file leaves out, but then there is no tag to find.
+ */
+function endOfHeadStart(html: string): number {
+  const document = parse(html, { sourceCodeLocationInfo: true });
+  const root = document.childNodes.find((node) => node.nodeName === "html") as
+    | DefaultTreeAdapterTypes.Element
+    | undefined;
+  const head = root?.childNodes.find((node) => node.nodeName === "head") as
+    | DefaultTreeAdapterTypes.Element
+    | undefined;
+  const doctype = document.childNodes.find(
+    (node) => node.nodeName === "#documentType",
+  );
+  return (
+    head?.sourceCodeLocation?.startTag?.endOffset ??
+    root?.sourceCodeLocation?.startTag?.endOffset ??
+    doctype?.sourceCodeLocation?.endOffset ??
+    0
+  );
 }
 
 function titleFromHtml(html: string, fallback: string): string {
@@ -134,7 +148,7 @@ function htmlArtifactPayload(target: ArtifactTarget): HtmlArtifactPayload {
     path: target.relativePath,
     title: titleFromHtml(html, path.basename(target.relativePath)),
     version: htmlContentVersion(html),
-    frameUrl: artifactFrameUrl(target.projectDir, target.relativePath),
+    frameUrl: artifactFrameUrl(target),
     reviewPath: htmlReviewPathFor(target.absolutePath),
     review: htmlReviewForReader(review),
   };

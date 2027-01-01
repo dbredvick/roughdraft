@@ -41,6 +41,7 @@
     "packages/server/bridge",
     "packages/server/defaults.mjs",
     "packages/server/defaults.d.mts",
+    "packages/server/package.json",
     "packages/skill/SKILL.md"
   ],
   "dependencies": {

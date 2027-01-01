@@ -1153,6 +1153,46 @@ describe("PageCard editor integration", () => {
     );
   });
 
+  it.each([
+    ["Backspace", "an emoji", "👍🏽"],
+    ["Delete", "an emoji", "👍🏽"],
+    ["Backspace", "a letter and its accent", "e\u0301"],
+    ["Delete", "a joined emoji", "👩‍👩‍👧"],
+  ])("suggesting mode takes all of a character on %s: %s", async (key, _name, character) => {
+    const added = `{++a${character}b++}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"}`;
+    const rendered = await renderPageCard({
+      page: {
+        id: "doc-suggesting-characters-1",
+        title: "Doc Suggesting Characters 1",
+        content: `c${character}d ${added}`,
+      },
+      interactionMode: "suggesting",
+      selected: true,
+    });
+    const editor = rendered.getEditor();
+
+    for (const before of ["a", "c"]) {
+      await act(async () => {
+        const range = findTextRange(editor, `${before}${character}`);
+        editor.commands.setTextSelection(
+          (key === "Delete" ? (range?.from ?? 0) + 1 : range?.to) ?? 0,
+        );
+      });
+      await pressEditorKey(editor, key);
+    }
+
+    const kinds: Record<string, string> = {};
+    editor.state.doc.descendants((node) => {
+      if (node.text) kinds[node.text] = node.marks[0]?.attrs.kind ?? "";
+    });
+    expect(kinds).toEqual({
+      c: "",
+      [character]: "deletion",
+      "d ": "",
+      ab: "addition",
+    });
+  });
+
   it("suggesting mode tracks Enter at the end of a paragraph as an inserted paragraph", async () => {
     const rendered = await renderPageCard({
       page: {
@@ -2132,6 +2172,304 @@ describe("PageCard editor integration", () => {
         .querySelector('[data-testid="document-page-shell"]')
         ?.classList.contains("document-page-shell-no-comments"),
     ).toBe(false);
+  });
+
+  async function setTextarea(element: HTMLTextAreaElement, value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set?.call(element, value);
+      element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+  }
+
+  async function click(element: Element) {
+    await act(async () => {
+      element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
+  const commented =
+    '{==alpha==}{>>Saved comment<<}{id="c1" by="user" at="2026-04-25T23:56:00.000Z"} words';
+
+  it("shows a saved comment as saved in the rail and the narrow-window box", async () => {
+    const { container, getEditor } = await renderPageCard({
+      page: { id: "two-copies", title: "Two copies", content: "Some target" },
+    });
+    await selectText(getEditor(), "target");
+    await addCommentWithShortcut();
+    await setTextarea(
+      getByTestId(container, "comment-rail-c1-editor"),
+      "Half written",
+    );
+
+    // A half-written comment carries over when the window changes size.
+    const dockEditor = getByTestId<HTMLTextAreaElement>(
+      container,
+      "comment-banner-c1-editor",
+    );
+    expect(dockEditor.value).toBe("Half written");
+    await setTextarea(dockEditor, "Written in the box");
+    await click(getByTestId(container, "comment-banner-c1-action-save"));
+
+    for (const copy of ["rail", "banner"]) {
+      expect(queryByTestId(container, `comment-${copy}-c1-editor`)).toBeNull();
+      expect(
+        getByTestId(container, `comment-${copy}-c1`).textContent,
+      ).toContain("Written in the box");
+    }
+  });
+
+  it("keeps a saved comment when its text is cleared and saved", async () => {
+    const { container, getEditor, onSave } = await renderPageCard({
+      page: { id: "cleared", title: "Cleared", content: commented },
+    });
+    await selectText(getEditor(), "alpha");
+    await click(getByTestId(container, "comment-banner-c1-action-edit"));
+    const commentEditor = getByTestId<HTMLTextAreaElement>(
+      container,
+      "comment-banner-c1-editor",
+    );
+    await setTextarea(commentEditor, " ");
+
+    expect(
+      getByTestId<HTMLButtonElement>(container, "comment-banner-c1-action-save")
+        .disabled,
+    ).toBe(true);
+    await act(async () => {
+      commentEditor.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    await click(getByTestId(container, "comment-banner-c1-action-cancel"));
+
+    expect(getByTestId(container, "comment-banner-c1").textContent).toContain(
+      "Saved comment",
+    );
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("waits for an edit to a saved comment before moving a comment out of code", async () => {
+    const { container, getEditor } = await renderPageCard({
+      page: {
+        id: "move",
+        title: "Move",
+        content: `${commented}\n\n\`\`\`ts\n{==const==}{>>Why?<<}{id="c9" by="user" at="2026-04-25T23:56:00.000Z"} a = 1;\n\`\`\``,
+      },
+    });
+    const move = getByTestId<HTMLButtonElement>(
+      container,
+      "comment-in-code-c9-move",
+    );
+    expect(move.disabled).toBe(false);
+
+    await selectText(getEditor(), "alpha");
+    await click(getByTestId(container, "comment-banner-c1-action-edit"));
+    await setTextarea(
+      getByTestId(container, "comment-banner-c1-editor"),
+      "Changed my mind",
+    );
+    expect(move.disabled).toBe(true);
+
+    await click(getByTestId(container, "comment-banner-c1-action-cancel"));
+    expect(move.disabled).toBe(false);
+  });
+
+  it.each([
+    "__proto__",
+    "constructor",
+  ])("shows a comment whose id is %s", async (id) => {
+    const { container } = await renderPageCard({
+      page: {
+        id: "odd-id",
+        title: "Odd id",
+        content: `{==alpha==}{>>Still readable<<}{id="${id}" by="AI" at="2026-04-25T23:56:00.000Z"}`,
+      },
+    });
+    await flushAnimationFrame();
+
+    expect(
+      getByTestId(container, `comment-thread-${id}`).textContent,
+    ).toContain("Still readable");
+  });
+
+  it("shows a suggestion whose comments share its id", async () => {
+    const at = 'by="AI" at="2026-04-25T23:56:00.000Z"';
+    const { container } = await renderPageCard({
+      page: {
+        id: "shared-id",
+        title: "Shared id",
+        content: `Say {++more++}{id="s1" ${at}}{>>First<<}{id="s1" ${at} re="c2"}{>>Second<<}{id="c2" ${at} re="s1"} now`,
+      },
+    });
+    await flushAnimationFrame();
+
+    const thread = getByTestId(container, "suggestion-thread-s1");
+    expect(thread.textContent).toContain("Insert:");
+    expect(thread.textContent).toContain("First");
+    expect(thread.textContent).toContain("Second");
+    expect(
+      queryByTestId(thread, "comment-rail-s1'-action-accept"),
+    ).not.toBeNull();
+  });
+
+  describe("the link popover", () => {
+    const openPopover = async (
+      interactionMode: "viewing" | "suggesting" | "editing",
+      href = "https://example.com",
+    ) => {
+      const rendered = await renderPageCard({
+        page: {
+          id: "link",
+          title: "Link",
+          content: `Read [the docs](${href}) first`,
+        },
+        interactionMode,
+      });
+      await act(async () => {
+        getEditable(rendered.container)
+          .querySelector(`a[href="${href}"]`)
+          ?.dispatchEvent(
+            new MouseEvent("mousedown", { bubbles: true, cancelable: true }),
+          );
+      });
+      await flushAnimationFrame();
+      return rendered;
+    };
+    const saved = async ({
+      onSave,
+      getSaveController,
+    }: Awaited<ReturnType<typeof renderPageCard>>) => {
+      await act(async () => {
+        await getSaveController().flushSave();
+      });
+      return onSave.mock.calls
+        .at(-1)?.[1]
+        .replace(/\{id="s\d" by="user" at="[^"]+"\}|\n$/g, "");
+    };
+    const pressEnterWith = async (container: HTMLElement, url: string) => {
+      const input = getByTestId<HTMLInputElement>(container, "link-url-input");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )?.set?.call(input, url);
+        input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      });
+      await act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+      });
+      await flushAnimationFrame();
+    };
+
+    it("only opens the link in Viewing mode", async () => {
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      const rendered = await openPopover("viewing");
+      const { container } = rendered;
+
+      expect(
+        getByTestId<HTMLInputElement>(container, "link-url-input").readOnly,
+      ).toBe(true);
+      expect(queryByTestId(container, "link-action-delete")).toBeNull();
+      await pressEnterWith(container, "https://example.com");
+      await click(getByTestId(container, "link-action-open"));
+
+      expect(open).toHaveBeenCalledWith(
+        "https://example.com",
+        "_blank",
+        "noopener,noreferrer",
+      );
+      expect(await saved(rendered)).toBeUndefined();
+    });
+
+    it("suggests a new address in Suggesting mode", async () => {
+      const rendered = await openPopover("suggesting");
+      await pressEnterWith(rendered.container, "https://new.example");
+
+      expect(await saved(rendered)).toBe(
+        "Read {~~[the docs](https://example.com)~>[the docs](https://new.example)~~} first",
+      );
+      expect(
+        getByTestId(rendered.container, "suggestion-thread-s1").textContent,
+      ).toContain('Link: "the docs" to https://new.example');
+    });
+
+    it("suggests removing the link in Suggesting mode", async () => {
+      const rendered = await openPopover("suggesting");
+      await click(getByTestId(rendered.container, "link-action-delete"));
+      await flushAnimationFrame();
+
+      expect(await saved(rendered)).toBe(
+        "Read {~~[the docs](https://example.com)~>the docs~~} first",
+      );
+      expect(
+        getByTestId(rendered.container, "suggestion-thread-s1").textContent,
+      ).toContain('Remove link: "the docs"');
+    });
+
+    it("changes the link directly in Editing mode", async () => {
+      const rendered = await openPopover("editing");
+      await pressEnterWith(rendered.container, "https://new.example");
+
+      expect(await saved(rendered)).toBe(
+        "Read [the docs](https://new.example) first",
+      );
+    });
+
+    it.each([
+      "mailto:sam@example.com",
+      "tel:+15125550100",
+    ])("opens %s itself and not a file by that name", async (href) => {
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      const { container } = await openPopover("editing", href);
+      await click(getByTestId(container, "link-action-open"));
+
+      expect(open).toHaveBeenCalledWith(href, "_blank", "noopener,noreferrer");
+    });
+  });
+
+  it("adds the attachments that upload and names the ones that don't", async () => {
+    const backend = createBackend();
+    const { saveAsset } = backend;
+    backend.saveAsset = async (file) => {
+      if (file.name === "huge.mov") throw new Error("413");
+      return saveAsset(file);
+    };
+    const rendered = await renderPageCard({ backend });
+    const files = [
+      new File(["x"], "diagram.png", { type: "image/png" }),
+      new File(["x"], "huge.mov"),
+    ];
+    const editor = rendered.getEditor();
+    await act(async () => {
+      editor.commands.focus("end");
+      editor.view.someProp("handlePaste", (handler) =>
+        handler(
+          editor.view,
+          { clipboardData: { files } } as unknown as ClipboardEvent,
+          editor.state.selection.content(),
+        ),
+      );
+    });
+    await flushAnimationFrame();
+    await act(async () => {
+      await rendered.getSaveController().flushSave();
+    });
+
+    expect(rendered.onSave.mock.calls.at(-1)?.[1]).toContain(
+      "![diagram.png](./diagram.png)",
+    );
+    const hint = getByTestId(document, "upload-suggestion-hint");
+    expect(hint.textContent).toContain("huge.mov");
+    expect(hint.textContent).not.toContain("diagram.png");
   });
 
   it("document props churn does not lose editor content or selection", async () => {

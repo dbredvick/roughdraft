@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { HtmlReviewThread } from "./html-artifact-api";
-import { compareParts, threadRoundStatus } from "./review-rounds";
+import {
+  changeExcerpts,
+  compareParts,
+  threadRoundStatus,
+} from "./review-rounds";
 
 const part = (id: string, hash: string, label = id) => ({
   id,
@@ -40,6 +44,24 @@ function thread(overrides: Partial<HtmlReviewThread>): HtmlReviewThread {
 const child = (id: string, parent: string, hash = "1") => ({
   ...part(id, hash),
   parent,
+});
+
+describe("changeExcerpts", () => {
+  it.each([
+    ["a long URL", `See https://example.com/${"a".repeat(300)}`],
+    ["text with no spaces at all", "a".repeat(300)],
+  ])("shows an edit late in %s", (_where, shared) => {
+    const excerpts = changeExcerpts(`${shared}old`, `${shared}new`);
+    expect(excerpts?.before).toMatch(/old$/);
+    expect(excerpts?.after).toMatch(/new$/);
+  });
+
+  it("starts at a whole word when one is near the edit", () => {
+    const shared = "word ".repeat(40);
+    expect(
+      changeExcerpts(`${shared}polling`, `${shared}streaming`)?.after,
+    ).toMatch(/^…(word )+streaming$/);
+  });
 });
 
 describe("compareParts", () => {

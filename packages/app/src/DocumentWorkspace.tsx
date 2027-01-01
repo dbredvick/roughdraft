@@ -46,9 +46,12 @@ import {
 import {
   type DiskChangeState,
   ReviewHandoffControl,
+  ReviewNotReadyError,
+  unfinishedTextError,
   writePlainTextToClipboard,
 } from "./ReviewHandoffControl";
 import type { CompleteReviewOptions, Page, StorageBackend } from "./storage";
+import type { UnsavedText } from "./unsaved-text";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
 
 type FileCopyAction = "path" | "filename" | "markdown" | "rich-text";
@@ -85,6 +88,9 @@ const conflictNoticeCopy: Record<
   },
 };
 
+const conflictActionClass =
+  "h-8 rounded-[7px] bg-white/55 dark:bg-white/10 px-2 text-xs text-amber-950 dark:text-amber-100 hover:bg-white dark:hover:bg-white/20";
+
 const fileCopyMenuOptions = [
   { action: "path", label: "Path" },
   { action: "filename", label: "Filename" },
@@ -104,6 +110,11 @@ function formatFileCopyPreview(value: string) {
 function markdownToPlainText(markdown: string) {
   const template = document.createElement("template");
   template.innerHTML = markdownToCleanRichHtml(markdown);
+  for (const lineBreak of template.content.querySelectorAll("br")) {
+    // The HTML can have a new line of its own after the tag.
+    const next = lineBreak.nextSibling?.textContent;
+    lineBreak.replaceWith(next?.startsWith("\n") ? "" : "\n");
+  }
   return (template.content.textContent ?? "").trimEnd();
 }
 
@@ -293,6 +304,7 @@ interface DocumentWorkspaceProps {
   onSaveDocument: (id: string, content: string) => Promise<void>;
   onDocumentSaveStateChange: (state: DocumentSaveState) => void;
   onDocumentDirtyStateChange: (isDirty: boolean) => void;
+  onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
   onDocumentLocalContentChange: (markdown: string) => void;
   documentDiskChangeState: DiskChangeState;
   documentForceResetKey: string | null;
@@ -315,6 +327,7 @@ export function DocumentWorkspace({
   onSaveDocument,
   onDocumentSaveStateChange,
   onDocumentDirtyStateChange,
+  onUnsavedTextChange,
   onDocumentLocalContentChange,
   documentDiskChangeState,
   documentForceResetKey,
@@ -335,6 +348,26 @@ export function DocumentWorkspace({
   const copiedFileActionTimeoutRef = useRef<number | null>(null);
   const saveControllerRef = useRef<DocumentSaveController | null>(null);
   const documentChangeTrackingReadyRef = useRef(false);
+  const [unsavedText, setUnsavedText] = useState<UnsavedText | null>(null);
+  const [unsavedTextCopied, setUnsavedTextCopied] = useState(false);
+  const [viewSwitchBlocked, setViewSwitchBlocked] = useState(false);
+  const handleUnsavedTextChange = useCallback(
+    (next: UnsavedText | null) => {
+      setUnsavedText(next);
+      setUnsavedTextCopied(false);
+      if (!next) setViewSwitchBlocked(false);
+      onUnsavedTextChange?.(next);
+    },
+    [onUnsavedTextChange],
+  );
+  // Only for a moment, because what's typed next isn't on the clipboard.
+  useEffect(() => {
+    if (!unsavedTextCopied) return;
+    const timer = window.setTimeout(() => setUnsavedTextCopied(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [unsavedTextCopied]);
+  const viewToggleRef = useRef<HTMLButtonElement>(null);
+  const wentToTextRef = useRef(false);
 
   const handleSaveStateChange = useCallback(
     (state: DocumentSaveState) => {
@@ -400,6 +433,7 @@ export function DocumentWorkspace({
 
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) => {
+      if (unsavedText) throw unfinishedTextError(unsavedText);
       // The button stays enabled while autosave is still pending, so make
       // sure any debounced edits are persisted before handing off.
       const flushResult = await saveControllerRef.current?.flushSave();
@@ -407,13 +441,13 @@ export function DocumentWorkspace({
         throw flushResult.error;
       }
       if (flushResult?.status === "blocked") {
-        throw new Error(
+        throw new ReviewNotReadyError(
           "Resolve the file conflict before sending your review.",
         );
       }
       return onCompleteReview(options);
     },
-    [onCompleteReview],
+    [onCompleteReview, unsavedText],
   );
 
   const handleDocumentDirtyStateChange = useCallback(
@@ -490,16 +524,23 @@ export function DocumentWorkspace({
   );
   const ActiveDocumentInteractionModeIcon =
     activeDocumentInteractionMode?.Icon ?? PencilLine;
+  // A save the conflict turned away leaves "error", not "unsaved".
+  const hasUnsavedEdits = saveState !== "saved";
   const conflictNotice =
     documentDiskChangeState === "clean"
       ? null
-      : conflictNoticeCopy[documentDiskChangeState];
+      : conflictNoticeCopy[
+          // A comment saved since the file changed is an edit reloading loses.
+          documentDiskChangeState === "changed" && hasUnsavedEdits
+            ? "conflict"
+            : documentDiskChangeState
+        ];
 
   return (
     <div
       className={cn(
         "min-h-0 flex-1 overflow-y-auto px-8 pb-8 sm:px-12",
-        conflictNotice ? "pt-40 sm:pt-28" : "pt-10",
+        conflictNotice ? "pt-40 sm:pt-32" : "pt-10",
       )}
     >
       <RemoteSessionBanner backend={backend} />
@@ -520,7 +561,7 @@ export function DocumentWorkspace({
       <div
         className={cn(
           "fixed right-3 z-[60] flex max-w-[min(16rem,calc(100vw-1rem))] flex-col items-end gap-1.5",
-          conflictNotice ? "top-[19rem] sm:top-[7rem]" : "top-3",
+          conflictNotice ? "top-[19rem] sm:top-[8.25rem]" : "top-3",
         )}
         data-testid="document-status-stack"
         data-document-status-stack="true"
@@ -542,7 +583,12 @@ export function DocumentWorkspace({
           data-testid="file-conflict-notice"
           role="status"
           aria-label="File conflict"
-          className="fixed top-3 left-1/2 z-50 flex w-[min(calc(100vw-1rem),52rem)] -translate-x-1/2 flex-col gap-3 rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:flex-row sm:items-center sm:justify-between sm:px-4"
+          className={cn(
+            "fixed top-3 left-1/2 z-50 flex w-[min(calc(100vw-1rem),52rem)] -translate-x-1/2 flex-col rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4",
+            unsavedText
+              ? "gap-2"
+              : "gap-3 sm:flex-row sm:items-center sm:justify-between",
+          )}
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
@@ -554,29 +600,72 @@ export function DocumentWorkspace({
                 {conflictNotice.title}
               </div>
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
-                {conflictNotice.body}
+                {unsavedText
+                  ? hasUnsavedEdits
+                    ? `Reloading uses the newer version and discards your edits and the ${unsavedText.kind} you’re writing. Copy the ${unsavedText.kind} first.`
+                    : `Reloading uses the newer version and discards the ${unsavedText.kind} you’re writing, so copy it first.`
+                  : conflictNotice.body}
               </div>
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
+            {unsavedText ? (
+              <>
+                <Button
+                  type="button"
+                  data-testid="file-conflict-action-back"
+                  variant="ghost"
+                  size="sm"
+                  className={conflictActionClass}
+                  onClick={unsavedText.reveal}
+                >
+                  <PencilLine className="size-3.5" />
+                  Back to your {unsavedText.kind}
+                </Button>
+                <Button
+                  type="button"
+                  data-testid="file-conflict-action-copy"
+                  variant="ghost"
+                  size="sm"
+                  className={conflictActionClass}
+                  onClick={async () => {
+                    try {
+                      await writePlainTextToClipboard(unsavedText.getText());
+                      setUnsavedTextCopied(true);
+                    } catch (error) {
+                      console.error("Failed to copy unsaved text:", error);
+                    }
+                  }}
+                >
+                  {unsavedTextCopied ? (
+                    <Check className="size-3.5" />
+                  ) : (
+                    <Copy className="size-3.5" />
+                  )}
+                  {unsavedTextCopied
+                    ? "Copied"
+                    : `Copy your ${unsavedText.kind}`}
+                </Button>
+              </>
+            ) : null}
             <Button
               type="button"
               data-testid="file-conflict-action-reload"
               variant="ghost"
               size="sm"
-              className="h-8 rounded-[7px] bg-white/55 dark:bg-white/10 px-2 text-xs text-amber-950 dark:text-amber-100 hover:bg-white dark:hover:bg-white/20"
+              className={conflictActionClass}
               onClick={() => void onReloadDocumentFromDisk()}
             >
               <RefreshCcw className="size-3.5" />
-              Reload from disk
+              {unsavedText ? "Discard and reload" : "Reload from disk"}
             </Button>
-            {documentDiskChangeState !== "paused" ? (
+            {documentDiskChangeState !== "paused" && !unsavedText ? (
               <Button
                 type="button"
                 data-testid="file-conflict-action-keep-editing"
                 variant="ghost"
                 size="sm"
-                className="h-8 rounded-[7px] bg-white/55 dark:bg-white/10 px-2 text-xs text-amber-950 dark:text-amber-100 hover:bg-white dark:hover:bg-white/20"
+                className={conflictActionClass}
                 onClick={onKeepEditingWithoutAutosave}
               >
                 <PencilLine className="size-3.5" />
@@ -617,6 +706,7 @@ export function DocumentWorkspace({
                   <TooltipTrigger
                     render={
                       <button
+                        ref={viewToggleRef}
                         type="button"
                         data-testid="document-editor-view-toggle"
                         className="grid shrink-0 grid-cols-2 rounded-[999px] bg-[#E8E3DB] dark:bg-slate-800 px-[2px] pt-[3px] pb-[2px] shadow-[inset_0_1px_0_rgba(255,251,245,0.72)] dark:border-b dark:border-b-slate-800 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
@@ -643,6 +733,12 @@ export function DocumentWorkspace({
                     }
                     aria-label={editorViewModeToggleLabel}
                     onClick={() => {
+                      // The source has nowhere to show a half-written comment.
+                      if (unsavedText) {
+                        wentToTextRef.current = false;
+                        setViewSwitchBlocked(true);
+                        return;
+                      }
                       saveControllerRef.current?.getMarkdown();
                       onDocumentEditorViewModeChange(
                         documentEditorViewMode === "rich-text"
@@ -653,6 +749,41 @@ export function DocumentWorkspace({
                   />
                   <TooltipContent>{editorViewModeToggleLabel}</TooltipContent>
                 </Tooltip>
+                <Popover
+                  open={viewSwitchBlocked}
+                  onOpenChange={setViewSwitchBlocked}
+                >
+                  <PopoverContent
+                    anchor={viewToggleRef}
+                    align="start"
+                    aria-label="Unfinished text"
+                    data-testid="view-switch-blocked"
+                    finalFocus={() =>
+                      wentToTextRef.current ? false : viewToggleRef.current
+                    }
+                  >
+                    <div className="font-semibold text-stone-950 dark:text-slate-50">
+                      Finish your {unsavedText?.kind} first
+                    </div>
+                    <p className="mt-1 leading-5 text-stone-600 dark:text-slate-300">
+                      The Markdown source can’t show text you haven’t saved.
+                      Save or discard it, then switch.
+                    </p>
+                    <Button
+                      type="button"
+                      data-testid="view-switch-blocked-back"
+                      variant="outline"
+                      className="mt-3"
+                      onClick={() => {
+                        wentToTextRef.current = true;
+                        setViewSwitchBlocked(false);
+                        unsavedText?.reveal();
+                      }}
+                    >
+                      Back to your {unsavedText?.kind}
+                    </Button>
+                  </PopoverContent>
+                </Popover>
                 <Popover
                   open={fileCopyMarkdown !== null}
                   onOpenChange={(open) =>
@@ -774,6 +905,7 @@ export function DocumentWorkspace({
               backend={backend}
               onCommentRailPresenceChange={setDocumentHasComments}
               onDirtyStateChange={handleDocumentDirtyStateChange}
+              onUnsavedTextChange={handleUnsavedTextChange}
               onLocalContentChange={onDocumentLocalContentChange}
               onSaveControllerChange={(controller) => {
                 saveControllerRef.current = controller;

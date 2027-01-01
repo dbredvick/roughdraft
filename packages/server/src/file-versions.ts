@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 
+/** `content` is the file's bytes: decoding them can lose some. */
 export function fileVersionFromContent(
   stats: fs.Stats,
-  content: string | Buffer,
+  content: Buffer,
 ): string {
   const contentHash = crypto.createHash("sha256").update(content).digest("hex");
   return `${stats.mtimeMs}:${stats.size}:${contentHash}`;
@@ -38,11 +39,16 @@ function fileVersionIfPresent(filePath: string): string | null {
  * Unreadable is not deleted: nothing is reported until a read works again.
  * Then the version always is, even if it is the one from before, since anyone
  * who asked for the file in the meantime got an error.
+ *
+ * With `reportFirst`, it also reports the version it starts from. Someone who
+ * read the file before this began, or lost touch for a while, can't otherwise
+ * tell that they have an old one.
  */
 export function watchFileVersion(
   filePath: string,
   pollMs: number,
   onChange: (version: string | null) => void,
+  { reportFirst = false } = {},
 ): () => void {
   // Undefined while the file cannot be read.
   let known: string | null | undefined;
@@ -74,7 +80,8 @@ export function watchFileVersion(
     if (known !== undefined && known !== previous) onChange(known);
   };
 
-  known = read();
+  if (reportFirst) check();
+  else known = read();
   fs.watchFile(filePath, { interval: pollMs }, check);
 
   return () => {

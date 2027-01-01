@@ -29,6 +29,8 @@ export interface StoredAsset {
 
 export interface CompleteReviewResult {
   delivered: boolean;
+  /** The overall comment is in the file, even if nobody was there to hear it. */
+  commentSaved?: boolean;
 }
 
 export interface CompleteReviewOptions {

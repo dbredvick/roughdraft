@@ -15,6 +15,9 @@ const MAX_TEXT_LENGTH = 500;
 const MAX_HTML_LENGTH = 1_000;
 const MAX_TRACKED_POSITIONS = 1_000;
 const MAX_ID_LENGTH = 200;
+// Tracking ids for the page's changed and new parts; never a thread id (cN).
+export const PART_TRACKING_PREFIX = "part:";
+const MAX_TRACKING_ID_LENGTH = PART_TRACKING_PREFIX.length + MAX_ID_LENGTH;
 const MAX_LABEL_LENGTH = 120;
 const MAX_PARTS = 2_000;
 const MAX_QUOTE_LENGTH = 1_000;
@@ -311,7 +314,13 @@ function parsePositions(value: unknown): AnchorPosition[] | null {
   if (!Array.isArray(value)) return null;
   const positions: AnchorPosition[] = [];
   for (const item of value.slice(0, MAX_TRACKED_POSITIONS)) {
-    if (!isRecord(item) || typeof item.id !== "string") continue;
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      item.id.length > MAX_TRACKING_ID_LENGTH
+    ) {
+      continue;
+    }
     const flags = {
       ...(item.widened === true ? { widened: true } : {}),
       ...(item.quoteLost === true ? { quoteLost: true } : {}),

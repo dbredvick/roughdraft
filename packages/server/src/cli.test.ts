@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import os from "node:os";
@@ -180,7 +181,13 @@ describe("cli", () => {
           throw new Error("connect ECONNREFUSED");
         }
 
-        return fetch(input, init);
+        const response = await fetch(input, init);
+        if (url.pathname !== "/api/status") return response;
+        // These servers share the test's process, so give each its own pid.
+        const pid = Array.from(portByPid.entries()).find(
+          ([, activePort]) => activePort === port,
+        )?.[0];
+        return Response.json({ ...(await response.json()), pid });
       },
       log: (message) => logs.push(message),
       error: (message) => errors.push(message),
@@ -916,6 +923,81 @@ describe("cli", () => {
     });
 
     expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toEqual(newState);
+  });
+
+  it.each([
+    ["nothing answers on its port", false, "Roughdraft is not running."],
+    ["another server answers on its port", true, "had already stopped"],
+  ])("leaves a process alone that took a stopped server's pid, when %s", async (_when, answers, message) => {
+    const test = createTestDependencies();
+    await runCli(["start"], test.deps);
+    const stateFile = path.join(stateDir, "server.json");
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    if (answers) {
+      fs.writeFileSync(stateFile, JSON.stringify({ ...state, pid: 999_999 }));
+    } else {
+      await test.deps.stopProcess(state.pid);
+    }
+    const stopped: number[] = [];
+
+    await runCli(["stop"], {
+      ...test.deps,
+      isProcessRunning: () => true,
+      stopProcess: async (pid) => {
+        stopped.push(pid);
+      },
+    });
+
+    expect(stopped).toEqual([]);
+    expect([...test.logs, ...test.errors].join("\n")).toContain(message);
+    expect(fs.existsSync(stateFile)).toBe(false);
+  });
+
+  it("records the server that is running when two commands start one at once", async () => {
+    const test = createTestDependencies();
+    const { spawnServerProcess } = test.deps;
+    let winner: number | undefined;
+
+    const { server } = await ensureServerRunning(
+      {
+        ...test.deps,
+        // The other command's server takes the port first; ours exits.
+        spawnServerProcess: async (options) => {
+          winner = (await spawnServerProcess(options)).pid;
+          return { pid: 999_999 };
+        },
+      },
+      { projectDir },
+    );
+
+    expect(server.pid).toBe(winner);
+    expect(await runCli(["stop"], test.deps)).toBe(0);
+    expect(runningPids.size).toBe(0);
+  });
+
+  it("starts one server when two commands need one at the same moment", async () => {
+    const test = createTestDependencies();
+
+    const [one, other] = await Promise.all([
+      ensureServerRunning(test.deps, { projectDir }),
+      ensureServerRunning(test.deps, { projectDir }),
+    ]);
+
+    expect(test.getSpawnCount()).toBe(1);
+    expect(other.server.url).toBe(one.server.url);
+  });
+
+  it("starts a server after a command was killed while starting one", async () => {
+    const test = createTestDependencies();
+    const { pid } = spawnSync(process.execPath, ["--version"]);
+    const lock = `${getServerStateFilePath(test.deps.env)}.lock`;
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, String(pid));
+
+    await ensureServerRunning(test.deps, { projectDir });
+
+    expect(test.getSpawnCount()).toBe(1);
+    expect(fs.existsSync(lock)).toBe(false);
   });
 
   it("stops the running server and removes persisted state", async () => {
@@ -1681,7 +1763,7 @@ describe("cli", () => {
 
     expect(stopExitCode).toBe(1);
     expect(errors).toContain(
-      `Stopped tracked Roughdraft process 424242, but another Roughdraft instance is still running at http://localhost:${ROUGHDRAFT_DEFAULT_PORT}.`,
+      `Roughdraft had already stopped as process 424242, but another Roughdraft instance is still running at http://localhost:${ROUGHDRAFT_DEFAULT_PORT}.`,
     );
     expect(fs.existsSync(stateFilePath)).toBeFalsy();
   });
@@ -1949,6 +2031,39 @@ describe("cli", () => {
     expect(test.logs.join("\n")).toContain(
       "left ~/.claude/skills/plans-and-options-in-roughdraft/SKILL.md alone",
     );
+  });
+
+  it.each([
+    [
+      "only mentions Roughdraft's",
+      (file: string) =>
+        fs.writeFileSync(
+          file,
+          "---\nname: plans-and-options-in-roughdraft\n---\nAdapted from\nsource: https://github.com/dbredvick/roughdraft\n",
+        ),
+    ],
+    [
+      "is a link to a file that isn't there",
+      (file: string) =>
+        fs.symlinkSync(path.join(tempDir, "dotfiles-skill.md"), file),
+    ],
+  ])("leaves a skill alone that %s", async (_what, create) => {
+    const test = createTestDependencies();
+    const home = path.join(tempDir, "agent-home");
+    const deps = { ...test.deps, env: { ...test.deps.env, HOME: home } };
+    const claudeSkill = path.join(
+      home,
+      ".claude/skills/plans-and-options-in-roughdraft/SKILL.md",
+    );
+    fs.mkdirSync(path.dirname(claudeSkill), { recursive: true });
+    create(claudeSkill);
+
+    expect(await runCli(["agent-setup", "--install"], deps)).toBe(0);
+
+    expect(test.logs.join("\n")).toContain(
+      "left ~/.claude/skills/plans-and-options-in-roughdraft/SKILL.md alone",
+    );
+    expect(fs.existsSync(path.join(tempDir, "dotfiles-skill.md"))).toBe(false);
   });
 
   it("reports dev wrapper metadata from doctor --json", async () => {
@@ -2341,15 +2456,79 @@ describe("runCli open in remote mode", () => {
       }
       expect(fs.readFileSync(filePath, "utf-8")).toBe("after\n");
 
-      // Closing the server ends the SSE stream and lets the CLI exit cleanly.
+      // The host going away mid-review is not a finished review.
       await remote.close();
       const exitCode = await cliPromise;
-      expect(exitCode).toBe(0);
+      expect(exitCode).toBe(1);
       expect(
         logs.some((m) => m.includes("Opened remote Roughdraft session")),
       ).toBe(true);
     } finally {
       await remote.close();
+    }
+  });
+
+  it.each([
+    ["ends", 0, "Remote session disconnected."],
+    ["breaks", 1, "Lost connection to remote host"],
+  ])("saves for as long as the review takes, until the connection %s", async (how, exitCode, message) => {
+    const filePath = path.join(projectDir, "draft.md");
+    fs.writeFileSync(filePath, "before\n");
+    const output: string[] = [];
+    let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new Error("Timed out")), ms);
+      return controller.signal;
+    });
+    try {
+      const cli = runCli(["open", filePath], {
+        env: { ROUGHDRAFT_HOST: "http://review.example" },
+        cwd: projectDir,
+        log: (line) => output.push(line),
+        error: (line) => output.push(line),
+        openUrl: () => "disabled",
+        resolveUpdateStatus: async () => ({
+          currentVersion: "0.1.0",
+          latestVersion: "0.1.0",
+          updateAvailable: false,
+          updateCommand: "",
+        }),
+        // Like fetch, the signal stays attached to the body.
+        fetchImpl: async (input, init) => {
+          if (!String(input).includes("/events")) return Response.json({});
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                stream = controller;
+                init?.signal?.addEventListener("abort", () =>
+                  controller.error(init.signal?.reason),
+                );
+              },
+            }),
+          );
+        },
+      });
+      await vi.waitFor(() => expect(stream).toBeDefined());
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+
+      stream?.enqueue(
+        new TextEncoder().encode(
+          'event: save\ndata: {"content":"after\\n"}\n\n',
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(fs.readFileSync(filePath, "utf8")).toBe("after\n"),
+      );
+      if (how === "ends") stream?.close();
+      else stream?.error(new Error("socket hang up"));
+
+      expect(await cli).toBe(exitCode);
+      expect(output.join("\n")).toContain(message);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
     }
   });
 
@@ -2421,8 +2600,10 @@ describe("runCli open in remote mode", () => {
       expect(fs.readFileSync(filePath, "utf-8")).toBe("after-token\n");
 
       await remote.close();
-      expect(await cliPromise).toBe(0);
-      expect(errors).toEqual([]);
+      expect(await cliPromise).toBe(1);
+      expect(errors).toEqual([
+        expect.stringContaining("Lost connection to remote host"),
+      ]);
       expect(
         logs.some((m) => m.includes("Opened remote Roughdraft session")),
       ).toBe(true);
@@ -2534,8 +2715,10 @@ describe("runCli open in remote mode", () => {
       expect(fs.readFileSync(filePath, "utf-8")).toBe(savedContent);
 
       await remote.close();
-      expect(await cliPromise).toBe(0);
-      expect(errors).toEqual([]);
+      expect(await cliPromise).toBe(1);
+      expect(errors).toEqual([
+        expect.stringContaining("Lost connection to remote host"),
+      ]);
       expect(
         logs.some((m) => m.includes("Saved") && m.includes("roundtrip.md")),
       ).toBe(true);
@@ -2636,8 +2819,10 @@ describe("runCli open in remote mode", () => {
 
       await browserEventsReader?.cancel();
       await remote.close();
-      expect(await cliPromise).toBe(0);
-      expect(errors).toEqual([]);
+      expect(await cliPromise).toBe(1);
+      expect(errors).toEqual([
+        expect.stringContaining("Lost connection to remote host"),
+      ]);
       expect(
         logs.some((m) => m.includes("Opened remote Roughdraft session")),
       ).toBe(true);

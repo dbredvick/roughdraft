@@ -42,6 +42,7 @@ import {
 import { rawInlineHtmlAttribute, toHtml } from "./markdown";
 import type { DocumentInteractionMode } from "./PageCard";
 import type { StorageBackend } from "./storage";
+import { suggestLink } from "./suggest-link";
 import { getSuggestionId } from "./suggestion-parts";
 
 /** Room left between the menu and the edge of the window. */
@@ -101,7 +102,7 @@ function getNavigatorPlatform() {
 }
 
 function isResolvedLinkTarget(value: string) {
-  return /^(?:[a-z]+:)?\/\//i.test(value) || value.startsWith("data:");
+  return /^(?:(?:[a-z]+:)?\/\/|data:|mailto:|tel:)/i.test(value);
 }
 
 function isLinkTarget(value: string) {
@@ -275,6 +276,7 @@ export function EditorContextMenu({
   const containerRef = useRef<HTMLDivElement>(null);
   const linkPopoverRef = useRef<HTMLDivElement>(null);
   const linkInputRef = useRef<HTMLInputElement>(null);
+  const suggestedLinkRef = useRef<LinkPopoverState | null>(null);
   const shortcutLabel = getAddCommentShortcutLabel(getNavigatorPlatform());
   const selectionMenuState = useEditorState({
     editor,
@@ -559,9 +561,38 @@ export function EditorContextMenu({
 
   const applyLink = useCallback(
     (nextValue: string) => {
-      if (!editor) return;
+      if (!editor || interactionMode === "viewing") return;
 
       const nextHref = nextValue.trim();
+
+      if (interactionMode === "suggesting") {
+        // Leaving the field applies it again after Enter or a click has.
+        if (!linkPopoverState || suggestedLinkRef.current === linkPopoverState)
+          return;
+        if (nextHref === linkPopoverState.rawHref) {
+          if (!nextHref) setLinkPopoverState(null);
+          return;
+        }
+        suggestedLinkRef.current = linkPopoverState;
+        setLinkPopoverState(null);
+        const { tr } = editor.state;
+        suggestLink(
+          tr,
+          nextHref
+            ? {
+                href: resolveEditableLinkTarget(
+                  nextHref,
+                  backend,
+                  resolveLinkUrl,
+                  nextHref,
+                ),
+                dataMarkdownSrc: nextHref,
+              }
+            : null,
+        );
+        editor.view.dispatch(tr);
+        return;
+      }
 
       if (!nextHref) {
         editor.commands.unsetLink();
@@ -593,7 +624,7 @@ export function EditorContextMenu({
         })
         .run();
     },
-    [backend, editor, linkPopoverState, resolveLinkUrl],
+    [backend, editor, interactionMode, linkPopoverState, resolveLinkUrl],
   );
 
   useEffect(() => {
@@ -987,6 +1018,7 @@ export function EditorContextMenu({
           <input
             ref={linkInputRef}
             value={linkDraft}
+            readOnly={interactionMode === "viewing"}
             onChange={(event) => setLinkDraft(event.target.value)}
             onBlur={(event) => {
               const nextFocused = event.relatedTarget as Node | null;
@@ -1045,20 +1077,23 @@ export function EditorContextMenu({
           >
             <ExternalLink className="size-5" />
           </button>
-          <button
-            type="button"
-            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/40 hover:text-rose-600 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 dark:focus-visible:ring-rose-800"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              editor?.commands.unsetLink();
-              closeLinkPopover();
-            }}
-            aria-label="Delete link"
-            data-testid="link-action-delete"
-            title="Delete link"
-          >
-            <Trash2 className="size-5" />
-          </button>
+          {interactionMode === "viewing" ? null : (
+            <button
+              type="button"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/40 hover:text-rose-600 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 dark:focus-visible:ring-rose-800"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                if (interactionMode === "suggesting") applyLink("");
+                else editor?.commands.unsetLink();
+                closeLinkPopover();
+              }}
+              aria-label="Delete link"
+              data-testid="link-action-delete"
+              title="Delete link"
+            >
+              <Trash2 className="size-5" />
+            </button>
+          )}
         </div>
       ) : null}
       {position ? (

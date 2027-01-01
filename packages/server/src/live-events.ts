@@ -62,9 +62,13 @@ export function serveLiveEvents(server: http.Server) {
   server.on("upgrade", (request, socket, head) => {
     socket.on("error", () => socket.destroy());
 
-    const { pathname } = new URL(request.url ?? "/", "http://localhost");
-    if (!LIVE_EVENT_PATHS.has(pathname)) return refuse(socket, 404);
+    // Any page can send this request, and an error here ends the server.
     if (!isSameOrigin(request)) return refuse(socket, 403);
+    if (!URL.canParse(request.url ?? "", "http://localhost")) {
+      return refuse(socket, 400);
+    }
+    const { pathname } = new URL(request.url ?? "", "http://localhost");
+    if (!LIVE_EVENT_PATHS.has(pathname)) return refuse(socket, 404);
 
     const { address, port } = server.address() as AddressInfo;
     const stream = http.get({

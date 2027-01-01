@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 import {
   appendInCodeEditor,
   codeEditor,
@@ -13,6 +13,7 @@ import {
   readProjectFile,
   removeMarkdownProject,
   richTextEditor,
+  selectRichText,
   writeProjectFile,
 } from "./helpers";
 
@@ -120,6 +121,193 @@ test.describe("stale writes", () => {
     logE2eEvent("stale-write.conflict-surfaced", {
       file: "conflict.md",
     });
+  });
+
+  test("keeps an agent's edit that arrives as the reviewer starts typing @smoke", async ({
+    page,
+  }) => {
+    const filePath = writeProjectFile(projectDir, "race.md", "# Plan\n");
+    await openMarkdownFile(page, filePath, "rich-text");
+    await expect(richTextEditor(page)).toContainText("Plan");
+
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let saves = 0;
+    await page.route("**/api/markdown-file?**", async (route) => {
+      if (route.request().method() === "PUT") saves += 1;
+      const response = await route.fetch();
+      await released;
+      await route.fulfill({ response });
+    });
+    const reloading = page.waitForRequest("**/api/markdown-file?**");
+    fs.writeFileSync(filePath, "# Plan\n\nThe agent's edit.\n");
+    await reloading;
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("ning");
+    release();
+
+    await expect(fileConflictNotice(page)).toBeVisible();
+    // Long enough for autosave to have run.
+    await page.waitForTimeout(1_000);
+    expect(saves).toBe(0);
+    await expect(richTextEditor(page)).toContainText("Planning");
+    expect(readProjectFile(projectDir, "race.md")).toContain(
+      "The agent's edit.",
+    );
+  });
+
+  for (const action of ["reply", "edit"]) {
+    test(`keeps a half-written comment ${action} when the agent changes the file @smoke`, async ({
+      page,
+    }) => {
+      const name = `writing-${action}.md`;
+      const plan = (day: string) =>
+        `# Plan\n\n{==Ship it==}{>>Too soon?<<}{#c1} on ${day}.\n`;
+      const filePath = writeProjectFile(projectDir, name, plan("Friday"));
+      await openMarkdownFile(page, filePath);
+      const rail = page.getByTestId("document-review-rail");
+      await richTextEditor(page).getByText("Ship it").click();
+      await rail.getByTestId(`comment-rail-c1-action-${action}`).click();
+      const box = rail.getByRole("textbox");
+      await box.fill("Not before Monday.");
+
+      fs.writeFileSync(filePath, plan("Tuesday"));
+      await expect(fileConflictNotice(page)).toBeVisible();
+      await expect(box).toHaveValue("Not before Monday.");
+
+      // The file's version can go without taking the comment with it.
+      await page.getByTestId("file-conflict-action-overwrite").click();
+      await expect(fileConflictNotice(page)).toHaveCount(0);
+      await expect(box).toHaveValue("Not before Monday.");
+      await box.press("ControlOrMeta+Enter");
+      await expect
+        .poll(() => readProjectFile(projectDir, name))
+        .toContain("Not before Monday.");
+    });
+  }
+
+  for (const width of [1280, 390]) {
+    test(`offers a half-written comment back before reloading at ${width}px`, async ({
+      page,
+      context,
+    }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await page.setViewportSize({ width, height: 844 });
+      const name = `reload-${width}.md`;
+      const plan = (day: string) => `# Plan\n\nShip it on ${day}.\n`;
+      const filePath = writeProjectFile(projectDir, name, plan("Friday"));
+      await openMarkdownFile(page, filePath);
+      await selectRichText(page, "Friday");
+      await page.getByTestId("selection-menu-action-comment").click();
+      const box = page
+        .getByTestId(
+          width === 390 ? "document-comment-fallback" : "document-review-rail",
+        )
+        .getByRole("textbox");
+      await box.fill("Not before Monday.");
+
+      fs.writeFileSync(filePath, plan("Tuesday"));
+      const notice = fileConflictNotice(page);
+      await expect(notice).toContainText("the comment you’re writing");
+      await expect(notice.getByRole("button").first()).toHaveText(
+        "Back to your comment",
+      );
+      const copy = notice.getByTestId("file-conflict-action-copy");
+      await expect(copy).toHaveText("Copy your comment");
+      await copy.click();
+      await expect(notice).toContainText("Copied");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        "Not before Monday.",
+      );
+      await notice.getByTestId("file-conflict-action-back").click();
+      await expect(box).toBeFocused();
+      await expect(box).toBeInViewport({ ratio: 1 });
+      await expect(box).toHaveValue("Not before Monday.");
+
+      const reload = notice.getByTestId("file-conflict-action-reload");
+      await expect(reload).toHaveText("Discard and reload");
+      await reload.click();
+      await expect(notice).toHaveCount(0);
+      await expect(box).toHaveCount(0);
+      await expect(richTextEditor(page)).toContainText("Tuesday");
+    });
+  }
+
+  test("says a reload also discards edits that couldn't be saved", async ({
+    page,
+  }) => {
+    await muteLiveEvents(page);
+    await page.setViewportSize({ width: 768, height: 844 });
+    const filePath = writeProjectFile(
+      projectDir,
+      "edits.md",
+      "# Plan\n\nShip it on Friday.\n",
+    );
+    await openMarkdownFile(page, filePath);
+    await expect(richTextEditor(page)).toContainText("Friday");
+    fs.writeFileSync(filePath, "# Plan\n\nShip it on Tuesday.\n");
+    await richTextEditor(page).getByText("Ship it").click();
+    await page.keyboard.type("soon");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName(
+      "Save conflict",
+    );
+
+    const { x, y } = await selectRichText(page, "Plan");
+    await page.mouse.click(x, y, { button: "right" });
+    await page
+      .getByTestId("editor-context-menu-action-suggest-replacement")
+      .click();
+    await page
+      .getByTestId("document-comment-fallback")
+      .getByRole("textbox")
+      .fill("Launch plan");
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText(
+      "discards your edits and the suggestion you’re writing. Copy the suggestion first.",
+    );
+    await expect(notice.getByTestId("file-conflict-action-copy")).toHaveText(
+      "Copy your suggestion",
+    );
+  });
+
+  test("leaves the reviewer's choice alone when the event stream reconnects", async ({
+    page,
+  }) => {
+    const connections: WebSocketRoute[] = [];
+    const reportVersion = (version: string) =>
+      connections.at(-1)?.send(
+        JSON.stringify({
+          event: "change",
+          data: JSON.stringify({ path: "choice.md", exists: true, version }),
+        }),
+      );
+    await page.routeWebSocket(/\/api\/markdown-file\/events/, (socket) => {
+      connections.push(socket);
+    });
+    const filePath = writeProjectFile(projectDir, "choice.md", "# Plan\n");
+    await openMarkdownFile(page, filePath, "code");
+    await expect(codeEditor(page)).toContainText("Plan");
+    fs.writeFileSync(filePath, "# Plan\n\nExternal.\n");
+    await appendInCodeEditor(page, "\nLocal.\n");
+    const status = documentSaveStatus(page);
+    await expect(status).toHaveAccessibleName("Save conflict");
+
+    reportVersion("newer");
+    await page.waitForTimeout(200);
+    await expect(status).toHaveAccessibleName("Save conflict");
+
+    await page.getByTestId("file-conflict-action-keep-editing").click();
+    await expect(status).toHaveAccessibleName("Autosave paused");
+    expect(connections).toHaveLength(1);
+    await connections[0].close();
+    await expect.poll(() => connections.length).toBe(2);
+    reportVersion("newer");
+    await page.waitForTimeout(200);
+    await expect(status).toHaveAccessibleName("Autosave paused");
+    await expect(codeEditor(page)).toContainText("Local.");
   });
 
   test("overwrite after conflict marks the current draft saved", async ({

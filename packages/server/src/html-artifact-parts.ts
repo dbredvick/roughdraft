@@ -33,18 +33,24 @@ const collapsingDeclaration =
  * of normal or nowrap (or a collapsing white-space-collapse, or
  * xml:space="default"). Anything else, a var(), inherit, a value Roughdraft
  * doesn't know, a script that touches the property, a linked or imported
- * stylesheet, means whitespace may show somewhere, so all of it counts.
+ * stylesheet, a script from another file (which can bring its own CSS), means whitespace may show somewhere, so all of it counts.
  * This reads the raw text, so a mention in a template, an event handler or
  * a comment counts too.
  */
 function sourceVouchesForCollapsing(html: string, elements: Element[]) {
   if (/@import/i.test(html)) return false;
-  const linksStylesheet = elements.some(
+  const bringsOtherCss = elements.some(
     (el) =>
-      el.tagName === "link" &&
-      attribute(el, "rel").toLowerCase().split(/\s+/).includes("stylesheet"),
+      (el.tagName === "link" &&
+        attribute(el, "rel")
+          .toLowerCase()
+          .split(/\s+/)
+          .includes("stylesheet")) ||
+      // In SVG a script names its file with href or xlink:href.
+      (el.tagName === "script" &&
+        ["src", "href"].some((name) => attribute(el, name))),
   );
-  if (linksStylesheet) return false;
+  if (bringsOtherCss) return false;
   return whitespaceMentions.every((mention) =>
     [...html.matchAll(mention)].every(({ index }) => {
       collapsingDeclaration.lastIndex = index;

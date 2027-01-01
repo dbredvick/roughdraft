@@ -68,7 +68,10 @@ export function getVisibleAnchorRect(anchor: HTMLElement): DOMRect {
   let visible = anchor;
   let closed = anchor.closest<HTMLElement>(closedDetails);
   while (closed) {
-    visible = closed;
+    // The heading stays in view when its block is closed.
+    const heading = visible.closest("[data-markdown-details-source]");
+    if (heading?.closest("[data-markdown-details]") !== closed)
+      visible = closed;
     closed = closed.parentElement?.closest<HTMLElement>(closedDetails) ?? null;
   }
   return visible.getBoundingClientRect();

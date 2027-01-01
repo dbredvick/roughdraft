@@ -65,6 +65,7 @@ import {
   type StorageBackend,
 } from "./storage";
 import { UpdateNotice } from "./UpdateNotice";
+import type { UnsavedText } from "./unsaved-text";
 import { fetchUpdateStatus, type UpdateStatus } from "./update-status";
 
 export type DocumentDiskChangeState =
@@ -1521,8 +1522,11 @@ export function App() {
   );
   const backendRef = useRef<StorageBackend | null>(null);
   const documentPageRef = useRef<Page | null>(null);
+  const documentDiskChangeStateRef = useRef<DocumentDiskChangeState>("clean");
   const activeDocumentPathRef = useRef<string | null>(activeDocumentPath);
   const documentDirtyRef = useRef(false);
+  // A comment that's being written isn't in the document, so it isn't dirty.
+  const hasUnsavedTextRef = useRef(false);
   const documentSaveStateRef = useRef<DocumentSaveState>("saved");
   const documentDraftContentRef = useRef<string | null>(null);
   const latestSaveRef = useRef<Promise<void>>(Promise.resolve());
@@ -1530,6 +1534,7 @@ export function App() {
 
   backendRef.current = backend;
   documentPageRef.current = documentPage;
+  documentDiskChangeStateRef.current = documentDiskChangeState;
   activeDocumentPathRef.current = activeDocumentPath;
   documentSaveStateRef.current = documentSaveState;
 
@@ -1760,6 +1765,13 @@ export function App() {
     documentDirtyRef.current = isDirty;
   }, []);
 
+  const handleUnsavedTextChange = useCallback(
+    (unsavedText: UnsavedText | null) => {
+      hasUnsavedTextRef.current = unsavedText !== null;
+    },
+    [],
+  );
+
   const handleDocumentSaveStateChange = useCallback(
     (state: DocumentSaveState) => {
       documentSaveStateRef.current = state;
@@ -1777,7 +1789,7 @@ export function App() {
       if (
         !shouldWarnBeforeUnload({
           activeDocumentPath: activeDocumentPathRef.current,
-          isDirty: documentDirtyRef.current,
+          isDirty: documentDirtyRef.current || hasUnsavedTextRef.current,
           saveState: documentSaveStateRef.current,
           diskChangeState: documentDiskChangeState,
         })
@@ -1859,51 +1871,71 @@ export function App() {
     }
 
     let disposed = false;
+    // A conflict is already about this file having changed, and has more to say.
+    const markChanged = () =>
+      setDocumentDiskChangeState((current) =>
+        current === "conflict" ? current : "changed",
+      );
+    const reload = async () => {
+      const currentBackend = backendRef.current;
+      const currentPath = activeDocumentPathRef.current;
+      if (!currentBackend || !currentPath || disposed) return;
+
+      const openDocument = documentPageRef.current;
+      const nextDocument = await currentBackend.getMarkdownFile(currentPath);
+      if (disposed) return;
+      // Something newer may have been saved or loaded in the meantime.
+      if (documentPageRef.current !== openDocument) {
+        await latestSaveRef.current;
+        await reload();
+        return;
+      }
+      if (
+        nextDocument.version &&
+        nextDocument.version === openDocument?.version
+      )
+        return;
+      // Typing that began while the file was being read is based on the old
+      // text. Taking the new version now would let its save replace the change,
+      // and would close a comment that's still being written.
+      if (documentDirtyRef.current || hasUnsavedTextRef.current) {
+        markChanged();
+        return;
+      }
+      applyDocumentPage(nextDocument);
+      setDocumentDiskChangeState("clean");
+    };
     const stopWatching = backend.watchMarkdownFile(
       activeDocumentPath,
       async (event) => {
         // The file watcher can report a save before the save itself answers.
         await latestSaveRef.current;
         if (disposed || event.path !== activeDocumentPath) return;
-
-        const currentDocument = documentPageRef.current;
         if (
           event.version &&
-          (currentDocument?.version === event.version ||
+          (documentPageRef.current?.version === event.version ||
             savedVersionsRef.current.has(event.version))
         ) {
           return;
         }
 
         if (!event.exists) {
-          setDocumentDiskChangeState("changed");
+          markChanged();
           return;
         }
 
-        if (documentDiskChangeState === "paused") {
-          return;
-        }
+        if (documentDiskChangeStateRef.current === "paused") return;
 
         if (documentDirtyRef.current) {
-          setDocumentDiskChangeState("changed");
+          markChanged();
           return;
         }
 
-        void (async () => {
-          const currentBackend = backendRef.current;
-          const currentPath = activeDocumentPathRef.current;
-          if (!currentBackend || !currentPath || disposed) return;
-
-          try {
-            const nextDocument =
-              await currentBackend.getMarkdownFile(currentPath);
-            if (disposed) return;
-            applyDocumentPage(nextDocument);
-            setDocumentDiskChangeState("clean");
-          } catch (error) {
-            console.error("Failed to reload changed markdown file:", error);
-          }
-        })();
+        try {
+          await reload();
+        } catch (error) {
+          console.error("Failed to reload changed markdown file:", error);
+        }
       },
     );
 
@@ -1911,7 +1943,7 @@ export function App() {
       disposed = true;
       stopWatching();
     };
-  }, [activeDocumentPath, applyDocumentPage, backend, documentDiskChangeState]);
+  }, [activeDocumentPath, applyDocumentPage, backend]);
 
   const handleDocumentEditorViewModeChange = useCallback(
     (nextMode: DocumentEditorViewMode) => {
@@ -2001,6 +2033,7 @@ export function App() {
         onSaveDocument={handleSaveDocument}
         onDocumentSaveStateChange={handleDocumentSaveStateChange}
         onDocumentDirtyStateChange={handleDocumentDirtyStateChange}
+        onUnsavedTextChange={handleUnsavedTextChange}
         onDocumentLocalContentChange={handleDocumentLocalContentChange}
         documentDiskChangeState={documentDiskChangeState}
         documentForceResetKey={documentForceResetKey}

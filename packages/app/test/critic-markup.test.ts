@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { Editor, type JSONContent } from "@tiptap/core";
 import {
+  buildCommentThreads,
+  type CriticComment,
   createCriticChange,
   createCriticComment,
   createNextCommentId,
@@ -10,6 +12,7 @@ import {
   criticMarkdownToEditorState,
   criticMarkdownToRenderedHtml,
   editorStateToCriticMarkdown,
+  flattenCommentThreads,
   getCommentDescendantIds,
   getResolution,
   isResolved,
@@ -1081,13 +1084,92 @@ const command = "roughdraft open";
   });
 
   it("allocates simple document-local suggestion ids", () => {
-    expect(
-      createNextChangeId([
-        { changeId: "s2" },
-        { changeId: "suggestion-1" },
-        { changeId: "s7" },
-      ]),
-    ).toBe("s8");
+    expect(createNextChangeId(["s2", "suggestion-1", "s7"])).toBe("s8");
+  });
+
+  it("allocates a new id after one too large for a number", () => {
+    expect(createNextCommentId([{ id: "c9007199254740992" }])).toBe(
+      "c9007199254740993",
+    );
+    expect(createNextChangeId(["s9007199254740992"])).toBe("s9007199254740993");
+  });
+
+  describe("when only some feedback has an id", () => {
+    const details = 'by="user" at="2024-01-15T10:30:00.000Z"';
+
+    it("gives a suggestion without one an id that isn't used further on", () => {
+      const { changes } = criticMarkdownToRenderedHtml(
+        `{++a++} {++b++}{id="s1" ${details}}\n\n{--c--}{id="s3" with="s2" ${details}}\n`,
+      );
+
+      expect([...changes.keys()]).toEqual(["s4", "s1", "s3"]);
+    });
+
+    it("gives a comment without one an id that isn't used further on", () => {
+      const { comments } = criticMarkdownToEditorState(
+        `{==a==}{>>First<<} {==b==}{>>Second<<}{id="c1" ${details}}\n\n{==c==}{>>Third<<}{#c2}\n\n---\ncomments:\n  c2: { by: user, at: "2024-01-15T10:30:00.000Z" }\n  c3: { body: Fourth, by: user, at: "2024-01-15T10:30:00.000Z", re: c2 }\n`,
+      );
+
+      expect(
+        [...comments.values()].map(({ id, content }) => [id, content]),
+      ).toEqual([
+        ["c4", "First"],
+        ["c1", "Second"],
+        ["c2", "Third"],
+        ["c3", "Fourth"],
+      ]);
+    });
+  });
+
+  it("decides on suggestions with an empty `with` one at a time", () => {
+    const details = 'by="user" at="2024-01-15T10:30:00.000Z" with=""';
+    const { doc } = criticMarkdownToEditorState(
+      `Add {++one++}{id="s1" ${details}} or {++two++}{id="s2" ${details}}.\n`,
+    );
+    const editor = new Editor({
+      extensions: createEditorExtensions(""),
+      content: doc,
+    });
+
+    editor.commands.rejectCriticChange("s1");
+
+    expect(editor.getText()).toBe("Add  or two.");
+    editor.destroy();
+  });
+
+  it("keeps a comment whole when it quotes review markup", () => {
+    const input =
+      'Say {==hi==}{>>Why?<<}{id="c1" by="user" at="2024-01-15T10:30:00.000Z"} now.\n';
+    const content = "Write {==a==}{>>b<<} or {++c++}, not &lt;<}.";
+    const { doc, comments } = criticMarkdownToEditorState(input);
+    comments.set("c1", { ...createCriticComment(comments.get("c1")), content });
+
+    const saved = editorStateToCriticMarkdown(doc, comments);
+    const reopened = criticMarkdownToEditorState(saved);
+
+    expect(reopened.comments.get("c1")).toMatchObject({ id: "c1", content });
+    expect(reopened.doc).toEqual(doc);
+    expect(extractRoughdraftReviewIndex(saved).items).toMatchObject([
+      { id: "c1", text: content },
+    ]);
+  });
+
+  describe("comment threads that can't be a tree", () => {
+    const thread = (id: string, parentCommentId: string | null) =>
+      createCriticComment({ id, parentCommentId, content: id });
+    const shown = (comments: CriticComment[]) =>
+      flattenCommentThreads(buildCommentThreads(comments));
+
+    it("shows each comment once when a reply has the id of its thread", () => {
+      const comments = [thread("x", null), thread("y", "x"), thread("x", "y")];
+      expect(shown(comments)).toEqual(comments);
+    });
+
+    it("shows comments that reply to each other", () => {
+      const comments = [thread("a", "b"), thread("b", "a"), thread("c", null)];
+      expect(new Set(shown(comments))).toEqual(new Set(comments));
+      expect(shown(comments)).toHaveLength(3);
+    });
   });
 
   it("round-trips an insertion suggestion with metadata", () => {
@@ -1669,6 +1751,16 @@ comments:
         `<details>\n<summary>One</summary>\n\n${gone}\n\n</details>\n\nThree\n`,
         "<details>\n<summary>One</summary>\n\n</details>\n\nThree\n",
       ],
+      [
+        "the words beside an authored space but not the space",
+        `One\n\n&nbsp;${gone}\n\nThree\n`,
+        "One\n\n&nbsp;\n\nThree\n",
+      ],
+      [
+        "the words beside a suggested space but not that suggestion",
+        `One\n\n${gone}{++&nbsp;++}${details.replace("s1", "s2")}\n\nThree\n`,
+        `One\n\n{++&nbsp;++}${details.replace("s1", "s2")}\n\nThree\n`,
+      ],
       ["the only item in the document", `- ${gone}\n`, "\n"],
       ["the only paragraph in the document", `${gone}\n`, "\n"],
     ])("removes %s when a deletion is accepted", (_name, source, expected) => {
@@ -1689,6 +1781,22 @@ comments:
       expect(result.shown).toEqual(result.reopenedBlocks);
       expect(result.undone).toBe(source);
     });
+  });
+
+  it("keeps a word joiner the author typed when its suggestion is accepted", () => {
+    const { doc } = criticMarkdownToEditorState(
+      'One\n\n{++\u2060Keep 10\u2060km whole++}{id="s1" by="user" at="2024-01-15T10:30:00.000Z"}\n',
+    );
+    const editor = new Editor({
+      extensions: createEditorExtensions(""),
+      content: doc,
+    });
+
+    editor.commands.acceptCriticChange("s1");
+
+    // The one that starts the paragraph is how the editor marked a new one.
+    expect(editor.getText()).toBe("One\n\nKeep 10\u2060km whole");
+    editor.destroy();
   });
 
   it("accepts and rejects substitution suggestions", () => {
@@ -1724,7 +1832,7 @@ comments:
   it("creates critic change attrs with document-local metadata", () => {
     expect(
       createCriticChange("addition", undefined, {
-        existingChanges: [{ changeId: "s1" }],
+        usedIds: ["s1"],
       }),
     ).toMatchObject({
       kind: "addition",
