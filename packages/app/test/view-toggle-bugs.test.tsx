@@ -631,7 +631,7 @@ describe("saving/saved status indicator (issue 2 fix)", () => {
     await renderWorkspace({ documentDiskChangeState: "conflict" });
 
     expect(container.textContent).toContain("Save conflict");
-    expect(container.textContent).toContain("This file changed on disk");
+    expect(container.textContent).toContain("in the same place");
     expect(
       getByTestId(container, "document-save-status").getAttribute("aria-label"),
     ).toBe("Save conflict");

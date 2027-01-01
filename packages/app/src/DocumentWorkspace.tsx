@@ -80,7 +80,7 @@ const conflictNoticeCopy: Record<
   },
   conflict: {
     title: "Save conflict",
-    body: "This file changed on disk while you have unsaved edits. Autosave is paused so your draft will not overwrite those changes.",
+    body: "The file changed in the same place as your unsaved edits. Autosave is paused until you choose which version to keep.",
   },
   paused: {
     title: "Autosave paused",
@@ -301,7 +301,8 @@ interface DocumentWorkspaceProps {
   documentFilenameLabel: string;
   documentEditorViewMode: DocumentEditorViewMode;
   onDocumentEditorViewModeChange: (mode: DocumentEditorViewMode) => void;
-  onSaveDocument: (id: string, content: string) => Promise<void>;
+  onSaveDocument: (id: string, content: string) => Promise<string | undefined>;
+  onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
   onDocumentSaveStateChange: (state: DocumentSaveState) => void;
   onDocumentDirtyStateChange: (isDirty: boolean) => void;
   onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
@@ -325,6 +326,7 @@ export function DocumentWorkspace({
   documentEditorViewMode,
   onDocumentEditorViewModeChange,
   onSaveDocument,
+  onSaveControllerChange,
   onDocumentSaveStateChange,
   onDocumentDirtyStateChange,
   onUnsavedTextChange,
@@ -347,6 +349,13 @@ export function DocumentWorkspace({
     useState(false);
   const copiedFileActionTimeoutRef = useRef<number | null>(null);
   const saveControllerRef = useRef<DocumentSaveController | null>(null);
+  const handleSaveControllerChange = useCallback(
+    (controller: DocumentSaveController | null) => {
+      saveControllerRef.current = controller;
+      onSaveControllerChange?.(controller);
+    },
+    [onSaveControllerChange],
+  );
   const documentChangeTrackingReadyRef = useRef(false);
   const [unsavedText, setUnsavedText] = useState<UnsavedText | null>(null);
   const [unsavedTextCopied, setUnsavedTextCopied] = useState(false);
@@ -526,6 +535,9 @@ export function DocumentWorkspace({
     activeDocumentInteractionMode?.Icon ?? PencilLine;
   // A save the conflict turned away leaves "error", not "unsaved".
   const hasUnsavedEdits = saveState !== "saved";
+  const unsavedLabel = hasUnsavedEdits
+    ? "changes"
+    : (unsavedText?.kind ?? "changes");
   const conflictNotice =
     documentDiskChangeState === "clean"
       ? null
@@ -540,7 +552,7 @@ export function DocumentWorkspace({
     <div
       className={cn(
         "min-h-0 flex-1 overflow-y-auto px-8 pb-8 sm:px-12",
-        conflictNotice ? "pt-40 sm:pt-32" : "pt-10",
+        conflictNotice ? "pt-52 sm:pt-32" : "pt-10",
       )}
     >
       <RemoteSessionBanner backend={backend} />
@@ -583,12 +595,7 @@ export function DocumentWorkspace({
           data-testid="file-conflict-notice"
           role="status"
           aria-label="File conflict"
-          className={cn(
-            "fixed top-3 left-1/2 z-50 flex w-[min(calc(100vw-1rem),52rem)] -translate-x-1/2 flex-col rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4",
-            unsavedText
-              ? "gap-2"
-              : "gap-3 sm:flex-row sm:items-center sm:justify-between",
-          )}
+          className="fixed top-3 left-1/2 z-50 flex w-[min(calc(100vw-1rem),52rem)] -translate-x-1/2 flex-col gap-2 rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
@@ -602,7 +609,7 @@ export function DocumentWorkspace({
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
                 {unsavedText
                   ? hasUnsavedEdits
-                    ? `Reloading uses the newer version and discards your edits and the ${unsavedText.kind} you’re writing. Copy the ${unsavedText.kind} first.`
+                    ? `Reloading uses the newer version and discards your edits and the ${unsavedText.kind} you’re writing, so copy them first.`
                     : `Reloading uses the newer version and discards the ${unsavedText.kind} you’re writing, so copy it first.`
                   : conflictNotice.body}
               </div>
@@ -610,43 +617,45 @@ export function DocumentWorkspace({
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
             {unsavedText ? (
-              <>
-                <Button
-                  type="button"
-                  data-testid="file-conflict-action-back"
-                  variant="ghost"
-                  size="sm"
-                  className={conflictActionClass}
-                  onClick={unsavedText.reveal}
-                >
-                  <PencilLine className="size-3.5" />
-                  Back to your {unsavedText.kind}
-                </Button>
-                <Button
-                  type="button"
-                  data-testid="file-conflict-action-copy"
-                  variant="ghost"
-                  size="sm"
-                  className={conflictActionClass}
-                  onClick={async () => {
-                    try {
-                      await writePlainTextToClipboard(unsavedText.getText());
-                      setUnsavedTextCopied(true);
-                    } catch (error) {
-                      console.error("Failed to copy unsaved text:", error);
-                    }
-                  }}
-                >
-                  {unsavedTextCopied ? (
-                    <Check className="size-3.5" />
-                  ) : (
-                    <Copy className="size-3.5" />
-                  )}
-                  {unsavedTextCopied
-                    ? "Copied"
-                    : `Copy your ${unsavedText.kind}`}
-                </Button>
-              </>
+              <Button
+                type="button"
+                data-testid="file-conflict-action-back"
+                variant="ghost"
+                size="sm"
+                className={conflictActionClass}
+                onClick={unsavedText.reveal}
+              >
+                <PencilLine className="size-3.5" />
+                Back to your {unsavedText.kind}
+              </Button>
+            ) : null}
+            {unsavedText || hasUnsavedEdits ? (
+              <Button
+                type="button"
+                data-testid="file-conflict-action-copy"
+                variant="ghost"
+                size="sm"
+                className={conflictActionClass}
+                onClick={async () => {
+                  const text = hasUnsavedEdits
+                    ? saveControllerRef.current?.getUnsavedEdits()
+                    : unsavedText?.getText();
+                  if (!text) return;
+                  try {
+                    await writePlainTextToClipboard(text);
+                    setUnsavedTextCopied(true);
+                  } catch (error) {
+                    console.error("Failed to copy unsaved text:", error);
+                  }
+                }}
+              >
+                {unsavedTextCopied ? (
+                  <Check className="size-3.5" />
+                ) : (
+                  <Copy className="size-3.5" />
+                )}
+                {unsavedTextCopied ? "Copied" : `Copy your ${unsavedLabel}`}
+              </Button>
             ) : null}
             <Button
               type="button"
@@ -907,9 +916,7 @@ export function DocumentWorkspace({
               onDirtyStateChange={handleDocumentDirtyStateChange}
               onUnsavedTextChange={handleUnsavedTextChange}
               onLocalContentChange={onDocumentLocalContentChange}
-              onSaveControllerChange={(controller) => {
-                saveControllerRef.current = controller;
-              }}
+              onSaveControllerChange={handleSaveControllerChange}
               onPauseAutosave={onKeepEditingWithoutAutosave}
               saveBlocked={documentDiskChangeState !== "clean"}
               forceResetKey={documentForceResetKey}

@@ -55,7 +55,7 @@ import {
 import { HtmlArtifactWorkspace } from "./html-artifact/HtmlArtifactWorkspace";
 import { cn } from "./lib/utils";
 import { openLiveEvents } from "./live-events";
-import type { DocumentSaveState } from "./PageCard";
+import type { DocumentSaveController, DocumentSaveState } from "./PageCard";
 import { PreviewBackend } from "./preview-backend";
 import { RoughdraftFormatDemo } from "./RoughdraftFormatDemo";
 import {
@@ -1448,6 +1448,7 @@ export function PreviewPage() {
         content,
       );
       setPreviewPage(savedPage);
+      return savedPage.content;
     },
     [backend],
   );
@@ -1531,6 +1532,7 @@ export function App() {
   const documentDraftContentRef = useRef<string | null>(null);
   const latestSaveRef = useRef<Promise<void>>(Promise.resolve());
   const savedVersionsRef = useRef(new Set<string>());
+  const saveControllerRef = useRef<DocumentSaveController | null>(null);
 
   backendRef.current = backend;
   documentPageRef.current = documentPage;
@@ -1710,29 +1712,59 @@ export function App() {
     requestedPathState.rawPath,
   ]);
 
+  /**
+   * Opens a newer version of the file with the reviewer's unsaved work in it.
+   * Returns the Markdown of both, or null if they changed the same passage.
+   */
+  const mergeDocumentPage = useCallback(
+    (nextDocument: Page) => {
+      const merged =
+        saveControllerRef.current?.mergeFile(nextDocument.content) ?? null;
+      if (merged === null) return null;
+      applyDocumentPage(nextDocument);
+      setDocumentDiskChangeState("clean");
+      return merged;
+    },
+    [applyDocumentPage],
+  );
+
   // Every write to the open file goes through here, one at a time, so each one
   // starts from the version the last one produced. The file watcher waits for
   // the latest write, and can then tell this page's versions from anyone else's.
+  // Resolves with what was written, which can include someone else's edit.
   const writeDocument = useCallback(
-    (content: string, { overwrite = false } = {}) => {
+    (requestedContent: string, { overwrite = false } = {}) => {
       const write = latestSaveRef.current.then(async () => {
+        let content = requestedContent;
         const currentBackend = backendRef.current;
         const currentPath = activeDocumentPathRef.current;
-        const currentDocument = documentPageRef.current;
+        let currentDocument = documentPageRef.current;
         if (!currentBackend || !currentPath || !currentDocument) return;
 
         let savedDocument: Page | undefined;
-        try {
-          savedDocument = await currentBackend.saveMarkdownFile(
-            currentPath,
-            content,
-            overwrite ? undefined : currentDocument.version,
-          );
-        } catch (error) {
-          if (error instanceof MarkdownFileConflictError) {
-            setDocumentDiskChangeState("conflict");
+        for (;;) {
+          try {
+            savedDocument = await currentBackend.saveMarkdownFile(
+              currentPath,
+              content,
+              overwrite ? undefined : currentDocument.version,
+            );
+            break;
+          } catch (error) {
+            if (!(error instanceof MarkdownFileConflictError)) throw error;
+            const { current } = error;
+            const merged =
+              current.version !== currentDocument.version &&
+              documentPageRef.current === currentDocument
+                ? mergeDocumentPage(current)
+                : null;
+            if (merged === null) {
+              setDocumentDiskChangeState("conflict");
+              throw error;
+            }
+            content = merged;
+            currentDocument = current;
           }
-          throw error;
         }
         if (savedDocument?.version) {
           savedVersionsRef.current.add(savedDocument.version);
@@ -1749,16 +1781,27 @@ export function App() {
           savedDocument ?? { ...currentDocument, content, title },
         );
         setDocumentDiskChangeState("clean");
+        return content;
       });
-      latestSaveRef.current = write.catch(() => {});
+      latestSaveRef.current = write.then(
+        () => {},
+        () => {},
+      );
       return write;
     },
-    [applyDocumentPage],
+    [applyDocumentPage, mergeDocumentPage],
   );
 
   const handleSaveDocument = useCallback(
     (_id: string, content: string) => writeDocument(content),
     [writeDocument],
+  );
+
+  const handleSaveControllerChange = useCallback(
+    (controller: DocumentSaveController | null) => {
+      saveControllerRef.current = controller;
+    },
+    [],
   );
 
   const handleDocumentDirtyStateChange = useCallback((isDirty: boolean) => {
@@ -1882,22 +1925,29 @@ export function App() {
       if (!currentBackend || !currentPath || disposed) return;
 
       const openDocument = documentPageRef.current;
+      const latestSave = latestSaveRef.current;
       const nextDocument = await currentBackend.getMarkdownFile(currentPath);
       if (disposed) return;
-      // Something newer may have been saved or loaded in the meantime.
-      if (documentPageRef.current !== openDocument) {
+      // Something newer may have been saved or loaded in the meantime, or is
+      // still on its way to the file.
+      if (
+        documentPageRef.current !== openDocument ||
+        latestSaveRef.current !== latestSave
+      ) {
         await latestSaveRef.current;
         await reload();
         return;
       }
+      if (documentDiskChangeStateRef.current === "paused") return;
       if (
         nextDocument.version &&
-        nextDocument.version === openDocument?.version
+        nextDocument.version === openDocument?.version &&
+        documentDiskChangeStateRef.current === "clean"
       )
         return;
-      // Typing that began while the file was being read is based on the old
-      // text. Taking the new version now would let its save replace the change,
-      // and would close a comment that's still being written.
+      if (mergeDocumentPage(nextDocument) !== null) return;
+      // Taking the new version now would close a comment that's still being
+      // written, or let the next save replace the change.
       if (documentDirtyRef.current || hasUnsavedTextRef.current) {
         markChanged();
         return;
@@ -1926,11 +1976,6 @@ export function App() {
 
         if (documentDiskChangeStateRef.current === "paused") return;
 
-        if (documentDirtyRef.current) {
-          markChanged();
-          return;
-        }
-
         try {
           await reload();
         } catch (error) {
@@ -1943,7 +1988,7 @@ export function App() {
       disposed = true;
       stopWatching();
     };
-  }, [activeDocumentPath, applyDocumentPage, backend]);
+  }, [activeDocumentPath, applyDocumentPage, backend, mergeDocumentPage]);
 
   const handleDocumentEditorViewModeChange = useCallback(
     (nextMode: DocumentEditorViewMode) => {
@@ -2031,6 +2076,7 @@ export function App() {
         documentEditorViewMode={documentEditorViewMode}
         onDocumentEditorViewModeChange={handleDocumentEditorViewModeChange}
         onSaveDocument={handleSaveDocument}
+        onSaveControllerChange={handleSaveControllerChange}
         onDocumentSaveStateChange={handleDocumentSaveStateChange}
         onDocumentDirtyStateChange={handleDocumentDirtyStateChange}
         onUnsavedTextChange={handleUnsavedTextChange}
