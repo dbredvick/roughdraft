@@ -16,6 +16,15 @@ import type { DocumentEditorViewMode } from "./app-navigation";
 import { RemoteSessionBanner } from "./components/RemoteSessionBanner";
 import { Button } from "./components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "./components/ui/dialog";
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -90,6 +99,76 @@ const conflictNoticeCopy: Record<
 
 const conflictActionClass =
   "h-8 rounded-[7px] bg-white/55 dark:bg-white/10 px-2 text-xs text-amber-950 dark:text-amber-100 hover:bg-white dark:hover:bg-white/20";
+
+/** The choice to start with, which is never one that loses something. */
+const conflictLeadActionClass =
+  "h-8 rounded-[7px] bg-amber-900 dark:bg-amber-600 px-2 text-xs text-white hover:bg-amber-800 hover:text-white dark:hover:bg-amber-500";
+
+/** Overwriting loses what someone else wrote, so it takes a second step. */
+function OverwriteFileAction({
+  filename,
+  onOverwrite,
+}: {
+  filename: string;
+  onOverwrite: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger
+        render={
+          <Button
+            type="button"
+            data-testid="file-conflict-action-overwrite"
+            variant="ghost"
+            size="sm"
+            className={conflictActionClass}
+          />
+        }
+      >
+        <Upload className="size-3.5" />
+        Overwrite disk file…
+      </DialogTrigger>
+      <DialogContent
+        data-testid="overwrite-confirm"
+        initialFocus={cancelButton}
+        showCloseButton={false}
+        className="max-w-md"
+      >
+        <DialogHeader>
+          <DialogTitle>Overwrite the newer file?</DialogTitle>
+          <DialogDescription className="break-words">
+            <strong>{filename}</strong> has changes that aren’t in your version.
+            Overwriting replaces the whole file with yours, and those changes
+            are lost.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            variant="ghost"
+            size="lg"
+            data-testid="overwrite-confirm-overwrite"
+            onClick={() => {
+              setOpen(false);
+              onOverwrite();
+            }}
+          >
+            Overwrite file
+          </Button>
+          <Button
+            size="lg"
+            ref={cancelButton}
+            data-testid="overwrite-confirm-cancel"
+            onClick={() => setOpen(false)}
+          >
+            Cancel
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 const fileCopyMenuOptions = [
   { action: "path", label: "Path" },
@@ -622,7 +701,7 @@ export function DocumentWorkspace({
                 data-testid="file-conflict-action-back"
                 variant="ghost"
                 size="sm"
-                className={conflictActionClass}
+                className={conflictLeadActionClass}
                 onClick={unsavedText.reveal}
               >
                 <PencilLine className="size-3.5" />
@@ -635,7 +714,9 @@ export function DocumentWorkspace({
                 data-testid="file-conflict-action-copy"
                 variant="ghost"
                 size="sm"
-                className={conflictActionClass}
+                className={
+                  unsavedText ? conflictActionClass : conflictLeadActionClass
+                }
                 onClick={async () => {
                   const text = hasUnsavedEdits
                     ? saveControllerRef.current?.getUnsavedEdits()
@@ -681,20 +762,13 @@ export function DocumentWorkspace({
                 Keep editing with autosave paused
               </Button>
             ) : null}
-            <Button
-              type="button"
-              data-testid="file-conflict-action-overwrite"
-              variant="ghost"
-              size="sm"
-              className="h-8 rounded-[7px] bg-amber-900 dark:bg-amber-600 px-2 text-xs text-white hover:bg-amber-800 dark:hover:bg-amber-500"
-              onClick={() => {
+            <OverwriteFileAction
+              filename={documentFilenameLabel}
+              onOverwrite={() => {
                 saveControllerRef.current?.getMarkdown();
                 void onOverwriteDocumentOnDisk();
               }}
-            >
-              <Upload className="size-3.5" />
-              Overwrite disk file
-            </Button>
+            />
           </div>
         </div>
       ) : null}

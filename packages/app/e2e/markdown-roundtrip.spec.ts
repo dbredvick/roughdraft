@@ -8,6 +8,7 @@ import {
   logE2eEvent,
   muteLiveEvents,
   openMarkdownFile,
+  overwriteDiskFile,
   readProjectFile,
   removeMarkdownProject,
   richTextEditor,
@@ -388,7 +389,7 @@ test.describe("markdown round-trips", () => {
     expect(writes).toHaveLength(1);
     expect(readProjectFile(projectDir, "queued.md")).toBe("# External\n");
 
-    await page.getByTestId("file-conflict-action-overwrite").click();
+    await overwriteDiskFile(page);
     await expect
       .poll(() => readProjectFile(projectDir, "queued.md"))
       .toContain("{++firstlast++}");

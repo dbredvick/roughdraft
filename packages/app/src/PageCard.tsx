@@ -67,7 +67,7 @@ import {
   mergeReview,
   reopenThread,
   updateDocument,
-  withoutComments,
+  withoutUnsubmitted,
 } from "./merge-review";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
@@ -127,7 +127,16 @@ export interface DocumentSaveController {
 
 /** What the rich text editor can do that its Markdown alone can't. */
 interface RichTextMerger {
-  merge: (base: string, next: string) => { serialize: () => string } | null;
+  /**
+   * Merges `next` into the open document. `own` is the unsaved Markdown, or
+   * null if only boxes hold unsaved text. Resolves with the Markdown that the
+   * document now starts from, and with what it is once the edits are written.
+   */
+  merge: (
+    base: string,
+    next: string,
+    own: string | null,
+  ) => { source: string; markdown: string } | null;
   getOwnText: (base: string) => string;
 }
 
@@ -1997,32 +2006,40 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     };
   };
 
-  const mergeFile: RichTextMerger["merge"] = (base, next) => {
+  const mergeFile: RichTextMerger["merge"] = (base, next, own) => {
     const currentEditor = editorRef.current;
     if (!currentEditor) return null;
 
-    const before = readReview(base, currentEditor);
-    const file = readReview(next, currentEditor);
-    // Only the code view can change this, and the document doesn't show it.
-    if (
-      parsedContent.frontmatter !== before.content.frontmatter &&
-      file.content.frontmatter !== parsedContent.frontmatter
-    ) {
-      return null;
+    const isOpen = (id: string) => commentDrafts.has(id);
+    const live = {
+      doc: currentEditor.state.doc,
+      comments: commentsRef.current,
+    };
+    let before = readReview(base, currentEditor);
+    let source = next;
+    if (own !== null) {
+      const serialize = createSourcePreservingSerializer(base, before.content);
+      const isShown = [withoutUnsubmitted(live, isOpen), live].some(
+        ({ doc, comments }) => serialize(doc.toJSON(), comments) === own,
+      );
+      if (!isShown) {
+        // The code view can change what the document doesn't show, such as a
+        // list's bullets. Those edits are merged as text before the rest.
+        const merged = mergeMarkdown(base, own, next);
+        if (merged === null) return null;
+        before = readReview(own, currentEditor);
+        source = merged;
+      }
     }
+    const file = readReview(source, currentEditor);
 
-    const merged = mergeReview(
-      before,
-      { doc: currentEditor.state.doc, comments: commentsRef.current },
-      file,
-      {
-        unfinished: {
-          commentDrafts,
-          suggestionRanges: draftSuggestion?.ranges ?? [],
-        },
-        reservedIds: findCommentsInCode(next).flatMap(({ ids }) => ids),
+    const merged = mergeReview(before, live, file, {
+      unfinished: {
+        commentDrafts,
+        suggestionRanges: draftSuggestion?.ranges ?? [],
       },
-    );
+      reservedIds: findCommentsInCode(source).flatMap(({ ids }) => ids),
+    });
     if (!merged) return null;
 
     const { tr } = currentEditor.state;
@@ -2044,7 +2061,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         ? openIds.find((id) => id === renameOrNull(selectedCommentId))
         : undefined;
     const update = () => {
-      mergedFileRef.current = { source: next, content: file.content };
+      mergedFileRef.current = { source, content: file.content };
       currentEditor.view.dispatch(tr);
       commentsRef.current = merged.comments;
       setComments(merged.comments);
@@ -2086,19 +2103,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       nextBox.setSelectionRange(...caret);
     }
 
+    if (own === null) return { source, markdown: source };
+    const review = withoutUnsubmitted(merged, (id) => openIds.includes(id));
     return {
-      serialize: () => {
-        const unsubmittedIds = new Set(
-          [...merged.comments.values()]
-            .filter(({ id, content }) => openIds.includes(id) && !content)
-            .map(({ id }) => id),
-        );
-        const review = withoutComments(merged, unsubmittedIds);
-        return createSourcePreservingSerializer(next, file.content)(
-          review.doc.toJSON(),
-          review.comments,
-        );
-      },
+      source,
+      markdown: createSourcePreservingSerializer(source, file.content)(
+        review.doc.toJSON(),
+        review.comments,
+      ),
     };
   };
   useImperativeHandle(mergerRef, () => ({
@@ -2733,15 +2745,19 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   const mergeFile = useCallback(
     (content: string) => {
       const base = lastAcceptedMarkdownRef.current;
-      const isDirty = pendingMarkdownRef.current !== base;
+      const own = getMarkdown();
       let merged: string | null;
       if (mergerRef.current) {
-        const review = mergerRef.current.merge(base, content);
+        const review = mergerRef.current.merge(
+          base,
+          content,
+          own === base ? null : own,
+        );
         if (!review) return null;
-        merged = isDirty ? review.serialize() : content;
-        setRichTextSourceMarkdown(content);
+        merged = review.markdown;
+        setRichTextSourceMarkdown(review.source);
       } else {
-        merged = mergeMarkdown(base, getMarkdown(), content);
+        merged = mergeMarkdown(base, own, content);
         if (merged === null) return null;
       }
 

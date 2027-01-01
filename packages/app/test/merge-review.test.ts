@@ -40,6 +40,18 @@ function merge(
   )(merged.doc.toJSON(), merged.comments);
 }
 
+/** The text a comment or suggestion is on, after the file was read again. */
+function getAnchorText(doc: ReturnType<typeof read>["doc"], id: string) {
+  let text = "";
+  doc.descendants((node) => {
+    const isOnText = node.marks.some(
+      ({ attrs }) => attrs.changeId === id || attrs.commentIds?.includes(id),
+    );
+    if (isOnText) text += node.textContent;
+  });
+  return text;
+}
+
 const meta = (id: string, more = "") =>
   `{id="${id}" by="user" at="2027-01-01T00:00:00.000Z"${more}}`;
 const comment = (text: string, note: string, id: string) =>
@@ -107,6 +119,52 @@ describe("merging a changed file into a review", () => {
     const merged = merge(base, own, base.replace(" on", `${reply} on`));
     expect(merged).toContain(comment("Friday", "Why?", "c2"));
     expect(merged).toContain(reply);
+  });
+
+  it("asks when one side replaced the words the other commented on", () => {
+    const commented = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    for (const words of ["NOW", "Fri or Saturday", "Friyay"]) {
+      const edited = plan.replace("Friday", words);
+      expect(merge(plan, edited, commented)).toBeNull();
+      expect(merge(plan, commented, edited)).toBeNull();
+    }
+  });
+
+  it("asks when the agent replied on words that were replaced", () => {
+    const base = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const reply = `{>>The date is set.<<}${meta("c2", ' re="c1"')}`;
+    expect(
+      merge(
+        base,
+        plan.replace("Friday", "NOW"),
+        base.replace("}.\n", `}${reply}.\n`),
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps the agent's comment on words that got a suggestion", () => {
+    const suggested = plan.replace(
+      "Friday",
+      `{~~Friday~>Monday~~}${meta("s1")}`,
+    );
+    const commented = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const merged = read(merge(plan, suggested, commented) ?? "");
+    expect(merged.comments.get("c1")?.content).toBe("Why?");
+    expect(getAnchorText(merged.doc, "c1")).toContain("Friday");
+    expect(getAnchorText(merged.doc, "s1")).toBe("FridayMonday");
+  });
+
+  it("keeps the agent's comment on other words of an edited paragraph", () => {
+    const merged = merge(
+      plan,
+      plan.replace("Ship", "Launch"),
+      plan.replace("Friday", comment("Friday", "Why?", "c1")),
+    );
+    expect(merged).toBe(
+      plan
+        .replace("Ship", "Launch")
+        .replace("Friday", comment("Friday", "Why?", "c1")),
+    );
   });
 
   it("gives a comment a new id when the agent's has the same one", () => {
@@ -210,6 +268,15 @@ describe("merging Markdown in the code view", () => {
     ).toBe("# Plan\n\nOne\nless.\n\nTwo!\n\nThree.\n");
     expect(mergeMarkdown(base, `${base}\nMine.\n`, `${base}\nFile.\n`)).toBe(
       `${base}\nMine.\n\nFile.\n`,
+    );
+  });
+
+  it("asks when both gave a new comment the same id", () => {
+    const own = base.replace("more", comment("more", "Mine", "c1"));
+    const file = base.replace("Two", comment("Two", "The agent's", "c1"));
+    expect(mergeMarkdown(base, own, file)).toBeNull();
+    expect(mergeMarkdown(base, own, own.replace("Two", "Three"))).toBe(
+      own.replace("Two", "Three"),
     );
   });
 

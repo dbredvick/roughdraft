@@ -10,6 +10,7 @@ import {
   logE2eEvent,
   muteLiveEvents,
   openMarkdownFile,
+  overwriteDiskFile,
   readProjectFile,
   removeMarkdownProject,
   richTextEditor,
@@ -267,6 +268,34 @@ test.describe("stale writes", () => {
     await expect(richTextEditor(page)).toContainText("Then celebrate.");
   });
 
+  test("keeps an edit only the code view shows after switching back", async ({
+    page,
+  }) => {
+    await muteLiveEvents(page);
+    const plan = (bullet: string, last: string) =>
+      `# Plan\n\n${bullet} One\n${bullet} Two\n\n${last}\n`;
+    // Without a save in between, the switch is what has to keep the edit.
+    for (const last of ["Rest.", "Celebrate."]) {
+      const name = `source-${last}md`;
+      const filePath = writeProjectFile(projectDir, name, plan("-", "Rest."));
+      await openMarkdownFile(page, filePath, "code");
+      await expect(codeEditor(page)).toContainText("Rest.");
+      fs.writeFileSync(filePath, plan("-", last));
+      await codeEditor(page).getByText("- One").click();
+      for (const key of ["Home", "Delete", "*", "ArrowDown"])
+        await page.keyboard.press(key);
+      for (const key of ["Home", "Delete", "*"]) await page.keyboard.press(key);
+      await page.getByTestId("document-editor-view-toggle").click();
+      await expect(richTextEditor(page)).toContainText("Two");
+      await expect
+        .poll(() => readProjectFile(projectDir, name))
+        .toBe(plan("*", last));
+      await expect(fileConflictNotice(page)).toHaveCount(0);
+      await expect(richTextEditor(page)).toContainText(last);
+      await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    }
+  });
+
   test("copies a submitted comment that conflicts with the agent's edit", async ({
     page,
     context,
@@ -317,7 +346,7 @@ test.describe("stale writes", () => {
       await expect(box).toHaveValue("Not before Monday.");
 
       // The file's version can go without taking the comment with it.
-      await page.getByTestId("file-conflict-action-overwrite").click();
+      await overwriteDiskFile(page);
       await expect(fileConflictNotice(page)).toHaveCount(0);
       await expect(box).toHaveValue("Not before Monday.");
       await box.press("ControlOrMeta+Enter");
@@ -363,6 +392,15 @@ test.describe("stale writes", () => {
       await notice.getByTestId("file-conflict-action-back").click();
       await expect(box).toBeFocused();
       await expect(box).toBeInViewport({ ratio: 1 });
+      await expect(box).toHaveValue("Not before Monday.");
+
+      // Overwriting asks first, and changing one's mind loses nothing.
+      await notice.getByTestId("file-conflict-action-overwrite").click();
+      await expect(page.getByTestId("overwrite-confirm")).toContainText(name);
+      await expect(page.getByTestId("overwrite-confirm-cancel")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("overwrite-confirm")).toHaveCount(0);
+      expect(readProjectFile(projectDir, name)).toBe(plan("Tuesday"));
       await expect(box).toHaveValue("Not before Monday.");
 
       const reload = notice.getByTestId("file-conflict-action-reload");
@@ -474,7 +512,7 @@ test.describe("stale writes", () => {
     await richTextEditor(page).getByRole("heading").click();
     await page.keyboard.press("End");
     await page.keyboard.type("revised");
-    await page.getByTestId("file-conflict-action-overwrite").click();
+    await overwriteDiskFile(page);
 
     await expect
       .poll(() => readProjectFile(projectDir, "overwrite-conflict.md"))

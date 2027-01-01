@@ -102,7 +102,7 @@ export function mergeReview(
       isTouched: (node) => touched.has(node),
       comments,
     });
-    if (!keepsFeedback(base, own, { doc, comments })) return null;
+    if (!keepsFeedback(base, [own, theirs], { doc, comments })) return null;
     return {
       doc: lastParagraph ? doc.copy(doc.content.addToEnd(lastParagraph)) : doc,
       comments,
@@ -128,6 +128,15 @@ function getExtraParagraph(base: ProseMirrorNode, ours: ProseMirrorNode) {
 const getAllIds = ({ doc, comments }: ReviewDocument) =>
   new Set([...comments.keys(), ...getUsedIds(doc)]);
 
+/** Every comment and suggestion, by its id. */
+const getFeedback = ({ doc, comments }: ReviewDocument) =>
+  new Map<string, unknown>([
+    ...getDocumentCriticChanges(doc).map(
+      (change) => [change.changeId, change] as const,
+    ),
+    ...comments,
+  ]);
+
 /**
  * Ids count up, so a comment written here and one the agent added to the file
  * in the meantime have the same id. The one here isn't in the file yet.
@@ -141,13 +150,6 @@ function findNewNames(
   const baseIds = getAllIds(base);
   const ownIds = getAllIds(ours);
   const fileIds = new Set([...getAllIds(theirs), ...reservedIds]);
-  const getFeedback = ({ doc, comments }: ReviewDocument) =>
-    new Map<string, unknown>([
-      ...getDocumentCriticChanges(doc).map(
-        (change) => [change.changeId, change] as const,
-      ),
-      ...comments,
-    ]);
   const ownFeedback = getFeedback(ours);
   const fileFeedback = getFeedback(theirs);
 
@@ -201,25 +203,27 @@ function mapMarks(
   );
 }
 
-/** The review without the comments nobody has submitted. */
-export function withoutComments(
-  { doc, comments }: ReviewDocument,
-  ids: ReadonlySet<string>,
-): { doc: ProseMirrorNode; comments: Map<string, CriticComment> } {
+/** The review without the new comments whose box is still open. */
+export function withoutUnsubmitted(
+  review: Pick<MergedReview, "doc" | "comments">,
+  isOpen: (id: string) => boolean,
+): Pick<MergedReview, "doc" | "comments"> {
+  const isUnsubmitted = (id: string) =>
+    isOpen(id) && !review.comments.get(id)?.content;
+  if (![...review.comments.keys()].some(isUnsubmitted)) return review;
   return {
-    doc:
-      ids.size === 0
-        ? doc
-        : mapMarks(doc, (mark) => {
-            if (mark.type.name !== "commentRef") return mark;
-            const commentIds = (mark.attrs.commentIds as string[]).filter(
-              (id) => !ids.has(id),
-            );
-            return commentIds.length > 0
-              ? mark.type.create({ ...mark.attrs, commentIds })
-              : null;
-          }),
-    comments: new Map([...comments].filter(([id]) => !ids.has(id))),
+    doc: mapMarks(review.doc, (mark) => {
+      if (mark.type.name !== "commentRef") return mark;
+      const commentIds = (mark.attrs.commentIds as string[]).filter(
+        (id) => !isUnsubmitted(id),
+      );
+      return commentIds.length > 0
+        ? mark.type.create({ ...mark.attrs, commentIds })
+        : null;
+    }),
+    comments: new Map(
+      [...review.comments].filter(([id]) => !isUnsubmitted(id)),
+    ),
   };
 }
 
@@ -353,21 +357,61 @@ function findTouched(
   return touched;
 }
 
-/** Whether everything the reviewer added is still somewhere in the document. */
+/** The text each comment and suggestion is on, for each passage it reaches. */
+function getAnchors(doc: ProseMirrorNode) {
+  const anchors = new Map<string, string[]>();
+  doc.descendants((block) => {
+    if (!block.isTextblock) return;
+    const ranges = new Map<string, { from: number; to: number }>();
+    block.forEach((node, offset) => {
+      for (const { type, attrs } of node.marks) {
+        const ids: string[] =
+          type.name === "commentRef"
+            ? attrs.commentIds
+            : type.name === "criticChange"
+              ? [attrs.changeId]
+              : [];
+        for (const id of ids) {
+          const from = ranges.get(id)?.from ?? offset;
+          ranges.set(id, { from, to: offset + node.nodeSize });
+        }
+      }
+    });
+    for (const [id, { from, to }] of ranges) {
+      const text = block.textBetween(from, to, "", "\ufffc");
+      anchors.set(id, [...(anchors.get(id) ?? []), text]);
+    }
+    return false;
+  });
+  return anchors;
+}
+
+/**
+ * Whether what either side said is still about the same words, and still
+ * answers something. One can replace the words the other commented on, even if
+ * only one of them changed the text.
+ */
 function keepsFeedback(
   base: ReviewDocument,
-  ours: ReviewDocument,
+  sides: ReviewDocument[],
   merged: ReviewDocument,
 ) {
-  const baseIds = getAllIds(base);
-  const placedIds = new Set(getUsedIds(merged.doc));
-  const isPlaced = getUsedIds(ours.doc).every(
-    (id) => baseIds.has(id) || placedIds.has(id),
+  const before = getFeedback(base);
+  const anchors = getAnchors(merged.doc);
+  const keepsAnchors = sides.every((side) => {
+    const ownAnchors = getAnchors(side.doc);
+    return [...getFeedback(side)].every(
+      ([id, feedback]) =>
+        isSame(feedback, before.get(id)) ||
+        isSame(ownAnchors.get(id), anchors.get(id)),
+    );
+  });
+  const mergedIds = getAllIds(merged);
+  const knownIds = new Set(
+    [base, ...sides].flatMap((side) => [...getAllIds(side)]),
   );
-  const mergedIds = new Set([...placedIds, ...merged.comments.keys()]);
-  const knownIds = new Set([...baseIds, ...getAllIds(ours)]);
   return (
-    isPlaced &&
+    keepsAnchors &&
     [...merged.comments.values()].every(
       ({ parentCommentId: id }) =>
         !id || mergedIds.has(id) || !knownIds.has(id),
@@ -855,13 +899,32 @@ export function mergeMarkdown(
     if (error instanceof SamePassageError) return null;
     throw error;
   }
-  return passages
+  const merged = passages
     .map((passage, index) =>
       index === passages.length - 1 || /\n[^\S\n]*\n$/.test(passage)
         ? passage
         : `${passage.trimEnd()}\n\n`,
     )
     .join("");
+  // Both can have given a new comment or suggestion the same id.
+  const [ownIds, fileIds] = [countIds(ours), countIds(theirs)];
+  const isRepeated = [...countIds(merged)].some(
+    ([id, count]) =>
+      count > Math.max(ownIds.get(id) ?? 0, fileIds.get(id) ?? 0),
+  );
+  return isRepeated ? null : merged;
+}
+
+/** How often each id is given to a comment or suggestion, in either form. */
+function countIds(markdown: string) {
+  const counts = new Map<string, number>();
+  for (const [, , inline, reference] of markdown.matchAll(
+    /(<<|\+\+|--|~~)\}\{(?:[^{}]*?\bid="([^"]*)"|#([\w-]+)\})/g,
+  )) {
+    const id = inline ?? reference;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /** What the reviewer wrote that the file doesn't have, for copying. */
