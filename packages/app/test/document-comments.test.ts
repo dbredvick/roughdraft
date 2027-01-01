@@ -4,6 +4,7 @@ import {
   buildCommentThreadRailItems,
   getCommentAnchorMeasurements,
   getRootThreadIdForCommentId,
+  getVisibleAnchorRect,
   groupCommentAnchorMeasurements,
   normalizeCommentMeasurement,
   resolveAnchoredRailLayouts,
@@ -126,6 +127,32 @@ describe("document comment layout helpers", () => {
       { key: "wide", anchorTop: 20, anchorBottom: 80 },
       { key: "inner", anchorTop: 40, anchorBottom: 80 },
     ]);
+  });
+
+  it("finds an anchor in a closed details block by what can still be seen", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML = `
+      <div data-testid="closed" data-markdown-details data-open="false"><div>
+        <div data-markdown-details-source><span data-testid="heading"></span></div>
+        <p><span data-testid="body"></span></p>
+        <div data-testid="inner" data-markdown-details data-open="false"><div>
+          <div data-markdown-details-source><span data-testid="nested"></span></div>
+          <p></p>
+        </div></div>
+      </div></div>`;
+    const find = (testId: string) =>
+      editor.querySelector(`[data-testid="${testId}"]`) as HTMLElement;
+    const testIds = ["closed", "heading", "body", "inner", "nested"];
+    for (const [index, testId] of testIds.entries()) {
+      find(testId).getBoundingClientRect = () => new DOMRect(0, index, 0, 0);
+    }
+    const top = (element: Element) => element.getBoundingClientRect().top;
+
+    expect(getVisibleAnchorRect(find("heading")).top).toBe(
+      top(find("heading")),
+    );
+    expect(getVisibleAnchorRect(find("body")).top).toBe(top(find("closed")));
+    expect(getVisibleAnchorRect(find("nested")).top).toBe(top(find("closed")));
   });
 
   it("pushes overlapping cards down the rail while keeping later gaps intact", () => {

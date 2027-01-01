@@ -8,7 +8,7 @@ export function useReviewLayoutShiftAnimation<TElement extends HTMLElement>(
   layoutState: unknown,
 ): RefObject<TElement | null> {
   const elementRef = useRef<TElement>(null);
-  const previousLeftRef = useRef<number | null>(null);
+  const previousRef = useRef<{ left: number; width: number } | null>(null);
   const frameRef = useRef<number | null>(null);
   const timeoutRef = useRef<number | null>(null);
 
@@ -20,10 +20,11 @@ export function useReviewLayoutShiftAnimation<TElement extends HTMLElement>(
     if (!element || !main) return;
 
     const nextLeft = main.getBoundingClientRect().left;
-    const previousLeft = previousLeftRef.current;
-    previousLeftRef.current = nextLeft;
+    const previous = previousRef.current;
+    previousRef.current = { left: nextLeft, width: window.innerWidth };
 
-    if (previousLeft === null) return;
+    // Resizing the window moves the page too, and that isn't the rail's doing.
+    if (previous?.width !== window.innerWidth) return;
     if (
       typeof window.matchMedia === "function" &&
       window.matchMedia(reducedMotionQuery).matches
@@ -31,7 +32,7 @@ export function useReviewLayoutShiftAnimation<TElement extends HTMLElement>(
       return;
     }
 
-    const deltaX = previousLeft - nextLeft;
+    const deltaX = previous.left - nextLeft;
     if (Math.abs(deltaX) < 1) return;
 
     if (frameRef.current !== null) {

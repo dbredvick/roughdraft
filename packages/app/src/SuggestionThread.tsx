@@ -23,6 +23,9 @@ export interface CriticChangeRailItem {
   kind: CriticChangeKind;
   oldText: string;
   newText: string;
+  /** Where the text links to, if it does. */
+  oldLink?: string;
+  newLink?: string;
   commentIds: string[];
   anchorTop: number;
   anchorBottom: number;
@@ -41,6 +44,16 @@ export interface DraftSuggestionState {
 /** Names a line break, which has no text to quote. */
 function getSuggestionText(text: string) {
   return text.trim() || (text.includes("\n") ? "Line break" : "");
+}
+
+/** Whether the words stay the same and only their link is different. */
+function changesOnlyLink({
+  oldText,
+  newText,
+  oldLink,
+  newLink,
+}: CriticChangeRailItem) {
+  return Boolean(oldText) && oldText === newText && oldLink !== newLink;
 }
 
 function getSuggestionPreview(suggestion: CriticChangeRailItem) {
@@ -120,6 +133,27 @@ function SuggestionCommentContent({
     );
   }
 
+  if (changesOnlyLink(suggestion)) {
+    const { newLink } = suggestion;
+    return (
+      <>
+        <span className="font-semibold text-slate-800 dark:text-slate-200">
+          {newLink ? "Link:" : "Remove link:"}
+        </span>{" "}
+        {renderQuotedSuggestionText(oldText, "Original text")}
+        {newLink ? (
+          <>
+            {" "}
+            <span className="text-slate-500 dark:text-slate-400">to</span>{" "}
+            <span className="wrap-anywhere">
+              {truncateSuggestionQuote(newLink)}
+            </span>
+          </>
+        ) : null}
+      </>
+    );
+  }
+
   return (
     <>
       <span className="font-semibold text-slate-800 dark:text-slate-200">
@@ -171,6 +205,9 @@ export function SuggestionThread({
   ...listProps
 }: SuggestionThreadProps) {
   const { changeId } = suggestion;
+  // A file can give a comment the same id as the suggestion it's on.
+  let rootId = changeId;
+  while (comments.has(rootId)) rootId += "'";
   const suggestionComments = suggestion.commentIds
     .map((commentId) => comments.get(commentId))
     .filter((comment): comment is CriticComment => Boolean(comment));
@@ -178,13 +215,12 @@ export function SuggestionThread({
     suggestionComments.map((comment) => comment.id),
   );
   const threadComments = [
-    getSuggestionRootComment(suggestion),
+    { ...getSuggestionRootComment(suggestion), id: rootId },
     ...suggestionComments.map((comment) =>
-      comment.parentCommentId === changeId ||
-      (comment.parentCommentId &&
-        suggestionCommentIds.has(comment.parentCommentId))
+      comment.parentCommentId &&
+      suggestionCommentIds.has(comment.parentCommentId)
         ? comment
-        : { ...comment, parentCommentId: changeId },
+        : { ...comment, parentCommentId: rootId },
     ),
   ];
 
@@ -192,7 +228,7 @@ export function SuggestionThread({
     comment,
     defaultContent,
   }: CommentContentRenderContext) =>
-    comment.id === changeId ? (
+    comment.id === rootId ? (
       <SuggestionCommentContent suggestion={suggestion} />
     ) : (
       defaultContent
@@ -204,7 +240,7 @@ export function SuggestionThread({
     comment,
     defaultActions,
   }: CommentActionsRenderContext): CommentActionDefinition[] =>
-    comment.id === changeId
+    comment.id === rootId
       ? [
           {
             key: "accept",
@@ -243,32 +279,32 @@ export function SuggestionThread({
       comments={threadComments}
       variant={variant}
       onDeleteComment={(commentId) =>
-        commentId === changeId
+        commentId === rootId
           ? onRejectSuggestion(changeId)
           : onDeleteComment(commentId)
       }
       onReplyComment={(commentId) =>
-        commentId === changeId
+        commentId === rootId
           ? onReplySuggestion(changeId)
           : onReplyComment?.(commentId)
       }
       onSetCommentResolved={(commentId, resolved) =>
-        commentId === changeId
+        commentId === rootId
           ? onSetSuggestionResolved(changeId, resolved)
           : onSetCommentResolved?.(commentId, resolved)
       }
       onSelectComment={(commentId) =>
-        commentId === changeId
+        commentId === rootId
           ? onSelectSuggestion?.(changeId)
           : onSelectComment?.(commentId)
       }
       onFocusComment={(commentId) =>
-        commentId === changeId
+        commentId === rootId
           ? onFocusSuggestion?.(changeId)
           : onFocusComment?.(commentId)
       }
       onHoverComment={(commentId) =>
-        commentId === changeId
+        commentId === rootId
           ? onHoverSuggestion?.(changeId)
           : onHoverComment?.(commentId)
       }

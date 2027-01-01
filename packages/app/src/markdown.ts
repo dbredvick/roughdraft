@@ -224,14 +224,14 @@ function unwrapDetailsHeading(heading: string) {
   while (true) {
     const text = heading.slice(start, end);
     const wrapper =
-      /^\s*<(b|strong|em|i|span|div|p|h[1-6])(?:\s[^>]*)?>([\s\S]*)<\/\1>\s*$/i.exec(
+      /^(\s*<(b|strong|em|i|span|div|p|h[1-6])(?:\s(?:"[^"]*"|'[^']*'|[^'">])*)?>)([\s\S]*)<\/\2>\s*$/i.exec(
         text,
       );
     if (!wrapper) break;
-    const [, tag, inner] = wrapper;
+    const [, opening, tag, inner] = wrapper;
     // `<b>One</b> and <b>two</b>` isn't wrapped as a whole.
     if (new RegExp(`</?${tag}[\\s>]`, "i").test(inner)) break;
-    start += text.indexOf(">") + 1;
+    start += opening.length;
     end = start + inner.length;
   }
 
@@ -1087,7 +1087,11 @@ export function prependYamlFrontmatter(
   markdown: string,
   frontmatter?: string | null,
 ): string {
-  return frontmatter ? `${frontmatter}${markdown}` : markdown;
+  if (!frontmatter) return markdown;
+  // At the end of a file, the closing `---` can be without a line break.
+  const needsBreak = !frontmatter.endsWith("\n") && markdown.trim();
+  const lineBreak = frontmatter.includes("\r\n") ? "\r\n" : "\n";
+  return `${frontmatter}${needsBreak ? lineBreak : ""}${markdown}`;
 }
 
 export function splitYamlDocumentMetadata(

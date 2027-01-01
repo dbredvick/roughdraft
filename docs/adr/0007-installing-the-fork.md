@@ -11,16 +11,18 @@ HTML plan review lived only in checkouts of this fork. Using it meant cloning, `
 Every push to the fork's `main` packs the workspace and publishes it as a GitHub release. `install.sh` downloads the latest one and installs it as a global npm package, so `roughdraft` lands wherever Node's own commands are. Running it again updates.
 
 - The package is named `@dbredvick/roughdraft` and marked private. It is never published. With upstream's name, `npm update -g` could replace the fork with upstream's version.
-- Its dependencies are inside the tarball. An install needs GitHub, not the npm registry, and gets the versions CI tested.
+- Its dependencies are inside the tarball. `scripts/pack-fork.mjs` copies them out of the workspace install, so they are the versions in `pnpm-lock.yaml` that the checks ran against. An install needs GitHub, not the npm registry.
+- One job builds, tests and packs with read-only access. A second one, which runs none of the repository's code or dependencies, compares checksums and publishes those files. Actions are pinned to commits.
 - `build-info.json` records the commit. `roughdraft --version` prints it, and the update check compares it with the latest release. The upstream check, which recommends `npm i -g roughdraft@latest`, would have removed the fork.
 - It reports success only after a new login shell has run the command. Where npm's global folder belongs to root, it installs to `~/.local` and adds that to the PATH in `~/.zprofile` or bash's equivalent. If a new shell still can't run it, it fails, says what to add, and leaves the agent skill out.
+- If upstream's npm version is there, it is set aside and comes back when the new one doesn't install.
 - The installer stops a running server, since that process would keep serving the old version.
 
 Installing straight from git was the alternative. npm can't build a pnpm workspace on install, and it would compile the app on every machine.
 
 ### 2. One skill for both agents, and nothing in the user's own instructions
 
-`roughdraft agent-setup --install` writes `packages/skill/SKILL.md` to `~/.claude/skills` and `~/.agents/skills` (which Codex reads). It never edits `CLAUDE.md` or `AGENTS.md`, and it leaves a skill of the same name alone if Roughdraft didn't write it.
+`roughdraft agent-setup --install` writes `packages/skill/SKILL.md` to `~/.claude/skills` and `~/.agents/skills` (which Codex reads). It never edits `CLAUDE.md` or `AGENTS.md`, and it leaves a skill of the same name alone if Roughdraft didn't write it. Its own copies say so in the frontmatter. A link to a file that isn't there is left alone too.
 
 The skill is called `plans-and-options-in-roughdraft` because Codex leaves out every skill's description once a user has a lot of them. The name is then all it has to go on: under a name that only said "plan", Codex answered a request for options in chat.
 

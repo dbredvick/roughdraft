@@ -9,7 +9,7 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CommentDock } from "./CommentDock";
-import { CommentEditorList } from "./CommentEditorList";
+import { CommentEditorList, hasUnsavedCommentText } from "./CommentEditorList";
 import {
   type CommentInCode,
   findCommentsInCode,
@@ -68,6 +68,7 @@ import {
 } from "./storage";
 import { createDraftRecovery, DraftRecoveryDialog } from "./DraftRecovery";
 import {
+  characterLengthAt,
   getSelectedRanges,
   insertSuggestion,
   mapRanges,
@@ -80,6 +81,7 @@ import {
   getElementSuggestionId,
   getSuggestionId,
   getSuggestionPartIds,
+  getUsedIds,
 } from "./suggestion-parts";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
@@ -113,6 +115,8 @@ interface PageCardProps {
   onEditorReady?: (editor: Editor | null) => void;
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
   onDirtyStateChange?: (isDirty: boolean) => void;
+  /** Whether a comment or suggestion box holds text that isn't saved. */
+  onUnsavedTextChange?: (hasUnsavedText: boolean) => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
   onPauseAutosave?: () => void;
@@ -134,6 +138,8 @@ interface PageCardEditorSurfaceProps {
   onEditorReady?: (editor: Editor | null) => void;
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
   onDirtyStateChange?: (isDirty: boolean) => void;
+  /** Whether a comment or suggestion box holds text that isn't saved. */
+  onUnsavedTextChange?: (hasUnsavedText: boolean) => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
   onPauseAutosave?: () => void;
@@ -153,6 +159,7 @@ interface RichTextEditorSurfaceProps {
   backend: StorageBackend;
   onEditorReady?: (editor: Editor | null) => void;
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
+  onUnsavedTextChange?: (hasUnsavedText: boolean) => void;
   commentsInCode: CommentInCode[];
   showCommentsInCode: boolean;
   onMoveCommentOutOfCode: (commentId: string) => void;
@@ -483,10 +490,14 @@ function getDocumentCriticChangeRailItems(
       node.type.name === "hardBreak"
         ? "\n"
         : node.textContent || node.attrs.alt || "Image";
+    const link = node.marks.find((mark) => mark.type.name === "link")?.attrs;
+    const address: string | undefined = link?.dataMarkdownSrc || link?.href;
     if (change.kind === "addition" || change.kind === "substitution-new") {
       existing.newText += text;
+      existing.newLink ??= address;
     } else {
       existing.oldText += text;
+      existing.oldLink ??= address;
     }
 
     existing.commentIds = [...new Set([...existing.commentIds, ...commentIds])];
@@ -670,6 +681,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   backend,
   onEditorReady,
   onCommentRailPresenceChange,
+  onUnsavedTextChange,
   commentsInCode,
   showCommentsInCode,
   onMoveCommentOutOfCode,
@@ -698,6 +710,22 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     string | null
   >(null);
   const [newCommentDraftIds, setNewCommentDraftIds] = useState<string[]>([]);
+  // What's being written in each comment that's open for editing. The rail and
+  // the narrow window's box each show a comment, and only one is on screen.
+  const [commentDrafts, setCommentDrafts] = useState<
+    ReadonlyMap<string, string>
+  >(new Map());
+  const changeCommentDraft = useCallback(
+    (commentId: string, text: string | null) => {
+      setCommentDrafts((current) => {
+        const next = new Map(current);
+        if (text === null) next.delete(commentId);
+        else next.set(commentId, text);
+        return next;
+      });
+    },
+    [],
+  );
   const [commentDockDismissed, setCommentDockDismissed] = useState(false);
   // The suggestion shown in the dock. Not always the selected one: typing a
   // suggestion selects it, and its card would cover what's being typed.
@@ -759,6 +787,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     () => [
       ...commentsRef.current.values(),
       ...commentsInCode.flatMap(({ ids }) => ids.map((id) => ({ id }))),
+      ...(editorRef.current
+        ? getUsedIds(editorRef.current.state.doc).map((id) => ({ id }))
+        : []),
     ],
     [commentsInCode],
   );
@@ -779,31 +810,42 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       const currentEditor = editorRef.current;
       if (!currentEditor || files.length === 0) return;
 
-      const assets = await Promise.all(
+      const uploads = await Promise.allSettled(
         files.map((file) => backend.saveAsset(file)),
       );
       if (currentEditor.isDestroyed || interactionModeRef.current !== "editing")
         return;
-      const markdown = assets
-        .map((asset, index) => {
-          const file = files[index];
-          if (asset.mimeType.startsWith("image/")) {
-            return `![${file?.name || "Image"}](${asset.markdownPath})`;
-          }
-          return `[${file?.name || "Attachment"}](${asset.markdownPath})`;
-        })
-        .join("\n\n");
+      const links: string[] = [];
+      const failed: string[] = [];
+      for (const [index, upload] of uploads.entries()) {
+        const name = files[index]?.name;
+        if (upload.status === "rejected") {
+          console.error("Failed to upload attachment:", upload.reason);
+          failed.push(name || "the file");
+          continue;
+        }
+        const { mimeType, markdownPath } = upload.value;
+        links.push(
+          mimeType.startsWith("image/")
+            ? `![${name || "Image"}](${markdownPath})`
+            : `[${name || "Attachment"}](${markdownPath})`,
+        );
+      }
 
-      currentEditor
-        .chain()
-        .focus()
-        .insertContent(
-          toHtml(markdown, {
-            resolveFileUrl,
-            resolveLinkUrl,
-          }),
-        )
-        .run();
+      if (links.length > 0) {
+        currentEditor
+          .chain()
+          .focus()
+          .insertContent(
+            toHtml(links.join("\n\n"), {
+              resolveFileUrl,
+              resolveLinkUrl,
+            }),
+          )
+          .run();
+      }
+      // After the cursor has moved past the new links, which closes a hint.
+      if (failed.length > 0) setSuggestionHint({ kind: "upload", failed });
     },
     [backend, resolveFileUrl, resolveLinkUrl],
   );
@@ -925,7 +967,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             pasted,
             view.state.schema.marks.criticChange.create(
               createCriticChange("addition", undefined, {
-                existingChanges: getDocumentCriticChanges(tr.doc),
+                usedIds: getUsedIds(tr.doc),
               }),
             ),
           );
@@ -999,7 +1041,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             if ($from.parentOffset !== $from.parent.content.size) return true;
 
             const change = createCriticChange("addition", undefined, {
-              existingChanges: getDocumentCriticChanges(view.state.doc),
+              usedIds: getUsedIds(view.state.doc),
             });
             const mark = view.state.schema.marks.criticChange.create(change);
             // A details block has one heading, so what follows it is body text.
@@ -1038,37 +1080,29 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
             const blockStart = $pos.start($pos.depth);
             const blockEnd = $pos.end($pos.depth);
 
+            const isWord = event.ctrlKey || event.altKey;
+
+            // One character for each position, so lengths are distances.
             if (event.key === "Backspace") {
-              if (event.ctrlKey || event.altKey) {
-                // One character for each position, so lengths are distances.
-                const textBefore = view.state.doc.textBetween(
-                  blockStart,
-                  selection.from,
-                  undefined,
-                  getLeafCharacter,
-                );
-                const match = textBefore.match(/\S+\s*$/);
-                from = match
-                  ? selection.from - match[0].length
-                  : Math.max(blockStart, selection.from - 1);
-              } else {
-                from = Math.max(blockStart, selection.from - 1);
-              }
+              const textBefore = view.state.doc.textBetween(
+                blockStart,
+                selection.from,
+                undefined,
+                getLeafCharacter,
+              );
+              from -=
+                (isWord && textBefore.match(/\S+\s*$/)?.[0].length) ||
+                characterLengthAt(textBefore, textBefore.length - 1);
             } else {
-              if (event.ctrlKey || event.altKey) {
-                const textAfter = view.state.doc.textBetween(
-                  selection.to,
-                  blockEnd,
-                  undefined,
-                  getLeafCharacter,
-                );
-                const match = textAfter.match(/^\s*\S+/);
-                to = match
-                  ? selection.to + match[0].length
-                  : Math.min(blockEnd, selection.to + 1);
-              } else {
-                to = Math.min(blockEnd, selection.to + 1);
-              }
+              const textAfter = view.state.doc.textBetween(
+                selection.to,
+                blockEnd,
+                undefined,
+                getLeafCharacter,
+              );
+              to +=
+                (isWord && textAfter.match(/^\s*\S+/)?.[0].length) ||
+                characterLengthAt(textAfter, 0);
             }
           }
 
@@ -1166,6 +1200,24 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       onEditorReady?.(null);
     };
   }, [editor, onEditorReady]);
+
+  useEffect(() => {
+    setCommentDrafts((current) => {
+      const next = new Map(current);
+      for (const id of current.keys()) if (!comments.has(id)) next.delete(id);
+      return next.size === current.size ? current : next;
+    });
+  }, [comments]);
+
+  const hasUnsavedText =
+    !!draftSuggestion?.text.trim() ||
+    hasUnsavedCommentText(comments.values(), commentDrafts);
+  const hasUnsavedTextRef = useRef(hasUnsavedText);
+  hasUnsavedTextRef.current = hasUnsavedText;
+  useEffect(() => {
+    onUnsavedTextChange?.(hasUnsavedText);
+    return () => onUnsavedTextChange?.(false);
+  }, [hasUnsavedText, onUnsavedTextChange]);
 
   useEffect(() => {
     setSelectedCommentId((current) =>
@@ -1340,6 +1392,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     const handleDocumentPointerDown = (event: PointerEvent) => {
       if (!selectedCommentIdRef.current && !selectedChangeIdRef.current) return;
       if (!shouldDismissCommentThread(event.target)) return;
+      // Hiding a half-written comment would look like losing it.
+      if (hasUnsavedTextRef.current) return;
 
       const dismiss = () => {
         setSelectedCommentId(null);
@@ -1389,13 +1443,19 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     }
 
     setSelectedCommentId(comment.id);
+    changeCommentDraft(comment.id, "");
     setPendingFocusCommentId(comment.id);
     // Anything typed next belongs to the comment, so its box has to mount and
     // take focus before the browser handles another key. Suggestions refresh in
     // the same step because a comment on one is shown in its card.
     refreshCriticChangesNow();
     measureLayoutNow();
-  }, [getExistingComments, measureLayoutNow, refreshCriticChangesNow]);
+  }, [
+    changeCommentDraft,
+    getExistingComments,
+    measureLayoutNow,
+    refreshCriticChangesNow,
+  ]);
 
   const handleSuggestDeletion = useCallback(() => {
     const currentEditor = editorRef.current;
@@ -1537,10 +1597,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setComments(nextComments);
       setSelectedCommentId(comment.id);
       setHoveredCommentId(null);
+      changeCommentDraft(comment.id, "");
       setPendingFocusCommentId(comment.id);
       measureLayoutNow();
     },
-    [getExistingComments, measureLayoutNow],
+    [changeCommentDraft, getExistingComments, measureLayoutNow],
   );
 
   const removeSuggestionComments = useCallback(
@@ -1648,11 +1709,17 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       setDockedChangeId(changeId);
       setSelectedCommentId(comment.id);
       setHoveredCommentId(null);
+      changeCommentDraft(comment.id, "");
       setPendingFocusCommentId(comment.id);
       refreshCriticChangesNow();
       measureLayoutNow();
     },
-    [getExistingComments, measureLayoutNow, refreshCriticChangesNow],
+    [
+      changeCommentDraft,
+      getExistingComments,
+      measureLayoutNow,
+      refreshCriticChangesNow,
+    ],
   );
 
   const deleteComment = useCallback(
@@ -1812,14 +1879,25 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     newCommentDraftIds.includes(commentId);
   const dockedSuggestion = writingStandalone ? undefined : activeSuggestion;
   const suggestionId = dockedSuggestion?.changeId;
+  const draftId = draftSuggestion?.startedAt;
+  // The box checks its place again for each new range function. A new one while
+  // the same draft is typed, or the text moves, would undo the reader's scroll.
+  const draftRangesRef = useRef(draftSuggestion?.ranges);
+  draftRangesRef.current = draftSuggestion?.ranges;
   const getThreadRange = useCallback(
     (currentEditor: Editor) => {
+      const draftRanges = draftId ? draftRangesRef.current : undefined;
+      if (draftRanges)
+        return {
+          from: draftRanges[0].from,
+          to: draftRanges[draftRanges.length - 1].to,
+        };
       if (suggestionId)
         return getCriticChangeRange(currentEditor, suggestionId);
       if (commentId) return findCommentRange(currentEditor, commentId);
       return null;
     },
-    [suggestionId, commentId],
+    [draftId, suggestionId, commentId],
   );
   const updateDraftSuggestionText = (text: string) => {
     setDraftSuggestion((current) => (current ? { ...current, text } : current));
@@ -1832,6 +1910,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   const bannerCommentProps = {
     selectedCommentId,
     hoveredCommentId,
+    commentDrafts,
+    onCommentDraftChange: changeCommentDraft,
     onDeleteComment: deleteComment,
     onUpdateComment: (commentId: string, nextContent: string) => {
       updateComment(commentId, (current) => ({
@@ -1900,7 +1980,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
               className={layout === "embedded-demo" ? "hidden" : "mb-4"}
               hasDraft={
                 draftSuggestion !== null ||
-                [...comments.values()].some(({ content }) => !content.trim())
+                [...comments.values()].some(
+                  ({ id, content }) =>
+                    !content.trim() ||
+                    (commentDrafts.get(id) ?? content) !== content,
+                )
               }
               onMove={onMoveCommentOutOfCode}
               onDismiss={onDismissCommentsInCode}
@@ -2031,6 +2115,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
           selectedChangeId={selectedChangeId}
           hoveredChangeId={hoveredChangeId}
           contentHeight={contentHeight}
+          commentDrafts={commentDrafts}
+          onCommentDraftChange={changeCommentDraft}
           onDeleteComment={deleteComment}
           onUpdateComment={(commentId, nextContent) => {
             updateComment(commentId, (current) => ({
@@ -2153,6 +2239,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   onEditorReady,
   onCommentRailPresenceChange,
   onDirtyStateChange,
+  onUnsavedTextChange,
   onLocalContentChange,
   onSaveControllerChange,
   onPauseAutosave,
@@ -2169,7 +2256,8 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   const [recovery] = useState(() =>
     createDraftRecovery(backend.info, activeDocumentPath),
   );
-  const [draft, setDraft] = useState(() => recovery?.current ?? null);
+  const [drafts, setDrafts] = useState(() => recovery?.leftovers() ?? []);
+  const draft = drafts[0];
   const pendingMarkdownRef = useRef<string | (() => string)>(page.content);
   const recentMarkdownRef = useRef<Set<string>>(new Set());
   const previousEditorViewModeRef = useRef<EditorViewMode>(editorViewMode);
@@ -2302,6 +2390,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
 
     const nextMarkdown = getMarkdown();
     if (nextMarkdown === lastAcceptedMarkdownRef.current) {
+      recovery?.clear();
       onSaveStateChange("saved");
       return { status: "saved" };
     }
@@ -2311,7 +2400,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     });
     inFlightSaveRef.current = { markdown: nextMarkdown, result };
     return result;
-  }, [getMarkdown, onSaveStateChange, performSave]);
+  }, [getMarkdown, onSaveStateChange, performSave, recovery]);
 
   useEffect(() => {
     onSaveControllerChange?.({ flushSave, getMarkdown });
@@ -2339,6 +2428,8 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       const dirty = pending !== lastAcceptedMarkdownRef.current;
       reportDirtyState(dirty);
       if (!dirty && !inFlightSaveRef.current) {
+        // Undone, so there is nothing left to offer next time.
+        recovery?.clear();
         onSaveStateChange("saved");
         return;
       }
@@ -2355,6 +2446,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       layout,
       onLocalContentChange,
       onSaveStateChange,
+      recovery,
       reportDirtyState,
       saveBlocked,
     ],
@@ -2378,7 +2470,15 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       // Explicit reload or overwrite resolves the local draft.
       recovery?.clear();
       recentMarkdownRef.current.delete(page.content);
-      acceptMarkdown(page.content);
+      // After an overwrite the editor already shows this. Starting it again
+      // would close a comment that's still being written.
+      if (pendingMarkdownRef.current === page.content) {
+        lastAcceptedMarkdownRef.current = page.content;
+        reportDirtyState(false);
+        onSaveStateChange("saved");
+      } else {
+        acceptMarkdown(page.content);
+      }
       return;
     }
 
@@ -2397,7 +2497,14 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     } else if (!localDirtyRef.current) {
       acceptMarkdown(page.content);
     }
-  }, [acceptMarkdown, forceResetKey, page.content, recovery, reportDirtyState]);
+  }, [
+    acceptMarkdown,
+    forceResetKey,
+    onSaveStateChange,
+    page.content,
+    recovery,
+    reportDirtyState,
+  ]);
 
   useEffect(() => {
     if (!saveBlocked || !saveTimer.current) return;
@@ -2427,10 +2534,15 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       // The timer may have fired while a previous PUT is still outstanding.
       // Capture synchronously before the browser can cancel either request.
       if (localDirtyRef.current || inFlightSaveRef.current) {
-        recovery?.remember(
-          getMarkdown(),
-          saveBlocked ? undefined : page.version,
-        );
+        const nextMarkdown = getMarkdown();
+        if (localDirtyRef.current || inFlightSaveRef.current) {
+          recovery?.remember(
+            nextMarkdown,
+            saveBlocked ? undefined : page.version,
+          );
+        } else {
+          recovery?.clear();
+        }
       }
       if (saveTimer.current) void flushSave();
     };
@@ -2467,8 +2579,8 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
 
   useEffect(() => {
     if (draft && draft.content === page.content) {
-      recovery?.clear(draft.content);
-      setDraft(null);
+      recovery?.discard(draft);
+      setDrafts((current) => current.slice(1));
     }
   }, [draft, page.content, recovery]);
 
@@ -2494,6 +2606,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         onMarkdownChange={handleMarkdownChange}
         interactionMode={interactionMode}
         onCommentRailPresenceChange={onCommentRailPresenceChange}
+        onUnsavedTextChange={onUnsavedTextChange}
         backend={backend}
         onEditorReady={onEditorReady}
         commentsInCode={commentsInCode}
@@ -2511,12 +2624,15 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         <DraftRecoveryDialog
           filename={activeDocumentPath ?? page.title}
           changed={changed}
+          count={drafts.length}
           onDiscard={() => {
-            recovery?.clear(draft.content);
-            setDraft(null);
+            recovery?.discard(draft);
+            setDrafts((current) => current.slice(1));
           }}
           onRestore={() => {
-            setDraft(null);
+            // Any others are offered the next time the file is opened.
+            recovery?.adopt(draft);
+            setDrafts([]);
             setRichTextSourceMarkdown(draft.content);
             setRichTextSourceVersion((current) => current + 1);
             handleMarkdownChange(draft.content, changed);
@@ -2543,6 +2659,7 @@ export function PageCard({
   onEditorReady,
   onCommentRailPresenceChange,
   onDirtyStateChange,
+  onUnsavedTextChange,
   onLocalContentChange,
   onSaveControllerChange,
   onPauseAutosave,
@@ -2571,6 +2688,7 @@ export function PageCard({
         onEditorReady={onEditorReady}
         onCommentRailPresenceChange={onCommentRailPresenceChange}
         onDirtyStateChange={onDirtyStateChange}
+        onUnsavedTextChange={onUnsavedTextChange}
         onLocalContentChange={onLocalContentChange}
         onSaveControllerChange={onSaveControllerChange}
         onPauseAutosave={onPauseAutosave}

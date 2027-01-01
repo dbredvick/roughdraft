@@ -1189,6 +1189,217 @@ test.describe("HTML artifact review", () => {
     expect(readReview(projectDir, artifact).threads[0].replies).toEqual([]);
   });
 
+  /** Posts to Roughdraft from the artifact's own window, as its scripts can. */
+  async function postAsArtifact(page: Page, message: Record<string, unknown>) {
+    const frame = page
+      .frames()
+      .find((item) => item.url().includes("/api/html-artifact/frame/"));
+    if (!frame) throw new Error("The artifact's frame isn't loaded");
+    await frame.evaluate((data) => {
+      window.parent.postMessage(
+        { source: "roughdraft-artifact", path: location.pathname, ...data },
+        "*",
+      );
+    }, message);
+  }
+
+  test("keeps a half-written comment when the artifact asks to close it", async ({
+    page,
+  }) => {
+    const artifact = "draft.html";
+    await openArtifact(
+      page,
+      writeProjectFile(
+        projectDir,
+        artifact,
+        '<!doctype html><h1 id="title">Plan</h1><p id="cap">Five cards</p>',
+      ),
+    );
+    const frame = artifactFrame(page);
+    const composer = page.getByTestId("html-artifact-composer");
+    const input = page.getByTestId("html-artifact-composer-input");
+    await page.getByTestId("html-artifact-comment-toggle").click();
+
+    // Nothing typed: Escape closes it from inside the artifact too.
+    await frame.getByText("Five cards").click();
+    await expect(input).toBeVisible();
+    await postAsArtifact(page, { type: "escape" });
+    await expect(composer).toHaveCount(0);
+
+    await frame.getByText("Five cards").click();
+    await input.fill("Why five?");
+    await postAsArtifact(page, { type: "escape" });
+    await expect(composer).toHaveAttribute("data-nudged", "true");
+    await expect(input).toHaveValue("Why five?");
+
+    await postAsArtifact(page, { type: "leaving" });
+    await expect(
+      page.getByTestId("html-artifact-composer-hidden"),
+    ).toBeVisible();
+    await expect(input).toHaveValue("Why five?");
+    await postAsArtifact(page, { type: "ready" });
+    await expect(page.getByTestId("html-artifact-composer-hidden")).toHaveCount(
+      0,
+    );
+
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Why five?",
+    );
+    expect(readReview(projectDir, artifact).threads[0].anchor.id).toBe("cap");
+  });
+
+  test("doesn't send the review while a comment or reply is half written", async ({
+    page,
+  }) => {
+    const artifact = "half-written.html";
+    await openArtifact(
+      page,
+      writeProjectFile(
+        projectDir,
+        artifact,
+        '<!doctype html><p id="cap">Five cards</p><p id="days">Two days</p>',
+      ),
+    );
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await artifactFrame(page).getByText("Five cards").click();
+    const input = page.getByTestId("html-artifact-composer-input");
+    await input.fill("Why five?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    const thread = page.getByTestId("html-artifact-thread-c1");
+    await expect(thread).toBeVisible();
+
+    const send = page.getByTestId("review-handoff-button");
+    const status = page.getByTestId("review-handoff-status");
+    await artifactFrame(page).getByText("Two days").click();
+    await input.fill("Or three?");
+    await send.click();
+    await expect(status).toContainText("You’re still writing");
+    await expect(input).toHaveValue("Or three?");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("html-artifact-composer-cancel").click();
+
+    await thread.click();
+    const reply = page.getByTestId("html-artifact-thread-c1-reply-input");
+    await reply.fill("Four is plenty.");
+    await send.click();
+    await expect(status).toContainText("You’re still writing");
+    await expect(reply).toHaveValue("Four is plenty.");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("html-artifact-thread-c1-reply-submit").click();
+    await expect(thread).toContainText("Four is plenty.");
+
+    await send.click();
+    await expect(page.getByTestId("html-artifact-waiting")).toBeVisible();
+    expect(readReview(projectDir, artifact).threads).toHaveLength(1);
+  });
+
+  test("sends only a draft the reviewer has been shown @smoke", async ({
+    page,
+  }) => {
+    const artifact = "unseen.html";
+    const draft = (text: string) => `<!doctype html><p id="cap">${text}</p>`;
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      draft("Five cards"),
+    );
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await frame.getByText("Five cards").click();
+    await page.getByTestId("html-artifact-composer-input").fill("Why five?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    const send = page.getByTestId("review-handoff-button");
+    await expect(send).toBeEnabled();
+
+    // The agent rewrites the draft, and the new one is slow to load.
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const requested = page.waitForRequest("**/api/html-artifact/frame/**");
+    await page.route("**/api/html-artifact/frame/**", async (route) => {
+      await released;
+      await route.continue();
+    });
+    writeProjectFile(projectDir, artifact, draft("Forty cards"));
+    await requested;
+    await expect(send).toBeDisabled();
+    await expect(page.getByTestId("html-artifact-loading")).toBeVisible();
+
+    release();
+    await expect(frame.getByText("Forty cards")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-loading")).toHaveCount(0);
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect(page.getByTestId("html-artifact-waiting")).toBeVisible();
+    expect(readReview(projectDir, artifact).submission.html).toContain(
+      "Forty cards",
+    );
+  });
+
+  test("says when a changed part is hidden instead of closing the list", async ({
+    page,
+  }) => {
+    const artifact = "responsive-change.html";
+    const plan = (text: string) =>
+      `<!doctype html><style>@media (min-width: 600px) { #phone { display: none } }</style>
+<section id="both"><h2>Both</h2><p>${text}</p></section>
+<section id="phone"><h2>Phone only</h2><p>${text}</p></section>`;
+    const artifactPath = writeProjectFile(projectDir, artifact, plan("Before"));
+    await openArtifact(page, artifactPath);
+    await finishRound(page, artifact, 1);
+    writeProjectFile(projectDir, artifact, plan("After"));
+    await reopenArtifact(page, artifactPath);
+
+    await page.getByTestId("html-artifact-round-changes-open").click();
+    const phone = page.getByTestId("html-artifact-round-part-phone");
+    await expect(phone).toContainText("Hidden on the page right now");
+    await expect(phone.getByRole("button")).toHaveCount(0);
+    await page
+      .getByTestId("html-artifact-round-part-both")
+      .getByRole("button")
+      .click();
+    await expect(
+      page.getByTestId("html-artifact-thread-highlight"),
+    ).toBeVisible();
+
+    await page.getByTestId("html-artifact-width-mobile").click();
+    await page.getByTestId("html-artifact-round-changes-open").click();
+    await phone.getByRole("button").click();
+    await expect(artifactFrame(page).getByText("Phone only")).toBeInViewport();
+  });
+
+  test("keeps a comment on a paragraph whose link the reviewer opened", async ({
+    page,
+  }) => {
+    writeProjectFile(projectDir, "docs.html", "<!doctype html><p>Docs</p>");
+    const artifact = "linked.html";
+    const plan = (title: string) =>
+      `<!doctype html><h1 id="title">${title}</h1><p>See <a href="docs.html">the docs</a> first</p>`;
+    const artifactPath = writeProjectFile(projectDir, artifact, plan("Plan"));
+    await openArtifact(page, artifactPath);
+    const frame = artifactFrame(page);
+    const popup = page.waitForEvent("popup");
+    await frame.getByRole("link").click();
+    await (await popup).close();
+
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await frame.getByText("first").click({ position: { x: 4, y: 8 } });
+    await page.getByTestId("html-artifact-composer-input").fill("Which docs?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+    expect(readReview(projectDir, artifact).threads[0].anchor).toMatchObject({
+      tag: "p",
+      html: '<p>See <a href="docs.html">the docs</a> first</p>',
+    });
+
+    writeProjectFile(projectDir, artifact, plan("Revised plan"));
+    await expect(frame.getByText("Revised plan")).toBeVisible();
+    await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+  });
+
   test("the same plan keeps its snapshot across frame widths and interactions @smoke", async ({
     page,
   }) => {

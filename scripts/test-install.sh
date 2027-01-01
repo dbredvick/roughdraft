@@ -75,6 +75,49 @@ if roughdraft status >/dev/null; then
 fi
 echo "ok: a second run updates in place and retires the old server"
 
+# Someone with upstream's npm version, and a download that doesn't install. What
+# they had has to keep working. The folder's name is awkward on purpose.
+(
+  export HOME="$sandbox/upstream" npm_config_prefix="$sandbox/n\$pm \"q\""
+  upstream="$npm_config_prefix/lib/node_modules/roughdraft"
+  new_home "$HOME"
+  mkdir -p "$upstream" "$npm_config_prefix/bin"
+  echo '{"name":"roughdraft","version":"0.1.9","bin":"cli.js"}' >"$upstream/package.json"
+  printf '#!/bin/sh\necho upstream\n' >"$upstream/cli.js"
+  chmod +x "$upstream/cli.js"
+  ln -s ../lib/node_modules/roughdraft/cli.js "$npm_config_prefix/bin/roughdraft"
+
+  echo "not a package" >"$sandbox/broken.tgz"
+  if ROUGHDRAFT_TARBALL="$sandbox/broken.tgz" bash "$root/install.sh" >/dev/null 2>&1; then
+    echo "FAIL: reported success for a package that doesn't install" >&2
+    exit 1
+  fi
+  check "keeps the npm version when the new one doesn't install" upstream \
+    "$("$npm_config_prefix/bin/roughdraft")"
+
+  bash "$root/install.sh" >/dev/null
+  check "replaces the npm version, in a folder with an awkward name" \
+    "commit $commit" "$(in_new_terminal 'roughdraft --version')"
+  if [ -n "$(find "$npm_config_prefix/lib/node_modules" -maxdepth 1 -name '*roughdraft*')" ]; then
+    echo "FAIL: left the npm version behind" >&2
+    exit 1
+  fi
+)
+
+# zsh startup files kept outside the home folder.
+if command -v zsh >/dev/null; then
+  (
+    export HOME="$sandbox/zdotdir" SHELL="$(command -v zsh)"
+    export ZDOTDIR="$HOME/zsh" npm_config_prefix="$HOME/npm"
+    new_home "$HOME"
+    mkdir -p "$ZDOTDIR" "$npm_config_prefix"
+    mv "$HOME/.zprofile" "$ZDOTDIR/.zprofile"
+    bash "$root/install.sh" >/dev/null
+    check "checks the zsh profile it edits" "$npm_config_prefix/bin" \
+      "$(cat "$ZDOTDIR/.zprofile")"
+  )
+fi
+
 # Node from nodejs.org: npm's folder belongs to root and ~/.local/bin is on
 # nobody's PATH. An older roughdraft put there with sudo has to lose, too.
 export npm_config_prefix="$sandbox/root-owned"

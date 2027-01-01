@@ -314,6 +314,10 @@ function collectCriticChangeRanges(doc: ProseMirrorNode, suggestionId: string) {
   return ranges;
 }
 
+/**
+ * Where paragraphs made in Suggesting mode are marked as new. The mark is only
+ * ever first in its paragraph, where a word joiner from the author does nothing.
+ */
 function findSuggestedParagraphSentinels(
   doc: ProseMirrorNode,
   from: number,
@@ -322,13 +326,11 @@ function findSuggestedParagraphSentinels(
   const positions: number[] = [];
 
   doc.nodesBetween(from, to, (node, pos) => {
-    if (!node.isText || !node.text) return;
-
-    let index = node.text.indexOf(SUGGESTED_PARAGRAPH_SENTINEL);
-    while (index >= 0) {
-      positions.push(pos + index);
-      index = node.text.indexOf(SUGGESTED_PARAGRAPH_SENTINEL, index + 1);
-    }
+    if (!node.isTextblock) return;
+    const isNew = node.firstChild?.text?.startsWith(
+      SUGGESTED_PARAGRAPH_SENTINEL,
+    );
+    if (isNew && pos + 1 >= from) positions.push(pos + 1);
   });
 
   return positions;
@@ -344,9 +346,14 @@ function deleteTextAndEmptiedBlock(tr: Transaction, from: number, to: number) {
   tr.delete(from, to);
 
   const $from = tr.doc.resolve(from);
-  const { content, textContent } = $from.parent;
-  const hasInlineNodes = content.content.some((node) => !node.isText);
-  if (hasInlineNodes || textContent.trim()) return;
+  // Spaces alone don't make a paragraph in Markdown, unless they're written as
+  // entities or belong to another suggestion.
+  const isBlank = (node: ProseMirrorNode) =>
+    /^[ \t\r\n]*$/.test(node.text ?? "\ufffc") &&
+    !node.marks.some(({ type }) =>
+      ["markdownEscape", "criticChange"].includes(type.name),
+    );
+  if (!$from.parent.content.content.every(isBlank)) return;
 
   for (let depth = $from.depth; depth > 0; depth--) {
     const parent = $from.node(depth - 1);

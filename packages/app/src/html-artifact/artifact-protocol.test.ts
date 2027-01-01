@@ -101,6 +101,23 @@ describe("parseFrameMessage", () => {
   });
 });
 
+describe("anchor position ids", () => {
+  it("keeps the longest id Roughdraft tracks and drops anything longer", () => {
+    const longestPart = `part:${"x".repeat(200)}`;
+    const message = parseFrameMessage({
+      source: "roughdraft-artifact",
+      type: "anchors",
+      positions: ["anchored", "hidden", "detached"].flatMap((status) => [
+        { id: longestPart, status, rect: anchor.rect },
+        { id: `${longestPart}x`, status, rect: anchor.rect },
+      ]),
+    });
+    expect(
+      message?.type === "anchors" && message.positions.map(({ id }) => id),
+    ).toEqual([longestPart, longestPart, longestPart]);
+  });
+});
+
 describe("pinPoint", () => {
   it("places the pin where the reviewer clicked inside the element", () => {
     expect(pinPoint(anchor.rect, anchor.point)).toEqual({ x: 35, y: 40 });

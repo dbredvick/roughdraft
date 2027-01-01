@@ -179,6 +179,50 @@ describe("html review sidecar", () => {
     expect([thread.id, reply.id]).toEqual(["c8", "r5"]);
   });
 
+  it("issues unused ids when the file's own numbers are too big to count with", () => {
+    const huge = String(2 ** 53);
+    fs.writeFileSync(
+      htmlReviewPathFor(artifactPath),
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        lastIds: { thread: 1e300, reply: Number.MAX_SAFE_INTEGER },
+        threads: [
+          {
+            id: `c${huge}`,
+            body: "hand written",
+            anchor: null,
+            replies: [{ id: `r${huge}`, body: "by hand" }],
+          },
+        ],
+      }),
+    );
+    const ids = [`c${huge}`, `r${huge}`];
+    for (let i = 0; i < 3; i += 1) {
+      const thread = updateHtmlReview(artifactPath, (review) =>
+        addHtmlReviewThread(review, { body: "next", anchor: null }),
+      );
+      const reply = updateHtmlReview(artifactPath, (review) =>
+        addHtmlReviewReply(review, { parentId: thread.id, body: "next" }),
+      );
+      ids.push(thread.id, reply.id);
+    }
+    expect(new Set(ids).size).toBe(8);
+  });
+
+  it("says which id is used twice instead of guessing which comment is meant", () => {
+    const thread = { id: "c1", body: "hand written", anchor: null };
+    fs.writeFileSync(
+      htmlReviewPathFor(artifactPath),
+      JSON.stringify({
+        format: "roughdraft-html-review",
+        version: 1,
+        threads: [thread, { ...thread, body: "another" }],
+      }),
+    );
+    expect(() => readHtmlReview(artifactPath)).toThrow(/"c1" is used twice/);
+  });
+
   it("keeps every change when separate processes write at the same time", async () => {
     // The Roughdraft server and an agent's MCP process are separate writers.
     const writers = 4;

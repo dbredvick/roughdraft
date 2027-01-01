@@ -447,6 +447,10 @@ export function createSourcePreservingSerializer(
       start = previous?.end ?? next.start;
       end = start;
       markdown = previous ? `\n\n${markdown}` : `${markdown}\n\n`;
+      // A link definition right below would turn into text of the paragraph.
+      if (previous && /^\n[ \t]*[^ \t\n]/.test(body.slice(end))) {
+        markdown += "\n";
+      }
     } else if (canCutOut && nodes.every(isEmptyParagraph) && definitions[0]) {
       markdown = definitions.join("\n");
     } else if (canCutOut && nodes.every(isEmptyParagraph)) {
@@ -482,7 +486,7 @@ export function createSourcePreservingSerializer(
       read(
         body.slice(previous?.start ?? start, start) +
           markdown +
-          body.slice(end, next?.end ?? end),
+          body.slice(end, next?.end),
       ).doc.content ?? [],
     );
     // Typed Markdown such as `**` is read back as formatting, however the

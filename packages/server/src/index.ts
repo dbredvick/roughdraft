@@ -8,7 +8,12 @@ import {
   appendRoughdraftDocumentComment,
   extractRoughdraftReviewIndex,
 } from "@roughdraft/rfm";
-import express, { type Express, type Request, type Response } from "express";
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from "express";
 import {
   fileVersionFromContent,
   fileVersionFromFile,
@@ -19,7 +24,7 @@ import {
   registerHtmlArtifactRoutes,
   rejectOpaqueOriginRequests,
 } from "./html-artifact.js";
-import { servableProjectFile } from "./project-files.js";
+import { isInsideDirectory, servableProjectFile } from "./project-files.js";
 import {
   addHtmlReviewThread,
   HtmlReviewFileError,
@@ -43,6 +48,8 @@ import {
 } from "./network.js";
 import { serveLiveEvents } from "./live-events.js";
 import {
+  assertUtf8,
+  NotUtf8Error,
   openMarkdownFeedback,
   updateMarkdownFile,
   withMarkdownFileLock,
@@ -208,7 +215,8 @@ function markdownPageFromFile(
   content: string;
   version: string;
 } {
-  const content = fs.readFileSync(absolutePath, "utf-8");
+  const bytes = fs.readFileSync(absolutePath);
+  const content = bytes.toString("utf8");
   const stats = fs.statSync(absolutePath);
   const fallbackTitle = path.basename(relativePath, ".md");
 
@@ -216,7 +224,7 @@ function markdownPageFromFile(
     id: pageIdFromRelativePath(relativePath),
     title: titleFromContent(content, fallbackTitle),
     content,
-    version: fileVersionFromContent(stats, content),
+    version: fileVersionFromContent(stats, bytes),
   };
 }
 
@@ -242,13 +250,7 @@ function ensureProjectPath(
 ): string | null {
   const normalized = relativePath.replace(/^\.?\//, "");
   const absolute = path.resolve(projectDir, normalized);
-  const relative = path.relative(projectDir, absolute);
-
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
-    return null;
-  }
-
-  return absolute;
+  return isInsideDirectory(projectDir, absolute) ? absolute : null;
 }
 
 function pageFilePathFromId(projectDir: string, id: string): string | null {
@@ -317,7 +319,7 @@ function formatDisplayPath(targetPath: string, homeDir: string): string {
   }
 
   const relativeToHome = path.relative(normalizedHome, normalizedTarget);
-  if (!relativeToHome.startsWith("..") && !path.isAbsolute(relativeToHome)) {
+  if (isInsideDirectory(normalizedHome, normalizedTarget)) {
     return `~/${relativeToHome.split(path.sep).join("/")}`;
   }
 
@@ -477,17 +479,12 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   app.use("/api", rejectOpaqueOriginRequests);
   app.use(express.json({ limit: "50mb" }));
 
+  /** Exactly as sent: a folder's name can start or end with a space. */
   function requestedProjectPath(req: Request): string | null {
-    const queryPath =
-      typeof req.query.projectPath === "string"
-        ? req.query.projectPath.trim()
-        : "";
-    const bodyPath =
-      typeof req.body?.projectPath === "string"
-        ? req.body.projectPath.trim()
-        : "";
-    const nextPath = queryPath || bodyPath;
-    return nextPath.length > 0 ? nextPath : null;
+    for (const requested of [req.query.projectPath, req.body?.projectPath]) {
+      if (typeof requested === "string" && requested.trim()) return requested;
+    }
+    return null;
   }
 
   function projectDirFromRequest(
@@ -663,6 +660,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
           })}\n\n`,
         );
       },
+      { reportFirst: true },
     );
 
     req.on("close", stopWatching);
@@ -722,7 +720,8 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
     if (isHtmlArtifactPath(target.absolutePath)) {
       let review: ReturnType<typeof readHtmlReview>;
-      const html = fs.readFileSync(target.absolutePath, "utf8");
+      const htmlBytes = fs.readFileSync(target.absolutePath);
+      const html = htmlBytes.toString("utf8");
       const stats = fs.statSync(target.absolutePath);
       const version = htmlContentVersion(html);
       if (
@@ -769,7 +768,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       const { event } = emitHtmlReview(
         target,
         review,
-        fileVersionFromContent(stats, html),
+        fileVersionFromContent(stats, htmlBytes),
         overallComment,
       );
       // A command can go away while the review is on its way to it, so tell
@@ -956,6 +955,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
         return;
       }
 
+      assertUtf8(absolutePath, fs.readFileSync(absolutePath));
       fs.writeFileSync(absolutePath, content);
       res.json(markdownPageFromFile(relativePath, absolutePath));
     });
@@ -1369,8 +1369,8 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
   app.post("/api/project/open", (req, res) => {
     const requestedPath =
-      typeof req.body?.path === "string" ? req.body.path.trim() : "";
-    if (!requestedPath) {
+      typeof req.body?.path === "string" ? req.body.path : "";
+    if (!requestedPath.trim()) {
       res.status(400).json({ error: "path is required" });
       return;
     }
@@ -1390,8 +1390,8 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
 
   app.post("/api/project/create", (req, res) => {
     const requestedPath =
-      typeof req.body?.path === "string" ? req.body.path.trim() : "";
-    if (!requestedPath) {
+      typeof req.body?.path === "string" ? req.body.path : "";
+    if (!requestedPath.trim()) {
       res.status(400).json({ error: "path is required" });
       return;
     }
@@ -1451,6 +1451,13 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       mimeType: payload.mimeType || "application/octet-stream",
     });
   });
+
+  app.use(
+    (error: unknown, _req: Request, res: Response, next: NextFunction) => {
+      if (!(error instanceof NotUtf8Error)) return next(error);
+      res.status(422).json({ error: error.message });
+    },
+  );
 
   // --- Static files & SPA fallback ---
 

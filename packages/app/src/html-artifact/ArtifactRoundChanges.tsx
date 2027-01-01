@@ -1,4 +1,4 @@
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, EyeOff } from "lucide-react";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
@@ -45,12 +45,15 @@ export function ArtifactRoundChanges({
   onOpenChange,
   changes,
   previousParts,
+  isShown,
   onSelect,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   changes: PartChanges | null;
   previousParts?: ArtifactPart[] | null;
+  /** Whether the page has somewhere to scroll to for this part right now. */
+  isShown: (id: string) => boolean;
   onSelect: (id: string) => void;
 }) {
   const groups = ["changed", "moved", "added", "removed"] as const;
@@ -75,6 +78,7 @@ export function ArtifactRoundChanges({
                 (kind) =>
                   changes?.[kind].map((part) => {
                     const style = changeStyles[kind];
+                    const label = part.label || `#${part.id}`;
                     const excerpts =
                       kind === "changed"
                         ? changeExcerpts(
@@ -102,7 +106,18 @@ export function ArtifactRoundChanges({
                           </span>
                           {kind === "removed" ? (
                             <span className="min-w-0 truncate text-muted-foreground line-through">
-                              {part.label || `#${part.id}`}
+                              {label}
+                            </span>
+                          ) : !isShown(part.id) ? (
+                            // Hidden by this width, a closed section or a tab.
+                            <span className="min-w-0 flex-1 px-2 text-xs/relaxed">
+                              <span className="block truncate font-medium">
+                                {label}
+                              </span>
+                              <span className="flex items-center gap-1.5 text-muted-foreground">
+                                <EyeOff className="size-3.5 shrink-0" />
+                                Hidden on the page right now
+                              </span>
                             </span>
                           ) : (
                             <Button
@@ -112,7 +127,7 @@ export function ArtifactRoundChanges({
                               onClick={() => onSelect(part.id)}
                             >
                               <span className="min-w-0 flex-1 truncate text-left">
-                                {part.label || `#${part.id}`}
+                                {label}
                               </span>
                               <ArrowUpRight />
                             </Button>

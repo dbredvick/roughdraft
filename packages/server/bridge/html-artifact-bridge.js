@@ -1624,8 +1624,20 @@ function installArtifactBridge(sourceSnapshot) {
       destination.hash = "";
       here.hash = "";
       if (destination.href === here.href) return;
+      const original = ["target", "rel"].map((name) => [
+        name,
+        link.getAttribute(name),
+      ]);
       link.target = "_blank";
       link.rel = "noopener noreferrer";
+      // Comments are matched on the page's own markup, so put it back once the
+      // browser has followed the link.
+      setTimeout(() => {
+        for (const [name, value] of original) {
+          if (value === null) link.removeAttribute(name);
+          else link.setAttribute(name, value);
+        }
+      }, 0);
     },
     true,
   );

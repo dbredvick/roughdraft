@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
+import { nextId } from "../../rfm/src/ids";
 import type { CriticChangeAttrs } from "./editor-extensions";
 
 /**
@@ -12,7 +13,7 @@ type SuggestionPart = Pick<CriticChangeAttrs, "changeId" | "extraMetadata">;
 
 /** The id of the whole suggestion that this part belongs to. */
 export function getSuggestionId(part: SuggestionPart): string {
-  return part.extraMetadata?.with ?? part.changeId;
+  return part.extraMetadata?.with || part.changeId;
 }
 
 export function asPartOf<T extends SuggestionPart>(
@@ -34,20 +35,8 @@ export function getElementSuggestionId(
   );
 }
 
-export function createNextChangeId(
-  existingChanges: Iterable<SuggestionPart>,
-): string {
-  let maxId = 0;
-
-  for (const change of existingChanges) {
-    // The first part can be gone from the file while others still name it.
-    for (const id of [change.changeId, getSuggestionId(change)]) {
-      const match = id.match(/^s(\d+)$/);
-      if (match) maxId = Math.max(maxId, Number.parseInt(match[1], 10));
-    }
-  }
-
-  return `s${maxId + 1}`;
+export function createNextChangeId(usedIds: Iterable<string>): string {
+  return nextId("s", usedIds);
 }
 
 function getChangeMark(node: ProseMirrorNode) {
@@ -71,6 +60,23 @@ export function getDocumentCriticChanges(
   return [...changes.values()];
 }
 
+/** The ids in a document that a new suggestion or comment can't take. */
+export function getUsedIds(doc: ProseMirrorNode): string[] {
+  const ids = new Set<string>();
+  doc.descendants((node) => {
+    for (const { type, attrs } of node.marks) {
+      if (type.name === "commentRef") {
+        for (const id of attrs.commentIds as string[]) ids.add(id);
+      }
+    }
+    const change = getChangeMark(node)?.attrs as CriticChangeAttrs | undefined;
+    if (!change) return;
+    // The first part can be gone from the file while others still name it.
+    ids.add(change.changeId).add(getSuggestionId(change));
+  });
+  return [...ids];
+}
+
 /** The ids of the parts that make up a suggestion, in document order. */
 export function getSuggestionPartIds(
   doc: ProseMirrorNode,
@@ -85,7 +91,7 @@ export function getSuggestionPartIds(
 function separateParts(tr: Transaction): Transaction | null {
   const { doc } = tr;
   const written = new Set<string>();
-  const changes: SuggestionPart[] = [];
+  const usedIds: string[] = [];
 
   doc.descendants((block, blockPos) => {
     if (!block.inlineContent) return;
@@ -98,14 +104,12 @@ function separateParts(tr: Transaction): Transaction | null {
         currentId = mark?.attrs.changeId;
         part = null;
         if (mark && currentId && written.has(currentId)) {
-          if (changes.length === 0) {
-            changes.push(...getDocumentCriticChanges(doc));
-          }
+          if (usedIds.length === 0) usedIds.push(...getUsedIds(doc));
           part = asPartOf(getSuggestionId(mark.attrs as CriticChangeAttrs), {
-            changeId: createNextChangeId(changes),
+            changeId: createNextChangeId(usedIds),
             extraMetadata: mark.attrs.extraMetadata,
           });
-          changes.push(part);
+          usedIds.push(part.changeId);
         }
         if (currentId) written.add(currentId);
       }

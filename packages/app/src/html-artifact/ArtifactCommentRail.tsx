@@ -43,6 +43,8 @@ interface ArtifactCommentRailProps {
   selectedThreadId: string | null;
   onSelectThread: (threadId: string) => void;
   onHoverThread: (threadId: string | null) => void;
+  /** Whether a thread holds a reply that hasn't been sent. */
+  onReplyDraftChange: (threadId: string, hasText: boolean) => void;
   onReply: (threadId: string, body: string) => Promise<void>;
   onSetResolved: (threadId: string, resolved: boolean) => Promise<void>;
   onDelete: (threadId: string) => Promise<void>;
@@ -70,6 +72,7 @@ export function ArtifactCommentRail({
   selectedThreadId,
   onSelectThread,
   onHoverThread,
+  onReplyDraftChange,
   onReply,
   onSetResolved,
   onDelete,
@@ -168,6 +171,7 @@ export function ArtifactCommentRail({
         selected={thread.id === selectedThreadId}
         onSelect={() => onSelectThread(thread.id)}
         onHover={(hovering) => onHoverThread(hovering ? thread.id : null)}
+        onReplyDraftChange={onReplyDraftChange}
         onReply={(body) => onReply(thread.id, body)}
         onSetResolved={(resolved) => onSetResolved(thread.id, resolved)}
         onDelete={() => onDelete(thread.id)}
@@ -249,6 +253,7 @@ function ThreadCard({
   selected,
   onSelect,
   onHover,
+  onReplyDraftChange,
   onReply,
   onSetResolved,
   onDelete,
@@ -274,6 +279,7 @@ function ThreadCard({
   selected: boolean;
   onSelect: () => void;
   onHover: (hovering: boolean) => void;
+  onReplyDraftChange: (threadId: string, hasText: boolean) => void;
   onReply: (body: string) => Promise<void>;
   onSetResolved: (resolved: boolean) => Promise<void>;
   onDelete: () => Promise<void>;
@@ -281,6 +287,12 @@ function ThreadCard({
   const [reply, setReply] = useState("");
   const [busy, setBusy] = useState(false);
   const resolved = thread.status === "resolved";
+
+  const hasReplyText = !!reply.trim();
+  useEffect(() => {
+    onReplyDraftChange(thread.id, hasReplyText);
+    return () => onReplyDraftChange(thread.id, false);
+  }, [hasReplyText, onReplyDraftChange, thread.id]);
 
   const run = async (action: () => Promise<void>) => {
     if (busy) return;

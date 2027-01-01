@@ -58,6 +58,9 @@ const reviewCompleteTitles = [
 ] as const;
 type ReviewCompleteTitle = (typeof reviewCompleteTitles)[number];
 
+/** Something the reviewer has to do before their review can go. */
+export class ReviewNotReadyError extends Error {}
+
 export function buildReviewHandoffCopyMessage(documentPath: string) {
   return `I am done reviewing this file: ${documentPath}`;
 }
@@ -137,6 +140,8 @@ interface ReviewHandoffControlProps {
   showSuccessPopover?: boolean;
   /** The review is kept until an agent asks for it, so it can always be sent. */
   savesWithoutAgent?: boolean;
+  /** False until the document the review is about is on screen. */
+  documentShown?: boolean;
   onCompleteReview: (
     options?: CompleteReviewOptions,
   ) => Promise<CompleteReviewResult>;
@@ -153,6 +158,7 @@ export function ReviewHandoffControl({
   submissionPending = false,
   showSuccessPopover = true,
   savesWithoutAgent = false,
+  documentShown = true,
   onCompleteReview,
 }: ReviewHandoffControlProps) {
   const [reviewHandoffState, setReviewHandoffState] =
@@ -167,7 +173,9 @@ export function ReviewHandoffControl({
     getRandomReviewCompleteTitle(),
   );
   const [overallComment, setOverallComment] = useState("");
+  const [commentSaved, setCommentSaved] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [notReady, setNotReady] = useState(false);
   const sawNoWatcherAfterNotifiedRef = useRef(false);
   const handoffCountRef = useRef(0);
 
@@ -244,12 +252,21 @@ export function ReviewHandoffControl({
 
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) => {
-      if (!documentPath || reviewHandoffState === "notifying") return;
+      if (
+        !documentPath ||
+        !documentShown ||
+        reviewHandoffState === "notifying"
+      ) {
+        return;
+      }
 
       setReviewHandoffState("notifying");
       try {
         const result = await onCompleteReview(options);
         handoffCountRef.current += 1;
+        setCommentSaved(!!result.commentSaved);
+        // Sending it again would put a second copy in the file.
+        if (result.commentSaved) setOverallComment("");
         if (result.delivered) {
           setReviewWatcherCount(0);
           setReviewHandoffState("notified");
@@ -261,13 +278,21 @@ export function ReviewHandoffControl({
           setReviewHandoffPopoverOpen(true);
         }
       } catch (error) {
-        console.error("Failed to complete review:", error);
+        const isNotReady = error instanceof ReviewNotReadyError;
+        if (!isNotReady) console.error("Failed to complete review:", error);
+        setNotReady(isNotReady);
         setHandoffError(error instanceof Error ? error.message : null);
         setReviewHandoffState("error");
         setReviewHandoffPopoverOpen(true);
       }
     },
-    [documentPath, onCompleteReview, reviewHandoffState, showSuccessPopover],
+    [
+      documentPath,
+      documentShown,
+      onCompleteReview,
+      reviewHandoffState,
+      showSuccessPopover,
+    ],
   );
 
   const showReviewHandoffButton =
@@ -289,27 +314,37 @@ export function ReviewHandoffControl({
       : reviewHandoffState === "error" || reviewHandoffState === "undelivered"
         ? AlertTriangle
         : null;
+  const showsRobots =
+    reviewHandoffState === "notifying" || reviewHandoffState === "notified";
   const reviewHandoffStatusTitle =
     reviewHandoffState === "undelivered"
       ? "No agent is watching now"
       : reviewHandoffState === "error"
-        ? "Could not notify agent"
-        : reviewCompleteTitle;
+        ? notReady
+          ? "Your review wasn’t sent"
+          : "Could not notify agent"
+        : reviewHandoffState === "notifying"
+          ? "Sending your review"
+          : reviewCompleteTitle;
   const reviewHandoffStatusBody =
     reviewHandoffState === "undelivered"
-      ? "The handoff was not delivered because the watcher is no longer connected."
+      ? `The handoff was not delivered because the watcher is no longer connected.${commentSaved ? " Your comment is saved in the file." : ""}`
       : reviewHandoffState === "error"
-        ? (reviewLabel && handoffError) ||
+        ? ((reviewLabel || notReady) && handoffError) ||
           "Roughdraft could not send the handoff. Check that the local server is still running."
-        : null;
+        : reviewHandoffState === "notifying"
+          ? "Keep this window open until it’s sent."
+          : null;
   const reviewHandoffCopyMessage = buildReviewHandoffCopyMessage(
     documentPath ?? "",
   );
-  const reviewHandoffDisabled = isReviewHandoffDisabled({
-    saveState,
-    documentDiskChangeState,
-    reviewHandoffState,
-  });
+  const reviewHandoffDisabled =
+    isReviewHandoffDisabled({
+      saveState,
+      documentDiskChangeState,
+      reviewHandoffState,
+    }) ||
+    (!documentShown && reviewHandoffState === "idle");
   const reviewHandoffButtonDisabled =
     reviewHandoffDisabled && reviewHandoffState !== "notified";
   const trimmedOverallComment = overallComment.trim();
@@ -401,7 +436,7 @@ export function ReviewHandoffControl({
         />
       </div>
       <PopoverContent
-        className={reviewHandoffState === "idle" ? undefined : "pt-0"}
+        className={showsRobots ? "pt-0" : undefined}
         aria-label={
           reviewHandoffState === "idle"
             ? "Review handoff comment"
@@ -443,7 +478,7 @@ export function ReviewHandoffControl({
               data-testid="review-handoff-submit-comment"
               size="lg"
               className="w-full rounded-[7px] bg-black text-sm font-bold text-white hover:bg-black/85 focus-visible:ring-black/25 dark:bg-white dark:text-black dark:hover:bg-white/90"
-              disabled={!trimmedOverallComment}
+              disabled={!trimmedOverallComment || !documentShown}
             >
               <CheckCheck className="size-4" />
               Submit with comment
@@ -451,15 +486,17 @@ export function ReviewHandoffControl({
           </form>
         ) : (
           <div>
-            <div className="mb-3 flex h-[170px] items-center justify-center overflow-hidden">
-              <RobotsHighFiveToy
-                onHighFive={() =>
-                  setReviewCompleteTitle((currentTitle) =>
-                    getRandomReviewCompleteTitleExcept(currentTitle),
-                  )
-                }
-              />
-            </div>
+            {showsRobots ? (
+              <div className="mb-3 flex h-[170px] items-center justify-center overflow-hidden">
+                <RobotsHighFiveToy
+                  onHighFive={() =>
+                    setReviewCompleteTitle((currentTitle) =>
+                      getRandomReviewCompleteTitleExcept(currentTitle),
+                    )
+                  }
+                />
+              </div>
+            ) : null}
             <div className="flex items-start gap-3">
               {reviewHandoffState === "notifying" ||
               reviewHandoffState === "error" ||

@@ -29,9 +29,10 @@ export class ApiBackend implements StorageBackend {
 
   private buildUrl(route: string, params?: Record<string, string>): string {
     const url = new URL(route, window.location.origin);
-    const projectPath = this.info.projectPath?.trim();
+    // As it is: a folder's name can start or end with a space.
+    const { projectPath } = this.info;
 
-    if (projectPath) {
+    if (projectPath?.trim()) {
       url.searchParams.set("projectPath", projectPath);
     }
 
@@ -145,7 +146,11 @@ export class ApiBackend implements StorageBackend {
     }
 
     const payload = (await res.json()) as { delivered?: unknown };
-    return { delivered: payload.delivered === true };
+    // The server saves the comment before it looks for an agent to tell.
+    return {
+      delivered: payload.delivered === true,
+      commentSaved: !!overallComment,
+    };
   }
 
   async getReviewWatchStatus(relativePath: string): Promise<ReviewWatchStatus> {

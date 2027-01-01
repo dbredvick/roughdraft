@@ -551,6 +551,53 @@ describe("extractRoughdraftReviewIndex", () => {
     });
   });
 
+  const comment =
+    '{==text==}{>>Not this<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}';
+
+  it.each([
+    [
+      "a stray backtick above",
+      `A stray \` here.\n\n${comment}\n\nAnd \`code\`.`,
+    ],
+    ["an escaped backtick", `An escaped \\\` and ${comment}, then \`code\`.`],
+    ["a longer run of backticks", `One \` and ${comment} and \`\`two\`\`.`],
+    ["unclosed backticks", `Two \`\` and ${comment} and \`one.`],
+    ["a stray backtick in the item above", `- One \`\n- ${comment} \`code\``],
+    ["a stray backtick in the heading above", `# One \`\n${comment} \`a\``],
+    ["a stray backtick above a heading", `One \`\n## ${comment} \`a\``],
+    ["a stray backtick in a quote", `> One \`\n>\n> ${comment} \`a\``],
+    [
+      "a stray backtick in another table cell",
+      `| A | B |\n| - | - |\n| a \` | ${comment} \` |\n`,
+    ],
+  ])("reads a comment beside %s", (_name, markdown) => {
+    expect(extractRoughdraftReviewIndex(markdown).items).toMatchObject([
+      { id: "c1", text: "Not this" },
+    ]);
+    expect(validateRoughdraftMarkdown(markdown).summary.comments).toBe(1);
+  });
+
+  it.each([
+    ["over two lines", `\`one\n${comment}\``],
+    ["with backticks in it", `\`\` a \` ${comment} \`\``],
+    ["that ends in a backslash", `\`${comment}\\\``],
+    ["in a list item, over two lines", `- \`one\n  ${comment}\``],
+  ])("leaves out markup in code %s", (_name, markdown) => {
+    expect(extractRoughdraftReviewIndex(markdown).items).toEqual([]);
+  });
+
+  it("does not read an empty `with` as the first part of an edit", () => {
+    const details = 'by="user" at="2026-04-28T12:00:00.000Z" with=""';
+    const markdown = `{++a++}{id="s1" ${details}} {++b++}{id="s2" ${details}}\n`;
+
+    const resolved = markRoughdraftResolved(markdown, { targetId: "s1" });
+
+    expect(extractRoughdraftReviewIndex(resolved).items).toMatchObject([
+      { id: "s1", status: "resolved" },
+      { id: "s2", status: null },
+    ]);
+  });
+
   it("does not extract CriticMarkup-looking text inside YAML endmatter bodies", () => {
     const index = extractRoughdraftReviewIndex(
       [
@@ -1036,19 +1083,61 @@ describe("RFM mutation helpers", () => {
     ]);
   });
 
-  it("rejects reply text that would close CriticMarkup early", () => {
-    const markdown =
-      '{>>Needs proof<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}\n';
+  it.each([
+    ["a comment", "{>>Needs proof<<}", ""],
+    ["a comment inside a highlight", "{=={++a++}{>>Needs proof<<}", " b==}"],
+  ])("keeps a reply to %s whole when it quotes review markup", (_name, comment, after) => {
+    const message = "Write {==a==}{>>b<<}, {++c++}, {--d--} or {~~e~>f~~}.";
+    const details = 'id="c1" by="user" at="2026-04-28T12:00:00.000Z"';
 
-    expect(() =>
-      appendRoughdraftReply(markdown, {
-        parentId: "c1",
-        id: "c2",
-        author: "AI",
-        at: "2026-04-28T12:10:00.000Z",
-        message: "This closes early <<} and corrupts the thread.",
-      }),
-    ).toThrow(/CriticMarkup close delimiter/);
+    const updated = appendRoughdraftReply(
+      `${comment}{${details}}${after} The rest.\n`,
+      { parentId: "c1", message },
+    );
+
+    expect(
+      extractRoughdraftReviewIndex(updated).items.find(
+        ({ parentId }) => parentId === "c1",
+      ),
+    ).toMatchObject({ id: "c2", text: message });
+    expect(updated).toMatch(/ The rest\.\n$/);
+  });
+
+  describe("picking an id", () => {
+    const at = "2026-04-28T12:00:00.000Z";
+
+    it.each([
+      ["the largest exact number", "c9007199254740991", "c9007199254740992"],
+      ["a number past it", "c9007199254740992", "c9007199254740993"],
+      ["another kind of id", "c1x", "c1"],
+    ])("counts on from %s", (_name, id, next) => {
+      expect(
+        nextRoughdraftCommentId(`{>>One<<}{id="${id}" by="user" at="${at}"}\n`),
+      ).toBe(next);
+    });
+
+    it("passes over ids that only the YAML still has", () => {
+      const markdown = `Text {==a==}{>>One<<}{#c1}.\n\n---\ncomments:\n  c1: { by: user, at: "${at}" }\n  c2: { by: user, at: "${at}" }\nsuggestions:\n  c3: { by: user, at: "${at}" }\n`;
+
+      expect(nextRoughdraftCommentId(markdown)).toBe("c4");
+    });
+
+    it("refuses an id that is in use, rather than replace its comment", () => {
+      const markdown = appendRoughdraftDocumentComment("Text.\n", {
+        message: "First",
+      });
+
+      expect(() =>
+        appendRoughdraftDocumentComment(markdown, { message: "x", id: "c1" }),
+      ).toThrow("The id c1 is already in use");
+      expect(() =>
+        appendRoughdraftReply(markdown, {
+          parentId: "c1",
+          message: "x",
+          id: "c1",
+        }),
+      ).toThrow("The id c1 is already in use");
+    });
   });
 
   describe("when a reply would break the text around an inline comment", () => {

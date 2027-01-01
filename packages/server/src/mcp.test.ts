@@ -99,24 +99,25 @@ describe("mcp", () => {
     });
   });
 
-  it("does not write a reply when the message contains a CriticMarkup close delimiter", async () => {
-    const original =
-      '# Draft\n\n{>>Needs proof<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}\n';
-    fs.writeFileSync(documentPath, original);
+  it("keeps a reply whole when it contains a CriticMarkup close delimiter", async () => {
+    fs.writeFileSync(
+      documentPath,
+      '# Draft\n\n{>>Needs proof<<}{id="c1" by="user" at="2026-04-28T12:00:00.000Z"}\n',
+    );
+    const message = "This closes early <<} and used to break parsing.";
+    const env = { ROUGHDRAFT_STATE_FILE: stateFile };
+
+    await callTool(
+      "roughdraft_reply_to_comment",
+      { documentPath, parentId: "c1", message },
+      env,
+    );
 
     await expect(
-      callTool(
-        "roughdraft_reply_to_comment",
-        {
-          documentPath,
-          parentId: "c1",
-          message: "This closes early <<} and breaks parsing.",
-        },
-        { ROUGHDRAFT_STATE_FILE: stateFile },
-      ),
-    ).rejects.toThrow(/CriticMarkup close delimiter/);
-
-    expect(fs.readFileSync(documentPath, "utf8")).toBe(original);
+      callTool("roughdraft_get_pending_feedback", { documentPath }, env),
+    ).resolves.toMatchObject({
+      items: [{ id: "c1" }, { id: "c2", parentId: "c1", text: message }],
+    });
   });
 
   it("reads, replies to and resolves comments pinned to an HTML artifact", async () => {

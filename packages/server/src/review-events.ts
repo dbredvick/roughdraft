@@ -63,6 +63,8 @@ interface Waiter {
 
 const DEFAULT_BATCH_WINDOW_MS = 250;
 const MAX_RETAINED_EVENTS = 100;
+/** The longest a timer can be, 24 days. Past that it fires straight away. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 type NormalizedWaitOptions = Required<
   Omit<WaitForReviewEventsOptions, "documentPath" | "timeoutMs">
@@ -216,7 +218,7 @@ function normalizeWaitOptions(
     afterSequence: Math.max(0, options.afterSequence ?? 0),
     timeoutMs:
       options.timeoutMs !== undefined
-        ? clamp(options.timeoutMs, 0, 300_000)
+        ? clamp(options.timeoutMs, 0, MAX_TIMER_MS)
         : undefined,
     batchWindowMs: clamp(
       options.batchWindowMs ?? DEFAULT_BATCH_WINDOW_MS,
@@ -256,15 +258,20 @@ function appendSlog(event: string, data: Record<string, unknown>): void {
   const file = process.env.THOUGHTFUL_SLOG_FILE;
   if (!file) return;
 
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(
-    file,
-    `${JSON.stringify({
-      ts: new Date().toISOString(),
-      runId: process.env.THOUGHTFUL_SLOG_RUN_ID ?? "manual",
-      source: "packages/server/src/review-events.ts",
-      event,
-      data,
-    })}\n`,
-  );
+  // A log is for debugging. Losing a line must not lose the review.
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(
+      file,
+      `${JSON.stringify({
+        ts: new Date().toISOString(),
+        runId: process.env.THOUGHTFUL_SLOG_RUN_ID ?? "manual",
+        source: "packages/server/src/review-events.ts",
+        event,
+        data,
+      })}\n`,
+    );
+  } catch (error) {
+    console.error(`Could not write to ${file}:`, error);
+  }
 }

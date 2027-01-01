@@ -14,11 +14,9 @@ import {
   type MouseEvent,
   type MutableRefObject,
   type ReactNode,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
 } from "react";
 import { Button } from "./components/ui/button";
 import { Textarea } from "./components/ui/textarea";
@@ -39,10 +37,7 @@ import { cn } from "./lib/utils";
 
 interface CommentEditorListProps {
   comments: CriticComment[];
-  /**
-   * Show only threads holding one of these. The rest of `comments` keep any
-   * half-written text until they're shown again.
-   */
+  /** Show only threads holding one of these. */
   visibleCommentIds?: string[];
   /** These comments are about the document, not a passage in it. */
   wholeDocument?: boolean;
@@ -54,6 +49,13 @@ interface CommentEditorListProps {
   interactive?: boolean;
   /** Fold resolved threads down to what was asked and how it was settled. */
   collapseResolved?: boolean;
+  /**
+   * The text being written for each comment that is open for editing. Kept by
+   * the page, because it shows some comments in two places.
+   */
+  commentDrafts: ReadonlyMap<string, string>;
+  /** Null when it's no longer being edited. */
+  onCommentDraftChange: (commentId: string, text: string | null) => void;
   onDeleteComment: (commentId: string) => void;
   onUpdateComment: (commentId: string, nextContent: string) => void;
   onSelectComment?: (commentId: string) => void;
@@ -77,6 +79,7 @@ export interface CommentActionDefinition {
   presentation?: "default" | "popover";
   icon: ReactNode;
   compact?: boolean;
+  disabled?: boolean;
   onClick: (event: MouseEvent) => void;
 }
 
@@ -128,6 +131,18 @@ export function WholeDocumentLabel({ className }: { className?: string }) {
   );
 }
 
+/** Whether any of these comments has text in its box that isn't saved. */
+export function hasUnsavedCommentText(
+  comments: Iterable<CriticComment>,
+  commentDrafts: ReadonlyMap<string, string>,
+) {
+  for (const { id, content } of comments) {
+    const text = commentDrafts.get(id);
+    if (text?.trim() && text !== content) return true;
+  }
+  return false;
+}
+
 export function CommentEditorList({
   comments,
   visibleCommentIds,
@@ -139,6 +154,8 @@ export function CommentEditorList({
   testId,
   interactive = true,
   collapseResolved = false,
+  commentDrafts,
+  onCommentDraftChange,
   onDeleteComment,
   onUpdateComment,
   onSelectComment,
@@ -153,8 +170,6 @@ export function CommentEditorList({
   getCommentActions,
 }: CommentEditorListProps) {
   const textareaRefs = useRef(new Map<string, HTMLTextAreaElement>());
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [editingCommentIds, setEditingCommentIds] = useState<string[]>([]);
   const allThreads = useMemo(() => buildCommentThreads(comments), [comments]);
   const threads = visibleCommentIds
     ? allThreads.filter((thread) =>
@@ -192,46 +207,12 @@ export function CommentEditorList({
     onReplyComment(rootCommentId);
   };
 
-  useEffect(() => {
-    const validCommentIds = new Set(comments.map((comment) => comment.id));
-
-    setDrafts((current) =>
-      Object.fromEntries(
-        Object.entries(current).filter(([commentId]) =>
-          validCommentIds.has(commentId),
-        ),
-      ),
-    );
-    setEditingCommentIds((current) =>
-      current.filter((commentId) => validCommentIds.has(commentId)),
-    );
-  }, [comments]);
-
   // Layout effects run in the same step as the click or shortcut that added the
   // comment, so the box has focus before the next key press arrives.
   useLayoutEffect(() => {
     if (!interactive) return;
     if (!pendingFocusCommentId) return;
-
-    const pendingComment = commentMap.get(pendingFocusCommentId);
-    if (!pendingComment) return;
-
-    setDrafts((current) => ({
-      ...current,
-      [pendingFocusCommentId]:
-        current[pendingFocusCommentId] ?? pendingComment.content,
-    }));
-    setEditingCommentIds((current) =>
-      current.includes(pendingFocusCommentId)
-        ? current
-        : [...current, pendingFocusCommentId],
-    );
-  }, [commentMap, interactive, pendingFocusCommentId]);
-
-  useLayoutEffect(() => {
-    if (!interactive) return;
-    if (!pendingFocusCommentId) return;
-    if (!editingCommentIds.includes(pendingFocusCommentId)) return;
+    if (!commentDrafts.has(pendingFocusCommentId)) return;
 
     const target = textareaRefs.current.get(pendingFocusCommentId);
     if (!target || target.offsetParent === null) return;
@@ -240,12 +221,7 @@ export function CommentEditorList({
     const cursorPosition = target.value.length;
     target.setSelectionRange(cursorPosition, cursorPosition);
     onAutoFocusComment?.(pendingFocusCommentId);
-  }, [
-    editingCommentIds,
-    interactive,
-    onAutoFocusComment,
-    pendingFocusCommentId,
-  ]);
+  }, [commentDrafts, interactive, onAutoFocusComment, pendingFocusCommentId]);
 
   if (threads.length === 0) return null;
 
@@ -253,61 +229,38 @@ export function CommentEditorList({
     const comment = commentMap.get(commentId);
     if (!comment) return;
 
-    setDrafts((current) => ({
-      ...current,
-      [commentId]: current[commentId] ?? comment.content,
-    }));
-    setEditingCommentIds((current) =>
-      current.includes(commentId) ? current : [...current, commentId],
-    );
+    if (!commentDrafts.has(commentId)) {
+      onCommentDraftChange(commentId, comment.content);
+    }
     onSelectComment?.(commentId);
-  };
-
-  const stopEditingComment = (commentId: string) => {
-    setEditingCommentIds((current) =>
-      current.filter((currentCommentId) => currentCommentId !== commentId),
-    );
   };
 
   const submitEditingComment = (commentId: string) => {
     const comment = commentMap.get(commentId);
     if (!comment) return;
 
-    const nextContent = (drafts[commentId] ?? comment.content).trim();
+    const nextContent = (
+      commentDrafts.get(commentId) ?? comment.content
+    ).trim();
 
     if (nextContent.length === 0) {
-      onDeleteComment(commentId);
+      // Clearing a saved comment's text isn't asking to delete its thread.
+      if (comment.content.trim().length === 0) onDeleteComment(commentId);
       return;
     }
 
     if (nextContent !== comment.content) {
       onUpdateComment(commentId, nextContent);
     }
-
-    setDrafts((current) => {
-      const nextDrafts = { ...current };
-      delete nextDrafts[commentId];
-      return nextDrafts;
-    });
-    stopEditingComment(commentId);
+    onCommentDraftChange(commentId, null);
   };
 
   const cancelEditingComment = (commentId: string) => {
     const comment = commentMap.get(commentId);
     if (!comment) return;
 
-    setDrafts((current) => {
-      const nextDrafts = { ...current };
-      delete nextDrafts[commentId];
-      return nextDrafts;
-    });
-
-    if (comment.content.trim().length === 0) {
-      onDeleteComment(commentId);
-      return;
-    }
-
-    stopEditingComment(commentId);
+    onCommentDraftChange(commentId, null);
+    if (comment.content.trim().length === 0) onDeleteComment(commentId);
   };
 
   return (
@@ -340,9 +293,8 @@ export function CommentEditorList({
           parentLines={[]}
           variant={variant}
           interactive={interactive}
-          drafts={drafts}
+          commentDrafts={commentDrafts}
           newCommentDraftIds={newCommentDraftIds}
-          editingCommentIds={editingCommentIds}
           pendingFocusCommentId={pendingFocusCommentId}
           selectedCommentId={selectedCommentId}
           hoveredCommentId={hoveredCommentId}
@@ -359,12 +311,7 @@ export function CommentEditorList({
           onCancelEditingComment={cancelEditingComment}
           renderCommentContent={renderCommentContent}
           getCommentActions={getCommentActions}
-          onChangeDraft={(commentId, nextContent) => {
-            setDrafts((current) => ({
-              ...current,
-              [commentId]: nextContent,
-            }));
-          }}
+          onCommentDraftChange={onCommentDraftChange}
         />
       ))}
     </div>
@@ -381,9 +328,8 @@ interface CommentThreadNodeProps {
   parentLines: boolean[];
   variant: "banner" | "rail";
   interactive: boolean;
-  drafts: Record<string, string>;
+  commentDrafts: ReadonlyMap<string, string>;
   newCommentDraftIds: string[];
-  editingCommentIds: string[];
   pendingFocusCommentId: string | null;
   selectedCommentId: string | null;
   hoveredCommentId: string | null;
@@ -402,7 +348,7 @@ interface CommentThreadNodeProps {
   getCommentActions?: (
     context: CommentActionsRenderContext,
   ) => CommentActionDefinition[];
-  onChangeDraft: (commentId: string, nextContent: string) => void;
+  onCommentDraftChange: (commentId: string, text: string | null) => void;
 }
 
 function ResolvedNote({
@@ -440,6 +386,7 @@ function CommentActionButton({
   presentation = "default",
   icon,
   compact = false,
+  disabled,
   className,
   onClick,
 }: {
@@ -449,6 +396,7 @@ function CommentActionButton({
   presentation?: "default" | "popover";
   icon: ReactNode;
   compact?: boolean;
+  disabled?: boolean;
   className?: string;
   onClick: (event: MouseEvent) => void;
 }) {
@@ -459,6 +407,7 @@ function CommentActionButton({
       data-testid={testId}
       variant="ghost"
       size={compact ? "icon-xs" : "sm"}
+      disabled={disabled}
       className={cn(
         presentation === "popover" && !compact
           ? "h-9 w-full rounded-xl bg-[#E8E3DB] px-3 py-2 text-sm font-bold normal-case tracking-normal text-black shadow-[inset_0_1px_0_rgba(255,251,245,0.72)] hover:bg-[#ded8ce] hover:text-black dark:bg-slate-700 dark:text-slate-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] dark:hover:bg-slate-600 dark:hover:text-slate-100"
@@ -500,9 +449,8 @@ function CommentThreadNode({
   parentLines,
   variant,
   interactive,
-  drafts,
+  commentDrafts,
   newCommentDraftIds,
-  editingCommentIds,
   pendingFocusCommentId,
   selectedCommentId,
   hoveredCommentId,
@@ -519,14 +467,14 @@ function CommentThreadNode({
   onCancelEditingComment,
   renderCommentContent,
   getCommentActions,
-  onChangeDraft,
+  onCommentDraftChange,
 }: CommentThreadNodeProps) {
   const { comment, replies } = thread;
   const hasReplies = replies.length > 0;
   const isRootThread = depth === 0;
   const isSelected = comment.id === selectedCommentId;
   const isHovered = comment.id === hoveredCommentId;
-  const isEditing = interactive && editingCommentIds.includes(comment.id);
+  const isEditing = interactive && commentDrafts.has(comment.id);
   const isAiAuthor = comment.authorType === "ai";
   const userAuthorId = comment.authorId?.trim();
   const authorLabel = isAiAuthor
@@ -535,7 +483,7 @@ function CommentThreadNode({
       ? userAuthorId
       : "Me";
   const AuthorIcon = isAiAuthor ? Bot : User;
-  const draftContent = drafts[comment.id] ?? comment.content;
+  const draftContent = commentDrafts.get(comment.id) ?? comment.content;
   const avatarTone = isAiAuthor
     ? variant === "banner"
       ? "border-sky-200 bg-sky-100 text-sky-700 dark:border-sky-700 dark:bg-sky-900 dark:text-sky-400"
@@ -630,6 +578,7 @@ function CommentThreadNode({
       label: "Save",
       presentation: isNewRootCommentDraft ? "popover" : "default",
       icon: <Check className="size-3.5" />,
+      disabled: hasCommentContent && !draftContent.trim(),
       onClick: (event) => {
         event.stopPropagation();
         onSubmitEditingComment(comment.id);
@@ -689,6 +638,7 @@ function CommentThreadNode({
               presentation={action.presentation}
               icon={action.icon}
               compact={action.compact}
+              disabled={action.disabled}
               onClick={action.onClick}
             />
           ))}
@@ -912,7 +862,7 @@ function CommentThreadNode({
                     onSelectComment?.(comment.id);
                   }}
                   onChange={(event) => {
-                    onChangeDraft(comment.id, event.target.value);
+                    onCommentDraftChange(comment.id, event.target.value);
                   }}
                 />
               ) : null}
@@ -935,9 +885,8 @@ function CommentThreadNode({
               parentLines={depth === 0 ? [] : [...parentLines, !isLast]}
               variant={variant}
               interactive={interactive}
-              drafts={drafts}
+              commentDrafts={commentDrafts}
               newCommentDraftIds={newCommentDraftIds}
-              editingCommentIds={editingCommentIds}
               pendingFocusCommentId={pendingFocusCommentId}
               selectedCommentId={selectedCommentId}
               hoveredCommentId={hoveredCommentId}
@@ -954,7 +903,7 @@ function CommentThreadNode({
               onCancelEditingComment={onCancelEditingComment}
               renderCommentContent={renderCommentContent}
               getCommentActions={getCommentActions}
-              onChangeDraft={onChangeDraft}
+              onCommentDraftChange={onCommentDraftChange}
             />
           ))}
         </div>

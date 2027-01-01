@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowLeft,
+  Loader2,
   MessageSquarePlus,
   MessagesSquare,
   Monitor,
@@ -15,6 +16,7 @@ import { cn } from "../lib/utils";
 import {
   buildReviewHandoffCopyMessage,
   ReviewHandoffControl,
+  ReviewNotReadyError,
   writePlainTextToClipboard,
 } from "../ReviewHandoffControl";
 import type { CompleteReviewOptions, StorageBackend } from "../storage";
@@ -26,6 +28,7 @@ import {
   type ArtifactSnapshot,
   type FrameRect,
   type FrameSelection,
+  PART_TRACKING_PREFIX,
   parseFrameMessage,
   postToFrame,
 } from "./artifact-protocol";
@@ -42,16 +45,17 @@ import {
 } from "./review-rounds";
 
 const DRAFT_TRACKING_ID = "__draft";
-// Tracking ids for the page's changed and new parts; never a thread id (cN).
-const PART_TRACKING_PREFIX = "part:";
-// How long I'm done waits for the frame to describe the page before it
-// hands off without a snapshot (the next round then can't show changes).
+// How long Done Reviewing waits for a fresh description of the page before it
+// uses the one the page gave when it loaded.
 const PARTS_REQUEST_TIMEOUT_MS = 1_000;
 // Below this the rail moves into a sheet so the artifact keeps the width.
 const WIDE_LAYOUT_QUERY = "(min-width: 768px)";
 // How long a newly loaded document has to announce itself before Roughdraft
 // concludes the frame left the artifact for a page without the bridge.
 const FRAME_ANNOUNCE_TIMEOUT_MS = 1_000;
+// How long a page can take to load before the reviewer is told that this is
+// what the review is waiting for.
+const SLOW_LOAD_MS = 2_000;
 // The stage draws a 1px border around the frame; add it back so the artifact
 // itself is exactly the preset width (390px means window.innerWidth === 390).
 const STAGE_BORDER_PX = 2;
@@ -147,6 +151,8 @@ export function HtmlArtifactWorkspace({
   const [positions, setPositions] = useState<Map<string, AnchorPosition>>(
     () => new Map(),
   );
+  // What the frame was asked to locate; positions for anything else are noise.
+  const trackedIds = useRef(new Set<string>());
   const [draft, setDraft] = useState<CommentDraft | null>(null);
   // Words selected in the artifact outside comment mode, offered a Comment
   // button. Dropped when the frame leaves the artifact, when comment mode
@@ -156,11 +162,31 @@ export function HtmlArtifactWorkspace({
   // Kept here rather than in the composer so the text survives the composer
   // remounting, e.g. when a width change moves or hides its element.
   const [draftBody, setDraftBody] = useState("");
+  const draftBodyRef = useRef("");
+  draftBodyRef.current = draftBody;
+  // Threads with a reply that's being written.
+  const replyDraftsRef = useRef(new Set<string>());
+  const handleReplyDraftChange = useCallback(
+    (threadId: string, hasText: boolean) => {
+      if (hasText) replyDraftsRef.current.add(threadId);
+      else replyDraftsRef.current.delete(threadId);
+    },
+    [],
+  );
+  const hasUnsavedTextRef = useRef((): boolean => false);
+  hasUnsavedTextRef.current = () =>
+    replyDraftsRef.current.size > 0 || (!!draft && !!draftBody.trim());
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
   // The page's id-carrying parts as the frame sees them now, compared with
   // the snapshot saved when the last round ended.
   const [snapshot, setSnapshot] = useState<ArtifactSnapshot | null>(null);
+  const snapshotRef = useRef<ArtifactSnapshot | null>(null);
+  snapshotRef.current = snapshot;
+  // Only the page itself can say which version of the draft it is showing. The
+  // file may already hold a newer one that the reviewer hasn't seen.
+  const draftShown = frameReady && !!snapshot?.version;
+  const [slowLoad, setSlowLoad] = useState(false);
   const partsRequests = useRef(
     new Map<string, (snapshot: ArtifactSnapshot) => void>(),
   );
@@ -292,6 +318,7 @@ export function HtmlArtifactWorkspace({
         setReview(next.review);
         setError(null);
         if (reopened || (previous && previous.version !== next.version)) {
+          snapshotRef.current = null;
           setSnapshot(null);
           frameLocationRef.current = "loading";
           setFrameLocation("loading");
@@ -344,9 +371,12 @@ export function HtmlArtifactWorkspace({
     frameLocationRef.current = next;
     setFrameLocation(next);
     setHoverRect(null);
-    setDraft(null);
+    // The page decides when it leaves, so it can't take a half-written comment
+    // with it. The comment is still about the element it was started on.
+    if (!draftBodyRef.current.trim()) setDraft(null);
     setPendingSelection(null);
     setPositions(new Map());
+    snapshotRef.current = null;
     setSnapshot(null);
   }, []);
 
@@ -449,7 +479,11 @@ export function HtmlArtifactWorkspace({
           return;
         case "anchors":
           setPositions(
-            new Map(message.positions.map((item) => [item.id, item])),
+            new Map(
+              message.positions
+                .filter((item) => trackedIds.current.has(item.id))
+                .map((item) => [item.id, item]),
+            ),
           );
           return;
         case "parts": {
@@ -458,6 +492,7 @@ export function HtmlArtifactWorkspace({
             outsidePartsHash: message.outsidePartsHash,
             version: message.version,
           };
+          snapshotRef.current = snapshot;
           setSnapshot(snapshot);
           const resolve = message.request
             ? partsRequests.current.get(message.request)
@@ -471,7 +506,11 @@ export function HtmlArtifactWorkspace({
           );
           return;
         case "escape":
-          if (draft) setDraft(null);
+          // The artifact can send this by itself, so it never discards what
+          // the reviewer typed. It brings them back to the composer, where
+          // Escape is theirs.
+          if (draft && draftBody.trim()) setDraftNudge((count) => count + 1);
+          else if (draft) setDraft(null);
           else setCommenting(false);
           return;
         case "toggle-comment-mode":
@@ -494,8 +533,15 @@ export function HtmlArtifactWorkspace({
   // A document without the bridge (another site, a file) never announces
   // itself; treat the frame as having left the artifact.
   const handleFrameLoad = useCallback(() => {
+    const loaded = frameRef.current;
     window.setTimeout(() => {
-      if (frameLocationRef.current === "loading") leaveArtifact("elsewhere");
+      // A rewrite may have put a new frame in its place, still loading.
+      if (
+        frameRef.current === loaded &&
+        frameLocationRef.current === "loading"
+      ) {
+        leaveArtifact("elsewhere");
+      }
     }, FRAME_ANNOUNCE_TIMEOUT_MS);
   }, [leaveArtifact]);
 
@@ -504,6 +550,15 @@ export function HtmlArtifactWorkspace({
     setFrameKey((key) => key + 1);
     setFailedResources([]);
   }, []);
+
+  useEffect(() => {
+    if (frameLocation !== "loading") return;
+    const timer = window.setTimeout(() => setSlowLoad(true), SLOW_LOAD_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setSlowLoad(false);
+    };
+  }, [frameLocation]);
 
   useEffect(() => {
     if (!frameReady) return;
@@ -564,6 +619,9 @@ export function HtmlArtifactWorkspace({
         html: "",
       },
     }));
+    trackedIds.current = new Set(
+      [...partAnchors, ...tracked].map(({ id }) => id),
+    );
     postToFrame(frameRef.current, {
       type: "track",
       anchors: [
@@ -658,16 +716,33 @@ export function HtmlArtifactWorkspace({
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) => {
       if (!backend.completeReview) return { delivered: false };
+      if (hasUnsavedTextRef.current()) {
+        throw new ReviewNotReadyError(
+          "You’re still writing a comment. Finish or discard it, then send your review.",
+        );
+      }
+      const shownVersion = snapshotRef.current?.version;
       // Ending the round saves what the page looked like, so the next round
       // can show what the agent changed.
-      const snapshot = await requestSnapshot();
+      const described = await requestSnapshot();
+      // Null again if the page reloaded or went elsewhere in the meantime.
+      const snapshot = described ?? snapshotRef.current;
+      if (
+        !shownVersion ||
+        !snapshotRef.current ||
+        snapshot?.version !== shownVersion
+      ) {
+        throw new ReviewNotReadyError(
+          "The draft reloaded before your review was sent. Look it over and send again.",
+        );
+      }
       setHandingOver(true);
       try {
         const result = await backend.completeReview(relativePath, {
           ...options,
-          parts: snapshot?.parts,
-          outsidePartsHash: snapshot?.outsidePartsHash,
-          artifactVersion: snapshot?.version ?? artifact?.version,
+          parts: snapshot.parts,
+          outsidePartsHash: snapshot.outsidePartsHash,
+          artifactVersion: shownVersion,
         });
         await refreshArtifact.current?.();
         return result;
@@ -678,7 +753,7 @@ export function HtmlArtifactWorkspace({
         setHandingOver(false);
       }
     },
-    [artifact?.version, backend, requestSnapshot, relativePath],
+    [backend, requestSnapshot, relativePath],
   );
 
   const handleSelectPart = useCallback((partId: string) => {
@@ -699,6 +774,7 @@ export function HtmlArtifactWorkspace({
       selectedThreadId={selectedThreadId}
       onSelectThread={handleSelectThread}
       onHoverThread={setHoveredThreadId}
+      onReplyDraftChange={handleReplyDraftChange}
       onReply={(threadId, body) =>
         runAction(() => client.reply(threadId, body))
       }
@@ -869,6 +945,7 @@ export function HtmlArtifactWorkspace({
           submissionPending={!!submission}
           showSuccessPopover={false}
           savesWithoutAgent
+          documentShown={draftShown}
           onCompleteReview={handleCompleteReview}
         />
       </header>
@@ -940,6 +1017,17 @@ export function HtmlArtifactWorkspace({
           </span>
         </div>
       ) : null}
+      {slowLoad && !submission ? (
+        <div
+          data-testid="html-artifact-loading"
+          role="status"
+          className="flex items-center gap-2 rounded-[8px] border border-[#DFDFDC] bg-white px-3 py-2 text-xs text-stone-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+        >
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-stone-500 dark:text-slate-400" />
+          {filenameLabel} is still loading. You can send your review once it’s
+          here.
+        </div>
+      ) : null}
       {frameLocation === "elsewhere" ? (
         <div
           data-testid="html-artifact-away"
@@ -947,7 +1035,7 @@ export function HtmlArtifactWorkspace({
           className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[8px] border border-[#DFDFDC] bg-white px-3 py-2 text-xs text-stone-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
         >
           <span className="min-w-0 flex-1">
-            Commenting is paused on this page.
+            Your review is paused on this page.
           </span>
           <Button
             type="button"
@@ -1041,6 +1129,10 @@ export function HtmlArtifactWorkspace({
         onOpenChange={setChangesOpen}
         changes={partChanges}
         previousParts={lastReview?.parts}
+        isShown={(id) => {
+          const position = positions.get(`${PART_TRACKING_PREFIX}${id}`);
+          return !position || position.status === "anchored";
+        }}
         onSelect={(id) => {
           setChangesOpen(false);
           setRailSheetOpen(false);

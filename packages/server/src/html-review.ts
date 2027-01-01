@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { FileBusyError, withFileLock } from "./file-lock.js";
+import { escapeTerminalControls } from "./terminal-text.js";
 
 // Review state for an HTML artifact lives in a sidecar JSON file next to the
 // artifact (`report.html` -> `report.html.roughdraft.json`). The agent owns the
@@ -280,6 +281,20 @@ function parseHtmlReview(
   const threads = Array.isArray(value.threads) ? value.threads : [];
   const lastIds = isRecord(value.lastIds) ? value.lastIds : {};
 
+  const parsedThreads = threads.map((thread, index) =>
+    parseThread(thread, `${reviewPath} threads[${index}]`),
+  );
+  // Answering or deleting a comment goes by its id, so two can't share one.
+  const ids = new Set<string>();
+  for (const { id } of parsedThreads.flatMap((t) => [t, ...t.replies])) {
+    if (ids.has(id)) {
+      throw new HtmlReviewFileError(
+        `${reviewPath}: the id "${id}" is used twice. Give each comment and reply its own id.`,
+      );
+    }
+    ids.add(id);
+  }
+
   const lastReview = parseRound(value.lastReview);
   const submission = value.submission;
   return {
@@ -290,12 +305,10 @@ function parseHtmlReview(
         ? value.artifact
         : path.basename(artifactPath),
     lastIds: {
-      thread: Math.max(0, Math.floor(finiteNumber(lastIds.thread))),
-      reply: Math.max(0, Math.floor(finiteNumber(lastIds.reply))),
+      thread: countableNumber(lastIds.thread),
+      reply: countableNumber(lastIds.reply),
     },
-    threads: threads.map((thread, index) =>
-      parseThread(thread, `${reviewPath} threads[${index}]`),
-    ),
+    threads: parsedThreads,
     ...(lastReview ? { lastReview } : {}),
     ...(lastReview &&
     isRecord(submission) &&
@@ -692,7 +705,9 @@ function normalizeAuthor(value: unknown, fallback: string): string {
 
 /**
  * Next number for a cN/rN id: above every id ever issued (`lastIssued`) and
- * above any id an agent wrote into the file by hand.
+ * above any id an agent wrote into the file by hand. Past the largest number
+ * JavaScript counts exactly, adding one can change nothing, so numbers that
+ * big are skipped over and the count goes on from the rest.
  */
 function nextIdNumber(
   ids: string[],
@@ -700,11 +715,14 @@ function nextIdNumber(
   lastIssued: number,
 ): number {
   const pattern = new RegExp(`^${prefix}(\\d+)$`);
-  const highest = ids.reduce((max, id) => {
-    const match = id.match(pattern);
-    return match ? Math.max(max, Number(match[1])) : max;
-  }, lastIssued);
-  return highest + 1;
+  const highest = ids.reduce(
+    (max, id) => Math.max(max, countableNumber(Number(id.match(pattern)?.[1]))),
+    countableNumber(lastIssued),
+  );
+  let next = highest + 1;
+  if (!Number.isSafeInteger(next)) next = 1;
+  while (ids.includes(`${prefix}${next}`)) next += 1;
+  return next;
 }
 
 export function addHtmlReviewThread(
@@ -905,7 +923,7 @@ export function formatHtmlFeedbackForTerminal(
       lines.push(`    ${reply.by}: ${reply.body}`);
     }
   }
-  return lines;
+  return lines.map(escapeTerminalControls);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -923,6 +941,11 @@ function finiteNumber(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.round(value * 100) / 100
     : fallback;
+}
+
+/** A count Roughdraft can add one to and get a new number, or 0. */
+function countableNumber(value: unknown): number {
+  return Number.isSafeInteger(value) ? Math.max(0, value as number) : 0;
 }
 
 function clamp01(value: number): number {

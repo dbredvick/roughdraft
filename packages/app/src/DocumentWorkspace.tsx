@@ -46,6 +46,7 @@ import {
 import {
   type DiskChangeState,
   ReviewHandoffControl,
+  ReviewNotReadyError,
   writePlainTextToClipboard,
 } from "./ReviewHandoffControl";
 import type { CompleteReviewOptions, Page, StorageBackend } from "./storage";
@@ -104,6 +105,11 @@ function formatFileCopyPreview(value: string) {
 function markdownToPlainText(markdown: string) {
   const template = document.createElement("template");
   template.innerHTML = markdownToCleanRichHtml(markdown);
+  for (const lineBreak of template.content.querySelectorAll("br")) {
+    // The HTML can have a new line of its own after the tag.
+    const next = lineBreak.nextSibling?.textContent;
+    lineBreak.replaceWith(next?.startsWith("\n") ? "" : "\n");
+  }
   return (template.content.textContent ?? "").trimEnd();
 }
 
@@ -293,6 +299,7 @@ interface DocumentWorkspaceProps {
   onSaveDocument: (id: string, content: string) => Promise<void>;
   onDocumentSaveStateChange: (state: DocumentSaveState) => void;
   onDocumentDirtyStateChange: (isDirty: boolean) => void;
+  onUnsavedTextChange?: (hasUnsavedText: boolean) => void;
   onDocumentLocalContentChange: (markdown: string) => void;
   documentDiskChangeState: DiskChangeState;
   documentForceResetKey: string | null;
@@ -315,6 +322,7 @@ export function DocumentWorkspace({
   onSaveDocument,
   onDocumentSaveStateChange,
   onDocumentDirtyStateChange,
+  onUnsavedTextChange,
   onDocumentLocalContentChange,
   documentDiskChangeState,
   documentForceResetKey,
@@ -335,6 +343,14 @@ export function DocumentWorkspace({
   const copiedFileActionTimeoutRef = useRef<number | null>(null);
   const saveControllerRef = useRef<DocumentSaveController | null>(null);
   const documentChangeTrackingReadyRef = useRef(false);
+  const hasUnsavedTextRef = useRef(false);
+  const handleUnsavedTextChange = useCallback(
+    (hasUnsavedText: boolean) => {
+      hasUnsavedTextRef.current = hasUnsavedText;
+      onUnsavedTextChange?.(hasUnsavedText);
+    },
+    [onUnsavedTextChange],
+  );
 
   const handleSaveStateChange = useCallback(
     (state: DocumentSaveState) => {
@@ -400,6 +416,11 @@ export function DocumentWorkspace({
 
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) => {
+      if (hasUnsavedTextRef.current) {
+        throw new ReviewNotReadyError(
+          "You’re still writing a comment or suggestion. Finish or discard it, then send your review.",
+        );
+      }
       // The button stays enabled while autosave is still pending, so make
       // sure any debounced edits are persisted before handing off.
       const flushResult = await saveControllerRef.current?.flushSave();
@@ -407,7 +428,7 @@ export function DocumentWorkspace({
         throw flushResult.error;
       }
       if (flushResult?.status === "blocked") {
-        throw new Error(
+        throw new ReviewNotReadyError(
           "Resolve the file conflict before sending your review.",
         );
       }
@@ -774,6 +795,7 @@ export function DocumentWorkspace({
               backend={backend}
               onCommentRailPresenceChange={setDocumentHasComments}
               onDirtyStateChange={handleDocumentDirtyStateChange}
+              onUnsavedTextChange={handleUnsavedTextChange}
               onLocalContentChange={onDocumentLocalContentChange}
               onSaveControllerChange={(controller) => {
                 saveControllerRef.current = controller;

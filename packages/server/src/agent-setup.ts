@@ -7,6 +7,12 @@ const SKILL_NAME = "plans-and-options-in-roughdraft";
 // In the skill's frontmatter. A file without it was written by someone else.
 const SKILL_SOURCE = "source: https://github.com/dbredvick/roughdraft";
 
+/** Further down, a skill of the user's own may mention Roughdraft's. */
+function isRoughdraftSkill(text: string): boolean {
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  return frontmatter?.includes(SKILL_SOURCE) ?? false;
+}
+
 export interface InstalledSkill {
   agent: string;
   file: string;
@@ -33,8 +39,15 @@ export function installAgentSkills(options: {
   ].map(({ agent, root }) => {
     const file = path.join(root, "skills", SKILL_NAME, "SKILL.md");
     const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    // A link to a file that isn't there: writing would create it over there.
+    if (
+      existing === null &&
+      fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()
+    ) {
+      return { agent, file, status: "kept" };
+    }
     if (existing === skill) return { agent, file, status: "unchanged" };
-    if (existing !== null && !existing.includes(SKILL_SOURCE)) {
+    if (existing !== null && !isRoughdraftSkill(existing)) {
       return { agent, file, status: "kept" };
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });

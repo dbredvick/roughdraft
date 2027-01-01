@@ -98,8 +98,6 @@ interface Metadata {
   endOffset: number;
 }
 
-const CRITICMARKUP_CLOSE_DELIMITER_PATTERN = /<<}|\+\+}|--}|~~}|==}/;
-
 interface IdReference {
   id: string;
   kind: "comment" | "suggestion";
@@ -553,7 +551,7 @@ export function extractRoughdraftReviewIndex(markdown: string): RfmReviewIndex {
       id,
       kind: "suggestion",
       suggestionKind: parsed.suggestionKind,
-      with: attrs.get("with"),
+      with: attrs.get("with") || undefined,
       parentId: null,
       author: attrs.get("by") ?? null,
       createdAt: attrs.get("at") ?? null,
@@ -779,10 +777,8 @@ export function appendRoughdraftDocumentComment(
   markdown: string,
   options: AppendRoughdraftDocumentCommentOptions,
 ): string {
-  assertSafeCommentBodyText(options.message);
-
   const endmatter = parseRoughdraftEndmatter(markdown);
-  const commentId = options.id ?? nextRoughdraftCommentId(markdown);
+  const commentId = newCommentId(markdown, options.id);
   const comments = new Map(endmatter.comments);
   comments.set(commentId, {
     body: options.message,
@@ -802,7 +798,6 @@ export function appendRoughdraftReply(
 ): string {
   const message = options.message.trim();
   if (!message) throw new Error("Reply text is empty.");
-  assertSafeCommentBodyText(message);
 
   const index = extractRoughdraftReviewIndex(markdown);
   const parent = index.items.find((item) => item.id === options.parentId);
@@ -838,8 +833,8 @@ export function appendRoughdraftReply(
     parentSource.includes(`id="${parent.id}"`) &&
     (endmatter.comments.size > 0 ||
       /[\r\n|]/.test(`${message}${options.author ?? ""}`));
+  const replyId = newCommentId(markdown, options.id);
   if (isEndmatterBackedItem(markdown, parent) || belongsInYaml) {
-    const replyId = options.id ?? nextRoughdraftCommentId(markdown);
     const comments = new Map(endmatter.comments);
     comments.set(replyId, {
       body: message,
@@ -855,7 +850,7 @@ export function appendRoughdraftReply(
 
   const reply = `{>>${writeCommentText(message)}<<}${serializeMetadataAttributes(
     {
-      id: options.id ?? nextRoughdraftCommentId(markdown),
+      id: replyId,
       by: options.author ?? "AI",
       at: options.at ?? new Date().toISOString(),
       re: options.parentId,
@@ -863,15 +858,6 @@ export function appendRoughdraftReply(
   )}`;
 
   return `${markdown.slice(0, parent.endOffset)}${reply}${markdown.slice(parent.endOffset)}`;
-}
-
-function assertSafeCommentBodyText(message: string): void {
-  const match = message.match(CRITICMARKUP_CLOSE_DELIMITER_PATTERN);
-  if (!match) return;
-
-  throw new Error(
-    `Reply text contains CriticMarkup close delimiter "${match[0]}". Rewrite the reply without raw CriticMarkup delimiters.`,
-  );
 }
 
 /**
@@ -1428,16 +1414,59 @@ function findCodeBlocks(markdown: string, endOffset: number): CodeBlock[] {
   return blocks;
 }
 
-function matchInlineCodeSpan(markdown: string, offset: number): number | null {
-  if (markdown[offset] !== "`") return null;
+/**
+ * Where a paragraph, heading, list item or table row ends: at a blank line, or
+ * one that starts something else. Anything right below a heading is new as well.
+ */
+const textBlockEndPattern =
+  /\n(?=[ \t>]*(?:\r?\n|$|#{1,6}[ \t]|(?:[-*+]|\d{1,9}[.)])[ \t]|`{3}|~{3}|\|))/g;
+const headingLinePattern =
+  /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*#{1,6}[ \t]/;
+const tableRowPattern = /^[ \t>]*\|/;
 
-  let length = 1;
-  while (markdown[offset + length] === "`") {
-    length += 1;
+/**
+ * Skips the code span that starts here, or backticks that don't start one. As
+ * in Markdown, a span ends at as many backticks as it starts with, and before
+ * the end of its block. Null if there are no backticks, or they're escaped.
+ */
+function matchInlineCodeSpan(markdown: string, offset: number): number | null {
+  if (markdown[offset] !== "`" || isEscaped(markdown, offset)) return null;
+
+  let contentStart = offset;
+  while (markdown[contentStart] === "`") contentStart += 1;
+  const length = contentStart - offset;
+
+  const blockEnd = textBlockEnd(markdown, offset);
+  const runs = /`+/g;
+  runs.lastIndex = contentStart;
+  for (let run = runs.exec(markdown); run; run = runs.exec(markdown)) {
+    if (run.index >= blockEnd) break;
+    if (run[0].length === length) return run.index + length;
+  }
+  return contentStart;
+}
+
+function textBlockEnd(markdown: string, offset: number): number {
+  const lineStart = markdown.lastIndexOf("\n", offset - 1) + 1;
+  const line = markdown.slice(lineStart, offset);
+  if (headingLinePattern.test(line)) return nextLineOffset(markdown, offset);
+  if (tableRowPattern.test(line)) {
+    // A cell ends at the next pipe, even one in code.
+    for (let end = offset; end < markdown.length; end += 1) {
+      if (markdown[end] === "\n") return end;
+      if (markdown[end] === "|" && !isEscaped(markdown, end)) return end;
+    }
+    return markdown.length;
   }
 
-  const closing = markdown.indexOf("`".repeat(length), offset + length);
-  return closing === -1 ? null : closing + length;
+  textBlockEndPattern.lastIndex = offset;
+  return textBlockEndPattern.exec(markdown)?.index ?? markdown.length;
+}
+
+function isEscaped(markdown: string, offset: number): boolean {
+  let start = offset;
+  while (markdown[start - 1] === "\\") start -= 1;
+  return (offset - start) % 2 === 1;
 }
 
 function parseComment(
@@ -2058,25 +2087,29 @@ export function findRoughdraftThreadId(
 
 /** The next free `c` id, for callers that report the id they wrote. */
 export function nextRoughdraftCommentId(markdown: string): string {
-  return nextCommentId([
-    ...extractRoughdraftReviewIndex(markdown).items.map((item) => item.id),
-    // Free for now, but taken again if the reader moves one of these.
-    ...findCommentsInCode(markdown).flatMap((comment) => comment.ids),
-  ]);
+  return nextId("c", findReviewIds(markdown));
 }
 
-function nextCommentId(ids: string[]): string {
-  let maxId = 0;
+/** Every id a new comment has to stay clear of. */
+function findReviewIds(markdown: string): string[] {
+  const { comments, suggestions } = parseRoughdraftEndmatter(markdown);
+  return [
+    ...extractRoughdraftReviewIndex(markdown).items.map((item) => item.id),
+    ...comments.keys(),
+    ...suggestions.keys(),
+    // Free for now, but taken again if the reader moves one of these.
+    ...findCommentsInCode(markdown).flatMap((comment) => comment.ids),
+  ];
+}
 
-  for (const id of ids) {
-    const match = id.match(/^c(\d+)$/);
-    if (!match) continue;
-
-    const parsed = Number.parseInt(match[1] ?? "0", 10);
-    maxId = Math.max(maxId, parsed);
+/** The id for a new comment. One in use would replace the comment that has it. */
+function newCommentId(markdown: string, requestedId?: string): string {
+  const ids = findReviewIds(markdown);
+  if (requestedId === undefined) return nextId("c", ids);
+  if (ids.includes(requestedId)) {
+    throw new Error(`The id ${requestedId} is already in use in this file.`);
   }
-
-  return `c${maxId + 1}`;
+  return requestedId;
 }
 
 function findCanonicalMetadataStart(
@@ -2111,3 +2144,4 @@ import {
   unindentCommentLines,
   writeCommentText,
 } from "./comment-text.js";
+import { nextId } from "./ids.js";

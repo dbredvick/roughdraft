@@ -5,11 +5,7 @@ import {
 } from "@tiptap/pm/model";
 import { Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { type CriticChangeAttrs, createCriticChange } from "./critic-markup";
-import {
-  asPartOf,
-  getDocumentCriticChanges,
-  getSuggestionId,
-} from "./suggestion-parts";
+import { asPartOf, getSuggestionId, getUsedIds } from "./suggestion-parts";
 
 const isSuggestedInsertion = (mark: ProseMirrorMark) =>
   mark.type.name === "criticChange" &&
@@ -18,7 +14,7 @@ const isSuggestedInsertion = (mark: ProseMirrorMark) =>
 const isSuggestedDeletion = (mark: ProseMirrorMark) =>
   mark.type.name === "criticChange" && mark.attrs.kind === "deletion";
 
-const isStruckOut = (mark: ProseMirrorMark) =>
+export const isStruckOut = (mark: ProseMirrorMark) =>
   isSuggestedDeletion(mark) ||
   (mark.type.name === "criticChange" && mark.attrs.kind === "substitution-old");
 
@@ -268,7 +264,7 @@ function createRemovals(
   ranges: Range[],
   lastKind: "deletion" | "substitution-old",
 ): Array<Range & { change: CriticChangeAttrs }> {
-  const existingChanges = getDocumentCriticChanges(doc);
+  const usedIds = getUsedIds(doc);
   const parts = ranges
     .flatMap((range) => splitAroundStruckOut(doc, range))
     .flatMap((range) => splitBetweenComments(doc, range));
@@ -278,11 +274,11 @@ function createRemovals(
     const created = createCriticChange(
       index === parts.length - 1 ? lastKind : "deletion",
       undefined,
-      { existingChanges },
+      { usedIds },
     );
     const change = first ? asPartOf(first.changeId, created) : created;
     first ??= change;
-    existingChanges.push(change);
+    usedIds.push(change.changeId);
     return { ...part, change };
   });
 }
@@ -358,6 +354,16 @@ function deleteSuggestedInsertions(tr: Transaction, ranges: Range[]): Range[] {
     from: mapping.map(from),
     to: mapping.map(to, -1),
   }));
+}
+
+const characters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/**
+ * How long the character at `index` is. What the reader sees as one, such as an
+ * emoji or a letter with an accent, can take up several places in the text.
+ */
+export function characterLengthAt(text: string, index: number): number {
+  return characters.segment(text).containing(index)?.segment.length ?? 0;
 }
 
 /** Deleting or cutting in suggesting mode. */
@@ -437,7 +443,7 @@ export function suggestContent(
     nodeAfter?.marks.find(isSuggestedInsertion) ??
     criticMarkType.create(
       createCriticChange("addition", undefined, {
-        existingChanges: getDocumentCriticChanges(doc),
+        usedIds: getUsedIds(doc),
       }),
     );
   insertSuggestion(tr, position, content, changeMark, context);
