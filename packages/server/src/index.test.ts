@@ -781,6 +781,17 @@ describe("createApp", () => {
     ).toBe("png bytes");
   });
 
+  it("serves the app on deep links when installed under a dot-directory", async () => {
+    const staticDirPath = path.join(projectDir, ".nvm", "dist");
+    fs.mkdirSync(staticDirPath, { recursive: true });
+    const html = "<main>Roughdraft</main>";
+    fs.writeFileSync(path.join(staticDirPath, "index.html"), html);
+    const { app } = createApp({ homeDir, staticDirPath });
+
+    await request(app).get("/roughdraft-flavored-markdown").expect(200, html);
+    await request(app).get("/Users/x/plan.md").expect(200, html);
+  });
+
   it("serves images from dot-directories but never dotfiles", async () => {
     // Plans often live under dot-directories (~/.claude/plans, .context/), and
     // pasted images land in .roughdraft-assets/. Those must load; secrets such

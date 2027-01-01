@@ -214,6 +214,7 @@ interface RichTextEditorSurfaceProps {
   onEditorReady?: (editor: Editor | null) => void;
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
   onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
+  onPendingEdit?: () => void;
   commentsInCode: CommentInCode[];
   showCommentsInCode: boolean;
   onMoveCommentOutOfCode: (commentId: string) => void;
@@ -776,6 +777,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   onEditorReady,
   onCommentRailPresenceChange,
   onUnsavedTextChange,
+  onPendingEdit,
   commentsInCode,
   showCommentsInCode,
   onMoveCommentOutOfCode,
@@ -1390,6 +1392,15 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   const revealRef = useRef(revealUnsavedText);
   revealRef.current = revealUnsavedText;
   const draftText = getDraftText();
+  // Replacing the workspace's draft on every key can hit React's nested
+  // update limit during fast typing. Register it only when the kind changes
+  // and let Copy read the latest text, even if a previous copy is in flight.
+  const draftTextRef = useRef(draftText);
+  useEffect(() => {
+    if (draftTextRef.current === draftText) return;
+    draftTextRef.current = draftText;
+    onPendingEdit?.();
+  }, [draftText, onPendingEdit]);
   const hasUnsavedTextRef = useRef(false);
   hasUnsavedTextRef.current = unsavedKind !== null;
   useEffect(() => {
@@ -1397,10 +1408,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     onUnsavedTextChange?.({
       kind: unsavedKind,
       reveal: () => revealRef.current(),
-      getText: () => draftText,
+      getText: () => draftTextRef.current,
     });
     return () => onUnsavedTextChange?.(null);
-  }, [unsavedKind, draftText, onUnsavedTextChange]);
+  }, [unsavedKind, onUnsavedTextChange]);
 
   useEffect(() => {
     setSelectedCommentId((current) =>
@@ -3044,6 +3055,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         interactionMode={interactionMode}
         onCommentRailPresenceChange={onCommentRailPresenceChange}
         onUnsavedTextChange={onUnsavedTextChange}
+        onPendingEdit={onPendingEdit}
         backend={backend}
         onEditorReady={onEditorReady}
         commentsInCode={commentsInCode}

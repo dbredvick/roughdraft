@@ -39,8 +39,8 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run browser smoke tests
-        run: pnpm test:smoke
+      - name: Run browser smoke tests against the app built by pnpm check
+        run: pnpm test:smoke:built
 
       - name: Run coverage thresholds
         run: pnpm test:coverage
