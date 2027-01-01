@@ -169,8 +169,12 @@ pnpm test
 pnpm check
 ```
 
-`pnpm check` builds the app and server. CI then runs `pnpm test:smoke:built` against that build.
-To test local changes, run `pnpm build && pnpm test:smoke:built` or use `pnpm test:smoke` for the Vite dev server.
+CI runs `pnpm check` on every pull request. It lints the code, checks test selectors, runs the unit tests, then builds the app and server.
+
+CI runs the browser smoke tests separately with `pnpm test:smoke:built`, using the build from `pnpm check`.
+
+- To test your changes as users will see them in the installed app, run `pnpm build && pnpm test:smoke:built`.
+- To run the same tests on the Vite dev server without building first, run `pnpm test:smoke`.
 
 ## Publishing
 Roughdraft publishes from `main` when the root `package.json` version is newer than the current npm `latest` version.
