@@ -7,6 +7,7 @@ import { criticMarkdownToEditorState } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
 import {
   getMarkdownChanges,
+  getMarkdownConflict,
   getOwnMarkdown,
   keepsBothSides,
   mergeReview,
@@ -30,7 +31,7 @@ function merge(
 ) {
   const own = read(ours);
   const merged = mergeReview(read(base), own, read(theirs), options);
-  if (!merged) return null;
+  if (!merged || "passage" in merged) return null;
 
   // The open editor has to end up with exactly the merged document.
   const { tr } = EditorState.create({ doc: own.doc });
@@ -99,6 +100,84 @@ describe("merging a changed file into a review", () => {
         merge(plan, commented, plan.replace("Ship on Friday.", replacement)),
       ).toBeNull();
     }
+  });
+
+  it("shows only the matched passage, even when the file also changed above it", () => {
+    const own = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const file = plan
+      .replace("# Plan", "# New plan")
+      .replace("Friday", "**Monday**");
+    expect(mergeReview(read(plan), read(own), read(file))).toEqual({
+      passage: "Ship on Monday.",
+    });
+  });
+
+  const launchDraft = {
+    commentDrafts: new Map([["c1", "Can we wait?"]]),
+    suggestionRanges: [],
+  };
+
+  it("matches the rewritten launch date past an insertion and a deletion", () => {
+    const own = read(plan.replace("Friday", comment("Friday", "", "c1")));
+    const file = read(
+      "# Plan\n\nPricing starts at $10.\n\nShip on Monday.\n\nThen rest.\n",
+    );
+    const options = { unfinished: launchDraft };
+    expect(mergeReview(read(plan), own, file, options)).toEqual({
+      passage: "Ship on Monday.",
+      reattachId: "c1",
+    });
+    const moved = mergeReview(read(plan), own, file, {
+      ...options,
+      reattachId: "c1",
+    });
+    expect(moved && "doc" in moved && getAnchorText(moved.doc, "c1")).toBe(
+      "Ship on Monday.",
+    );
+  });
+
+  it.each([
+    "Pricing starts at $10.\n\nSign up today.",
+    "Ship on Monday.\n\nShip on Tuesday.",
+  ])("quotes the group without moving a draft when the match is unclear: %s", (group) => {
+    const own = read(plan.replace("Friday", comment("Friday", "", "c1")));
+    const file = read(`# Plan\n\n${group}\n\nThen rest.\n`);
+    expect(
+      mergeReview(read(plan), own, file, { unfinished: launchDraft }),
+    ).toEqual({
+      passage: group,
+    });
+  });
+
+  it("distinguishes a removed passage from a replacement containing a suggestion", () => {
+    const own = read(plan.replace("Friday", comment("Friday", "Why?", "c1")));
+    const removed = read(plan.replace("Ship on Friday.\n\n", ""));
+    expect(mergeReview(read(plan), own, removed)).toEqual({ passage: null });
+    const suggested = read(
+      plan.replace("Friday", `{~~Friday~>Monday~~}${meta("s1")}`),
+    );
+    expect(mergeReview(read(plan), own, suggested)).toMatchObject({
+      passage: expect.stringContaining("{~~Friday~>Monday~~}"),
+    });
+  });
+
+  it("won’t move the draft if the reviewer edited the document after the notice appeared", () => {
+    const own = read(
+      plan
+        .replace("Friday", comment("Friday", "", "c1"))
+        .replace("rest", "wait"),
+    );
+    expect(own.comments.get("c1")?.content).toBe("");
+    const file = read(plan.replace("Friday", "Monday"));
+    expect(
+      mergeReview(read(plan), own, file, {
+        unfinished: {
+          commentDrafts: new Map([["c1", "Can we wait?"]]),
+          suggestionRanges: [],
+        },
+        reattachId: "c1",
+      }),
+    ).toEqual({ passage: "Ship on Monday." });
   });
 
   it("keeps a suggestion and an edit to another item of the same list", () => {
@@ -526,5 +605,50 @@ describe("checking a merge against both versions", () => {
     ]) {
       expect(isKept(merged.replace(from, to)), from).toBe(false);
     }
+  });
+});
+
+describe("previewing a conflict in the code view", () => {
+  const base = "# Plan\n\nOne\nmore.\n\nTwo.\n";
+
+  it("doesn't quote an unrelated change on disk", () => {
+    expect(
+      getMarkdownConflict(
+        base,
+        base.replace("One", "First"),
+        base.replace("Two", "Second"),
+      ),
+    ).toBeNull();
+  });
+
+  it("quotes the matching rewrite in a group of edits", () => {
+    const launch = "Ship on Friday.\n\nTell the team.";
+    expect(
+      getMarkdownConflict(
+        launch,
+        launch.replace("Friday", "Saturday"),
+        "Pricing starts at $10.\n\nShip on Monday.",
+      ),
+    ).toEqual({ passage: "Ship on Monday." });
+  });
+
+  it("still flags a rewrite when the file deleted the original", () => {
+    expect(
+      getMarkdownConflict(
+        base,
+        base.replace("One\nmore.", "Fresh start."),
+        base.replace("One\nmore.\n\n", ""),
+      ),
+    ).toEqual({ passage: null });
+  });
+
+  it("shows the whole file passage when different lines of it changed", () => {
+    expect(
+      getMarkdownConflict(
+        base,
+        base.replace("One", "First"),
+        base.replace("more", "less"),
+      ),
+    ).toEqual({ passage: "One\nless." });
   });
 });

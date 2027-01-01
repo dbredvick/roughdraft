@@ -5,6 +5,7 @@ import {
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
+import { Transform } from "@tiptap/pm/transform";
 import { diffArrays } from "diff";
 import { nextId } from "../../rfm/src/ids";
 import {
@@ -12,6 +13,7 @@ import {
   type CriticComment,
   collectCriticChangesFromDoc,
   criticMarkdownToEditorState,
+  editorStateToCriticBody,
   getCommentDescendantIds,
   isResolved,
   parseReviewEndmatter,
@@ -51,8 +53,21 @@ export interface MergedReview {
   renamed: ReadonlyMap<string, string>;
 }
 
-/** Thrown inside a merge where both sides changed the same passage. */
-class SamePassageError extends Error {}
+export interface PassageConflict {
+  /** null when the passage is missing at its original location. */
+  passage: string | null;
+  /** A new comment that can be moved onto this entire paragraph. */
+  reattachId?: string;
+}
+
+type Passage = ProseMirrorNode | string;
+
+/** A matched passage, an ambiguous group, a deletion, or no passage for metadata. */
+class SamePassageError extends Error {
+  constructor(readonly file?: Passage | Passage[] | null) {
+    super();
+  }
+}
 
 const nothingUnfinished: UnfinishedReview = {
   commentDrafts: new Map(),
@@ -66,12 +81,15 @@ export function mergeReview(
   {
     unfinished = nothingUnfinished,
     reservedIds = [],
+    reattachId,
   }: {
     unfinished?: UnfinishedReview;
     /** Ids in the new file that its document doesn't show. */
     reservedIds?: Iterable<string>;
+    /** Explicitly move this draft onto the paragraph shown in the notice. */
+    reattachId?: string;
   } = {},
-): MergedReview | null {
+): MergedReview | PassageConflict | null {
   const renamed = findNewNames(base, ours, theirs, reservedIds);
   const rename = (id: string) => renamed.get(id) ?? id;
   const drafts = new Map(
@@ -99,6 +117,14 @@ export function mergeReview(
     ),
   };
 
+  const finish = (
+    doc: ProseMirrorNode,
+    comments: Map<string, CriticComment>,
+  ) => ({
+    doc: lastParagraph ? doc.copy(doc.content.addToEnd(lastParagraph)) : doc,
+    comments,
+    renamed,
+  });
   try {
     const comments = mergeComments(
       base.comments,
@@ -115,15 +141,103 @@ export function mergeReview(
       comments,
     });
     if (!keepsFeedback(base, [own, theirs], { doc, comments })) return null;
-    return {
-      doc: lastParagraph ? doc.copy(doc.content.addToEnd(lastParagraph)) : doc,
-      comments,
-      renamed,
-    };
+    return finish(doc, comments);
   } catch (error) {
-    if (error instanceof SamePassageError) return null;
-    throw error;
+    if (!(error instanceof SamePassageError)) throw error;
+    const block = error.file;
+    if (block === null) return { passage: null };
+    if (Array.isArray(block)) {
+      const passage = block
+        .map((item) => passageText(item, theirs.comments))
+        .join("\n\n");
+      return passage.trim() ? { passage } : null;
+    }
+    if (!block || typeof block === "string" || !block.isTextblock) return null;
+    const passage = passageText(block, theirs.comments);
+    if (!passage.trim()) return null;
+
+    const draft = movableDraft(base, own, unfinished, block, rename);
+    if (!draft || draft.id !== reattachId)
+      return { passage, reattachId: draft?.id };
+
+    // The draft stays in its box. Only its highlight moves, so the file is
+    // still the starting point for the reviewer's eventual save.
+    const mark = block.type.schema.marks.commentRef.create({
+      commentIds: [draft.comment.id],
+    });
+    const tr = new Transform(theirs.doc);
+    theirs.doc.descendants((node, pos) => {
+      if (node === block)
+        tr.addMark(pos + 1, pos + 1 + block.content.size, mark);
+    });
+    if (!tr.docChanged) return { passage };
+    const comments = new Map(theirs.comments);
+    comments.set(draft.comment.id, draft.comment);
+    return finish(tr.doc, comments);
   }
+}
+
+function passageText(
+  block: Passage,
+  comments: ReviewDocument["comments"],
+): string {
+  if (typeof block === "string") return block.trimEnd();
+  if (!block.isTextblock) {
+    return block.children
+      .map((child) => passageText(child, comments))
+      .join("\n");
+  }
+  // A substitution's old and new words would otherwise run together.
+  return block.children.some((node) =>
+    node.marks.some((mark) => mark.type.name === "criticChange"),
+  )
+    ? editorStateToCriticBody(
+        { type: "doc", content: [block.toJSON()] },
+        new Map(comments),
+        true,
+      ).trimEnd()
+    : block
+        .textBetween(0, block.content.size, "\n", (node) =>
+          node.type.name === "hardBreak" ? "\n" : (node.attrs.alt ?? ""),
+        )
+        .replace(/\u2060/g, "");
+}
+
+/** Taking the file wholesale is safe only if this one draft is all we added. */
+function movableDraft(
+  base: ReviewDocument,
+  own: Pick<MergedReview, "doc" | "comments">,
+  { commentDrafts, suggestionRanges }: UnfinishedReview,
+  block: ProseMirrorNode,
+  rename: (id: string) => string,
+) {
+  if (
+    commentDrafts.size !== 1 ||
+    suggestionRanges.length ||
+    block.type.name !== "paragraph" ||
+    block.children.some((node) => !node.isText || node.marks.length)
+  )
+    return;
+  const [[id, text]] = commentDrafts;
+  const draft = own.comments.get(rename(id));
+  if (
+    !text.trim() ||
+    !draft ||
+    draft.content ||
+    draft.parentCommentId ||
+    base.comments.has(draft.id) ||
+    getAnchors(own.doc).get(draft.id)?.length !== 1
+  )
+    return;
+  const rest = withoutUnsubmitted(own, (key) => key === draft.id);
+  if (
+    getKey(rest.doc) === getKey(base.doc) &&
+    rest.comments.size === base.comments.size &&
+    [...rest.comments].every(([key, value]) =>
+      isSame(value, base.comments.get(key)),
+    )
+  )
+    return { id, comment: draft };
 }
 
 function getExtraParagraph(base: ProseMirrorNode, ours: ProseMirrorNode) {
@@ -511,10 +625,14 @@ function mergeNodes(
 /** Whether a node can still be the other one, after an edit inside it. */
 function isAlike(one: ProseMirrorNode, two: ProseMirrorNode) {
   if (one.type !== two.type) return false;
-  const words = one.textContent.match(/[\p{L}\p{N}]+/gu) ?? [];
-  const others = two.textContent.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return shareWords(one.textContent, two.textContent);
+}
+
+function shareWords(one: string, two: string) {
+  const words = one.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const others = two.match(/[\p{L}\p{N}]+/gu) ?? [];
   if (words.length === 0 || others.length === 0) {
-    return words.length === others.length;
+    return one === two;
   }
   const counts = new Map<string, number>();
   for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
@@ -531,7 +649,7 @@ interface SequenceOptions<T> {
   getKey: (item: T) => string;
   isTouched?: (item: T) => boolean;
   /** Whether an item can be another one that was edited. */
-  isAlike?: (one: T, two: T) => boolean;
+  isAlike: (one: T, two: T) => boolean;
   merge: (base: T, ours: T, theirs: T) => T;
 }
 
@@ -540,8 +658,8 @@ interface Changes<T> {
   kept: Array<T | undefined>;
   /** Added before the base item at each index, and at the end. */
   added: T[][];
-  /** Whether an item that's gone had others put in its place. */
-  isReplaced: boolean[];
+  /** Keep ambiguous replacements together for the notice. */
+  replacements: Array<T[] | undefined>;
 }
 
 /**
@@ -549,7 +667,7 @@ interface Changes<T> {
  * the same, either can be the one that was deleted, and comparing from the end
  * picks the other one.
  */
-function findChanges<T>(
+function findChanges<T extends Passage>(
   base: T[],
   side: T[],
   options: SequenceOptions<T>,
@@ -563,7 +681,7 @@ function findChanges<T>(
   };
 }
 
-function compareItems<T>(
+function compareItems<T extends Passage>(
   base: T[],
   side: T[],
   { getKey, isAlike }: SequenceOptions<T>,
@@ -571,7 +689,7 @@ function compareItems<T>(
 ): Omit<Changes<T>, "kept"> & { kept: Array<number | undefined> } {
   const kept = new Array<number | undefined>(base.length).fill(undefined);
   const added: T[][] = Array.from({ length: base.length + 1 }, () => []);
-  const isReplaced = new Array<boolean>(base.length).fill(false);
+  const replacements = new Array<T[] | undefined>(base.length);
 
   const addHunk = (from: number, to: number, start: number, end: number) => {
     const items = side.slice(start, end);
@@ -580,17 +698,34 @@ function compareItems<T>(
     const replace = (endIndex: number, endItem: number) => {
       const others = items.slice(itemIndex, endItem);
       added[index].push(...others);
-      isReplaced.fill(others.length > 0, index, endIndex);
+      if (others.length) replacements.fill(others, index, endIndex);
     };
+    // Equal counts can hide an insertion and a deletion. Pair a rewrite
+    // only if neither side has another plausible match in this hunk.
+    const before = base.slice(from, to);
+    // Descend into a single list or table to match its children.
+    if (
+      before.length === 1 &&
+      items.length === 1 &&
+      typeof before[0] !== "string" &&
+      !before[0].isTextblock &&
+      typeof items[0] !== "string" &&
+      before[0].type === items[0].type
+    ) {
+      kept[from] = start;
+      return;
+    }
     for (let candidate = from; candidate < to; candidate += 1) {
-      const match = items.findIndex(
-        (item, position) =>
-          position >= itemIndex &&
-          // Nothing else could have become this, as with one cell of a row.
-          ((items.length === to - from && position === candidate - from) ||
-            isAlike?.(base[candidate], item)),
-      );
-      if (match < 0) continue;
+      const original = base[candidate];
+      const match = items.findIndex((item) => isAlike(original, item));
+      if (match < itemIndex) continue;
+      if (
+        items.some((item, i) => i !== match && isAlike(original, item)) ||
+        before.some(
+          (item, i) => from + i !== candidate && isAlike(item, items[match]),
+        )
+      )
+        continue;
       replace(candidate, match);
       kept[candidate] = start + match;
       index = candidate + 1;
@@ -626,10 +761,10 @@ function compareItems<T>(
     else index += count;
   }
   closeHunk();
-  return { kept, added, isReplaced };
+  return { kept, added, replacements };
 }
 
-function mergeSequences<T>(
+function mergeSequences<T extends Passage>(
   base: T[],
   ours: T[],
   theirs: T[],
@@ -668,19 +803,26 @@ function mergeSequences<T>(
       throw new SamePassageError();
     }
     if (ownItem !== undefined && fileItem !== undefined) {
-      merged.push(merge(item, ownItem, fileItem));
+      try {
+        merged.push(merge(item, ownItem, fileItem));
+      } catch (error) {
+        // Keep the innermost match, e.g. a paragraph inside a list item.
+        if (!(error instanceof SamePassageError) || error.file !== undefined)
+          throw error;
+        throw new SamePassageError(fileItem);
+      }
     } else if (ownItem !== undefined) {
       if (!isSame(ownItem, item) || isTouched?.(ownItem)) {
-        throw new SamePassageError();
+        throw new SamePassageError(file.replacements[index] ?? null);
       }
     } else if (fileItem !== undefined) {
-      if (!isSame(fileItem, item)) throw new SamePassageError();
+      if (!isSame(fileItem, item)) throw new SamePassageError(fileItem);
     } else if (
-      own.isReplaced[index] &&
-      file.isReplaced[index] &&
-      !isSameAddition
+      !isSameAddition &&
+      (own.replacements[index] || file.replacements[index])
     ) {
-      throw new SamePassageError();
+      // A replacement also conflicts with a deletion on the other side.
+      throw new SamePassageError(file.replacements[index] ?? null);
     }
   }
   return merged;
@@ -1201,6 +1343,32 @@ function toCopiedPassages(markdown: string) {
     }
   }
   return passages;
+}
+
+/** Code edits still require a decision. Only use the passage match to
+ * explain the conflict, since merging could lose source-only changes. */
+export function getMarkdownConflict(
+  base: string,
+  ours: string,
+  theirs: string,
+): PassageConflict | null {
+  const passages = (text: string) =>
+    toCopiedPassages(text).map((passage) => passage.trimEnd());
+  try {
+    mergeSequences(passages(base), passages(ours), passages(theirs), {
+      getKey: (text) => text,
+      isAlike: shareWords,
+      merge: mergeValue,
+    });
+    return null;
+  } catch (error) {
+    if (!(error instanceof SamePassageError)) throw error;
+    if (error.file === null) return { passage: null };
+    const passage = Array.isArray(error.file)
+      ? error.file.join("\n\n")
+      : error.file;
+    return typeof passage === "string" && passage.trim() ? { passage } : null;
+  }
 }
 
 interface MarkdownChange {

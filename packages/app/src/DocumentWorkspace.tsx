@@ -4,6 +4,7 @@ import {
   ChevronDown,
   CodeXml,
   Copy,
+  Ellipsis,
   Eye,
   Loader2,
   MessageSquarePlus,
@@ -11,7 +12,13 @@ import {
   RefreshCcw,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { DocumentEditorViewMode } from "./app-navigation";
 import { RemoteSessionBanner } from "./components/RemoteSessionBanner";
 import { Button } from "./components/ui/button";
@@ -22,7 +29,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "./components/ui/dialog";
 import {
   Popover,
@@ -109,33 +115,65 @@ const conflictLeadActionClass =
   "h-8 rounded-[7px] bg-amber-900 dark:bg-amber-600 px-2 text-xs text-white hover:bg-amber-800 hover:text-white dark:hover:bg-amber-500";
 
 /** Overwriting loses what someone else wrote, so it takes a second step. */
-function OverwriteFileAction({
+function FileConflictOptions({
   filename,
   unsavedKind,
   onOverwrite,
+  copyAction,
 }: {
+  copyAction?: ReactNode;
   filename: string;
   unsavedKind?: UnsavedText["kind"];
   onOverwrite: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const overwrite = (
+    <Button
+      type="button"
+      data-testid="file-conflict-action-overwrite"
+      variant="ghost"
+      size="sm"
+      className={copyAction ? "h-9 justify-start" : conflictActionClass}
+      onClick={() => {
+        setOptionsOpen(false);
+        setOpen(true);
+      }}
+    >
+      <Upload className="size-3.5" />
+      Overwrite disk file…
+    </Button>
+  );
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger
-        render={
-          <Button
-            type="button"
-            data-testid="file-conflict-action-overwrite"
-            variant="ghost"
-            size="sm"
-            className={conflictActionClass}
-          />
-        }
-      >
-        <Upload className="size-3.5" />
-        Overwrite disk file…
-      </DialogTrigger>
+      {copyAction ? (
+        <Popover open={optionsOpen} onOpenChange={setOptionsOpen}>
+          <PopoverTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-lg"
+                aria-label="More options"
+                data-testid="file-conflict-action-options"
+                className={cn(conflictActionClass, "max-sm:size-9")}
+              />
+            }
+          >
+            <Ellipsis />
+          </PopoverTrigger>
+          <PopoverContent
+            aria-label="File conflict options"
+            className="grid w-auto min-w-44 p-1"
+          >
+            {copyAction}
+            {overwrite}
+          </PopoverContent>
+        </Popover>
+      ) : (
+        overwrite
+      )}
       <DialogContent
         data-testid="overwrite-confirm"
         initialFocus={cancelButton}
@@ -405,6 +443,8 @@ interface DocumentWorkspaceProps {
   onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
   onDocumentLocalContentChange: (markdown: string) => void;
   documentDiskChangeState: DiskChangeState;
+  conflictPassage?: string | null;
+  onReattachComment?: () => Promise<boolean>;
   documentForceResetKey: string | null;
   onReloadDocumentFromDisk: () => void | Promise<void>;
   onKeepEditingWithoutAutosave: () => void;
@@ -429,6 +469,8 @@ export function DocumentWorkspace({
   onUnsavedTextChange,
   onDocumentLocalContentChange,
   documentDiskChangeState,
+  conflictPassage,
+  onReattachComment,
   documentForceResetKey,
   onReloadDocumentFromDisk,
   onKeepEditingWithoutAutosave,
@@ -657,6 +699,46 @@ export function DocumentWorkspace({
             ? "conflict"
             : documentDiskChangeState
         ];
+  const [keepState, setKeepState] = useState<
+    "idle" | "checking" | "updated" | "error"
+  >("idle");
+  const canReattach =
+    onReattachComment && unsavedText?.kind === "comment" && !hasUnsavedEdits;
+  useEffect(() => {
+    if (!canReattach) setKeepState("idle");
+  }, [canReattach]);
+
+  const copyAction =
+    unsavedText || hasUnsavedEdits ? (
+      <Button
+        type="button"
+        data-testid="file-conflict-action-copy"
+        variant="ghost"
+        size="sm"
+        className={canReattach ? "h-9 justify-start" : conflictLeadActionClass}
+        onClick={async () => {
+          const text = hasUnsavedEdits
+            ? saveControllerRef.current?.getUnsavedEdits()
+            : unsavedText?.getText();
+          if (!text) return;
+          try {
+            const revision = copyRevisionRef.current;
+            await writePlainTextToClipboard(text);
+            if (revision === copyRevisionRef.current)
+              setUnsavedTextCopied(true);
+          } catch (error) {
+            console.error("Failed to copy unsaved text:", error);
+          }
+        }}
+      >
+        {unsavedTextCopied ? (
+          <Check className="size-3.5" />
+        ) : (
+          <Copy className="size-3.5" />
+        )}
+        {unsavedTextCopied ? "Copied" : `Copy your ${unsavedLabel}`}
+      </Button>
+    ) : null;
 
   // Keep the notice outside the scroll area. Its actions can wrap to several
   // lines on phones and the view switch must stay reachable below them.
@@ -681,21 +763,49 @@ export function DocumentWorkspace({
           data-testid="file-conflict-notice"
           role="status"
           aria-label="File conflict"
-          className="z-50 mx-auto mt-3 flex w-[min(calc(100vw-1rem),52rem)] shrink-0 flex-col gap-2 rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
+          className="z-50 mx-auto mt-3 flex max-h-[50dvh] w-[min(calc(100vw-1rem),54rem)] shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_10px_30px_rgba(120,53,15,0.12)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
               aria-hidden="true"
             />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold leading-5">
-                {conflictNotice.title}
+                {conflictPassage &&
+                conflictNotice === conflictNoticeCopy.changed
+                  ? "New version on disk"
+                  : conflictNotice.title}
+                {conflictPassage &&
+                conflictNotice !== conflictNoticeCopy.changed ? (
+                  <span className="ml-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                    New version on disk
+                  </span>
+                ) : null}
               </div>
+              {conflictPassage === null ? (
+                <p className="mt-1 text-sm">
+                  The text you were working on may have moved or been deleted.
+                </p>
+              ) : conflictPassage ? (
+                <blockquote
+                  data-testid="file-conflict-passage"
+                  aria-label="New version on disk"
+                  className="my-2 max-h-[min(8rem,16dvh)] overflow-y-auto overscroll-contain border-l-2 border-amber-400 pl-2.5 text-sm leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-stone-900 dark:text-stone-50"
+                >
+                  {conflictPassage}
+                </blockquote>
+              ) : null}
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
-                {unsavedText && !isFileGone
-                  ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
-                  : conflictNotice.body}
+                {canReattach
+                  ? keepState === "error"
+                    ? "Couldn’t check the file. Your draft is still here. Try again or open the three-dot menu to copy your comment."
+                    : keepState === "updated"
+                      ? "The file changed again. Check the new text before moving your comment."
+                      : "Move your comment to the whole paragraph above. Reloading discards your draft."
+                  : unsavedText && !isFileGone
+                    ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
+                    : conflictNotice.body}
                 {unsavedWork && isFileGone
                   ? ` Copy ${unsavedWork} so you don’t lose ${unsavedPronoun}.`
                   : null}
@@ -703,51 +813,56 @@ export function DocumentWorkspace({
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 empty:hidden sm:justify-end">
+            {canReattach ? (
+              <Button
+                type="button"
+                data-testid="file-conflict-action-reattach"
+                variant="ghost"
+                size="sm"
+                className={cn(
+                  conflictLeadActionClass,
+                  "max-sm:h-9 max-sm:basis-full",
+                )}
+                disabled={keepState === "checking"}
+                onClick={async () => {
+                  setKeepState("checking");
+                  try {
+                    if (await onReattachComment()) {
+                      setKeepState("idle");
+                      unsavedText.reveal();
+                    } else {
+                      setKeepState("updated");
+                    }
+                  } catch {
+                    setKeepState("error");
+                  }
+                }}
+              >
+                {keepState === "checking" ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <MessageSquarePlus className="size-3.5" />
+                )}
+                Keep comment on new text
+              </Button>
+            ) : null}
             {unsavedText ? (
               <Button
                 type="button"
                 data-testid="file-conflict-action-back"
                 variant="ghost"
                 size="sm"
-                className={conflictLeadActionClass}
+                className={cn(
+                  conflictActionClass,
+                  canReattach && "bg-transparent max-sm:h-9 max-sm:grow",
+                )}
                 onClick={unsavedText.reveal}
               >
-                <PencilLine className="size-3.5" />
+                {!canReattach && <PencilLine className="size-3.5" />}
                 Back to your {unsavedText.kind}
               </Button>
             ) : null}
-            {unsavedText || hasUnsavedEdits ? (
-              <Button
-                type="button"
-                data-testid="file-conflict-action-copy"
-                variant="ghost"
-                size="sm"
-                className={
-                  unsavedText ? conflictActionClass : conflictLeadActionClass
-                }
-                onClick={async () => {
-                  const text = hasUnsavedEdits
-                    ? saveControllerRef.current?.getUnsavedEdits()
-                    : unsavedText?.getText();
-                  if (!text) return;
-                  try {
-                    const revision = copyRevisionRef.current;
-                    await writePlainTextToClipboard(text);
-                    if (revision === copyRevisionRef.current)
-                      setUnsavedTextCopied(true);
-                  } catch (error) {
-                    console.error("Failed to copy unsaved text:", error);
-                  }
-                }}
-              >
-                {unsavedTextCopied ? (
-                  <Check className="size-3.5" />
-                ) : (
-                  <Copy className="size-3.5" />
-                )}
-                {unsavedTextCopied ? "Copied" : `Copy your ${unsavedLabel}`}
-              </Button>
-            ) : null}
+            {!canReattach && copyAction}
             {isFileGone ? null : (
               <>
                 <Button
@@ -755,10 +870,13 @@ export function DocumentWorkspace({
                   data-testid="file-conflict-action-reload"
                   variant="ghost"
                   size="sm"
-                  className={conflictActionClass}
+                  className={cn(
+                    conflictActionClass,
+                    canReattach && "max-sm:h-9 max-sm:grow",
+                  )}
                   onClick={() => void onReloadDocumentFromDisk()}
                 >
-                  <RefreshCcw className="size-3.5" />
+                  {!canReattach && <RefreshCcw className="size-3.5" />}
                   {unsavedWork ? "Discard and reload" : "Reload from disk"}
                 </Button>
                 {documentDiskChangeState !== "paused" && !unsavedText ? (
@@ -774,7 +892,8 @@ export function DocumentWorkspace({
                     Keep editing with autosave paused
                   </Button>
                 ) : null}
-                <OverwriteFileAction
+                <FileConflictOptions
+                  copyAction={canReattach ? copyAction : null}
                   filename={documentFilenameLabel}
                   unsavedKind={unsavedText?.kind}
                   onOverwrite={() => {

@@ -11,6 +11,8 @@ export interface MarkdownFileChangeEvent {
   version: string | null;
 }
 
+export class MarkdownFileNotFoundError extends Error {}
+
 export class MarkdownFileConflictError extends Error {
   current: Page;
 
