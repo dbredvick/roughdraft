@@ -11,6 +11,7 @@ import {
   getOwnMarkdown,
   keepsBothSides,
   mergeReview,
+  previewSavedFeedback,
   updateDocument,
 } from "../src/merge-review";
 import { SavedReview } from "../src/saved-review";
@@ -405,6 +406,173 @@ describe("writes from an older copy of a saved review", () => {
         edit(suggested),
       );
     }
+  });
+
+  it.each([
+    ["addition", "Friday{++ at noon++}"],
+    ["deletion", "{--Friday--}"],
+    ["substitution", "{~~Friday~>Monday~~}"],
+  ])("restores a hand-written %s beside the new file edits", (_kind, markup) => {
+    const saved = plan.replace("Friday", markup);
+    const incoming = plan.replace("the team", "everyone");
+    const review = new SavedReview();
+    review.record(plan, saved);
+
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    expect(previewSavedFeedback(base ?? saved, saved, incoming)).toBe(
+      saved.replace("the team", "everyone"),
+    );
+  });
+
+  it("quotes the written passage when the prose around saved feedback changes", () => {
+    const heading = "---\r\ntitle: Plan\r\n---\r\n\r\n# Plan\r\n\r\n";
+    const original = `${heading}Ship on Friday.\r\nNotify the team.\r\n`;
+    const saved = original.replace("Friday", "Friday{++ at noon++}");
+    const passage =
+      "Ship the **release** on Friday{++ at noon++}.\r\nNotify the team.";
+    const incoming = `${heading}${passage}\r\n`;
+    const review = new SavedReview();
+    review.record(original, saved);
+
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    expect(previewSavedFeedback(base ?? saved, saved, incoming)).toEqual({
+      passage,
+    });
+  });
+
+  it("keeps a hand-written suggestion when only the preceding text shifts", () => {
+    const saved = plan.replace("Friday", "Friday{++ at noon++}");
+    const review = new SavedReview();
+    review.record(plan, saved);
+
+    for (const heading of [
+      "# This week's launch plan",
+      "# Plan{++ for this week++}",
+    ]) {
+      const incoming = saved.replace("# Plan", heading);
+      expect(review.previewBase(page(saved), page(incoming))).toBeUndefined();
+    }
+  });
+
+  it("restores a hand-written suggestion in the section it was moved to", () => {
+    const first = "## First\n\nShip on Friday{++ at noon++}.\n";
+    const second = "## Second\n\nShip on Friday.\n";
+    const previous = `# Plan\n\n${first}\n${second}`;
+    const saved = previous
+      .replace(first, first.replace("{++ at noon++}", ""))
+      .replace(second, second.replace("Friday", "Friday{++ at noon++}"));
+    const incoming = edit(previous);
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    expect(review.previewBase(page(saved), page(edit(saved)))).toBeUndefined();
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    expect(previewSavedFeedback(base ?? saved, saved, incoming)).toBe(
+      edit(saved),
+    );
+
+    const rewrittenOrigin = incoming.replace(
+      "Ship on Friday{++ at noon++}.",
+      "Ship the release on Friday{++ at noon++}.",
+    );
+    expect(review.previewBase(page(saved), page(rewrittenOrigin))).toBeNull();
+  });
+
+  it("keeps the draft available when a move has no distinguishing passage", () => {
+    const plain = "Ship on Friday.";
+    const marked = "Ship on Friday{++ at noon++}.";
+    const previous = `# Plan\n\n${marked}\n\n${plain}\n`;
+    const saved = `# Plan\n\n${plain}\n\n${marked}\n`;
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    expect(review.previewBase(page(saved), page(edit(saved)))).toBeUndefined();
+    expect(review.previewBase(page(saved), page(edit(previous)))).toBeNull();
+  });
+
+  it("detects the stale placement in reordered sections with repeated headings", () => {
+    const east = "## East\n\nShip on Friday.\n\n";
+    const west = east.replace("East", "West");
+    const mark = (section: string) =>
+      section.replace("Friday", "Friday{++ at noon++}");
+    const archive =
+      "# Archive\n\n## East\n\nArchived East notes.\n\n## West\n\nArchived West notes.\n\n";
+    const copy = (sections: string, action = "Call") =>
+      `# Launch\n\n${sections}${archive}${action} the team.\n`;
+    const previous = copy(mark(east) + west);
+    const saved = copy(east + mark(west));
+    const incoming = copy(west + mark(east), "Email");
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    expect(
+      review.previewBase(page(saved), page(copy(mark(west) + east, "Email"))),
+    ).toBeUndefined();
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    if (typeof base === "string") {
+      const preview = previewSavedFeedback(base, saved, incoming);
+      if (typeof preview === "string")
+        expect(preview).toBe(copy(mark(west) + east, "Email"));
+    }
+  });
+
+  it("keeps an unchanged suggestion when the neighboring duplicate is rewritten", () => {
+    const original = "# Plan\n\nShip on Friday.\n\nShip on Friday.\n";
+    const saved = original.replace(/Friday\.\n$/, "Friday{++ at noon++}.\n");
+    const incoming = saved.replace("Ship on Friday.", "Prepare on Thursday.");
+    const review = new SavedReview();
+    review.record(original, saved);
+
+    expect(review.previewBase(page(saved), page(incoming))).toBeUndefined();
+  });
+
+  it.each([
+    ["a different suggestion", "Ship on {~~Friday~>Tuesday~~}."],
+    ["rewritten prose", "Ship immediately."],
+    ["a deleted passage", ""],
+  ])("keeps the draft available when the disk has %s", (_kind, replacement) => {
+    const saved = plan.replace("Friday", "{~~Friday~>Monday~~}");
+    const incoming = plan.replace("Ship on Friday.", replacement);
+    const review = new SavedReview();
+    review.record(plan, saved);
+
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    const preview = previewSavedFeedback(base ?? saved, saved, incoming);
+    expect(typeof preview).not.toBe("string");
+  });
+
+  it("does not treat a hand-written comment as deliberately removed", () => {
+    const saved = plan.replace("Friday", "{==Friday==}{>>Why Friday?<<}");
+    const incoming = edit(plan);
+    const review = new SavedReview();
+    review.record(plan, saved);
+
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    const preview = previewSavedFeedback(base ?? saved, saved, incoming);
+    if (typeof preview === "string") expect(preview).toBe(edit(saved));
+  });
+
+  it("asks when one of two indistinguishable hand-written suggestions disappears", () => {
+    const markup = "Ship on Friday{++ at noon++}.";
+    const saved = plan.replace("Ship on Friday.", markup);
+    const duplicate = saved.replace(markup, `${markup}\n\n${markup}`);
+    const review = new SavedReview();
+    review.record(plan, saved);
+    review.accept(duplicate);
+
+    expect(review.previewBase(page(duplicate), page(edit(saved)))).toBeNull();
   });
 
   it("retires only the confirmed removal and leaves the other suggestion protected", () => {

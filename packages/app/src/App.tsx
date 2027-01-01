@@ -1740,13 +1740,16 @@ export function App() {
         ? savedReviewRef.current.previewBase(current, nextDocument)
         : undefined;
       const merged =
-        saveControllerRef.current?.mergeFile(nextDocument.content, {
-          base,
-          reattachId,
-        }) ?? null;
+        base === null
+          ? null
+          : (saveControllerRef.current?.mergeFile(nextDocument.content, {
+              base,
+              reattachId,
+            }) ?? null);
       if (typeof merged !== "string") {
         setPassageConflict(merged && { ...merged, file: nextDocument });
         if (base === undefined) return null;
+        saveControllerRef.current?.rememberConflictDraft();
         setDocumentDiskChangeState("feedback-conflict");
         return "pending" as const;
       }

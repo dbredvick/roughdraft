@@ -123,11 +123,11 @@ test.describe("stale writes", () => {
       fs.writeFileSync(filePath, edited);
       const notice = fileConflictNotice(page);
       await expect(notice).toContainText(
-        "The updated file is missing a comment or suggestion you saved",
+        "The updated file differs from your saved review",
       );
       await expect(comment).toBeVisible();
       await expect(richTextEditor(page)).toContainText("Then celebrate.");
-      await expect(notice).toContainText("older copy");
+      await expect(notice).toContainText("Autosave is paused");
       expect(read()).toBe(edited);
       const toggle = page.getByTestId("document-editor-view-toggle");
       await expect
@@ -181,7 +181,224 @@ test.describe("stale writes", () => {
     await expect.poll(read).toBe(outside.replace("Friday", suggestion));
   });
 
-  test("explains that a saved suggestion may have been applied on disk", async ({
+  test("restores a hand-written suggestion saved in Code view", async ({
+    page,
+  }) => {
+    const original = "# Launch plan\n\nShip on Friday.\n\nCall the team.\n";
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText("Ship on Friday.");
+    const saved = original.replace("Friday", "Friday{++ at noon++}");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(saved);
+    await expect.poll(read).toBe(saved);
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+
+    const notice = fileConflictNotice(page);
+    const updatedHeading = "# This week's launch plan";
+    const withUpdatedHeading = (text: string) =>
+      text.replace("# Launch plan", updatedHeading);
+    fs.writeFileSync(filePath, withUpdatedHeading(saved));
+    await expect(editor).toContainText(updatedHeading);
+    await expect(notice).toHaveCount(0);
+    expect(read()).toBe(withUpdatedHeading(saved));
+
+    const outside = withUpdatedHeading(original).replace("Call", "Email");
+    fs.writeFileSync(filePath, outside);
+    const restore = notice.getByRole("button", { name: "Restore feedback" });
+    await expect(restore).toBeVisible();
+    await expect(notice).toContainText("Autosave is paused");
+    await expect(editor).toContainText("{++ at noon++}");
+    await expect(editor).toContainText("Email the team.");
+    expect(read()).toBe(outside);
+
+    await restore.click();
+    await expect
+      .poll(read)
+      .toBe(withUpdatedHeading(saved).replace("Call", "Email"));
+    await expect(notice).toHaveCount(0);
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+  });
+
+  async function saveMovedSuggestion(page: Page, between: string) {
+    const plain = "Ship on Friday.";
+    const marked = "Ship on Friday{++ at noon++}.";
+    const plan = (first: string, second: string) =>
+      `# Launch plan\n\n${first}\n\n${between}${second}\n\nCall the team.\n`;
+    const original = plan(marked, plain);
+    const moved = plan(plain, marked);
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText(marked);
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(moved);
+    await expect.poll(read).toBe(moved);
+    const status = documentSaveStatus(page);
+    await expect(status).toHaveAccessibleName("Saved");
+
+    const outside = original.replace("Call", "Email");
+    fs.writeFileSync(filePath, outside);
+    return { read, editor, status, outside, moved };
+  }
+
+  test("restores a hand-written suggestion in the section it was moved to", async ({
+    page,
+  }) => {
+    const { read, editor, status, outside, moved } = await saveMovedSuggestion(
+      page,
+      "## West\n\n",
+    );
+    const notice = fileConflictNotice(page);
+    const restore = notice.getByRole("button", { name: "Restore feedback" });
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(
+      "The updated file differs from your saved review",
+    );
+    await expect(notice).toContainText(
+      "“Use disk version” keeps the file as it is and discards this draft.",
+    );
+    logE2eEvent("stale-write.moved-suggestion-notice", { visible: true });
+    await expect(restore).toBeVisible();
+    await expect(editor).toContainText("Email the team.");
+    expect(read()).toBe(outside);
+    await restore.click();
+    await expect.poll(read).toBe(moved.replace("Call", "Email"));
+    await expect(status).toHaveAccessibleName("Saved");
+    logE2eEvent("stale-write.moved-suggestion-restored", { saved: true });
+  });
+
+  test("copies the draft when a moved suggestion could belong to either passage", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const { read, outside, moved } = await saveMovedSuggestion(page, "");
+    const notice = fileConflictNotice(page);
+    const copy = notice.getByTestId("file-conflict-action-copy");
+    await expect(copy).toHaveAccessibleName("Copy draft");
+    await expect(notice).toContainText(
+      "Roughdraft couldn’t match your saved feedback to the updated file",
+    );
+    await expect(
+      notice.getByRole("button", { name: "Restore feedback" }),
+    ).toHaveCount(0);
+    await copy.click();
+    await expect(copy).toHaveText("Copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      moved,
+    );
+    expect(read()).toBe(outside);
+    logE2eEvent("stale-write.moved-suggestion-copied", { diskPreserved: true });
+  });
+
+  test("protects a moved suggestion when sections with repeated headings are reordered", async ({
+    page,
+    context,
+  }) => {
+    const east = "## East\n\nShip on Friday.\n\n";
+    const west = east.replace("East", "West");
+    const mark = (section: string) =>
+      section.replace("Friday", "Friday{++ at noon++}");
+    const archive =
+      "# Archive\n\n## East\n\nArchived East notes.\n\n## West\n\nArchived West notes.\n\n";
+    const copy = (sections: string, action = "Call") =>
+      `# Launch\n\n${sections}${archive}${action} the team.\n`;
+    const original = copy(mark(east) + west);
+    const saved = copy(east + mark(west));
+    const outside = copy(west + mark(east), "Email");
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText("{++ at noon++}");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(saved);
+    await expect.poll(read).toBe(saved);
+    const status = documentSaveStatus(page);
+    await expect(status).toHaveAccessibleName("Saved");
+
+    fs.writeFileSync(filePath, outside);
+    const notice = fileConflictNotice(page);
+    await expect(editor).toContainText("{++ at noon++}");
+    await expect(notice).toBeVisible();
+    expect(read()).toBe(outside);
+    const restore = notice.getByRole("button", { name: "Restore feedback" });
+    if (await restore.isVisible()) {
+      await expect(editor).toContainText("Email the team.");
+      await restore.click();
+      await expect.poll(read).toBe(copy(mark(west) + east, "Email"));
+      await expect(status).toHaveAccessibleName("Saved");
+    } else {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await notice.getByRole("button", { name: "Copy draft" }).click();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        saved,
+      );
+      expect(read()).toBe(outside);
+    }
+    logE2eEvent("stale-write.reordered-sections-protected", { visible: true });
+  });
+
+  test("quotes the disk text when the prose around a hand-written suggestion changes", async ({
+    page,
+  }) => {
+    const original = "# Plan\n\nShip on Friday.\n";
+    const saved = original.replace("Friday", "Friday{++ at noon++}");
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText("Ship on Friday.");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(saved);
+    await expect.poll(read).toBe(saved);
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+
+    const diskPassage = "Ship the release on Friday{++ at noon++}.";
+    const outside = `# Plan\n\n${diskPassage}\n`;
+    fs.writeFileSync(filePath, outside);
+
+    const notice = fileConflictNotice(page);
+    await expect(
+      notice.getByRole("button", { name: "Copy draft" }),
+    ).toBeVisible();
+    await expect(notice).toContainText(
+      "Roughdraft couldn’t match your saved feedback to the updated file",
+    );
+    const quote = notice.getByTestId("file-conflict-passage");
+    await expect(quote).toHaveAccessibleName("New version on disk");
+    const shownPassage = await quote.textContent();
+    logE2eEvent("stale-write.reworded-suggestion-quote", {
+      matchesDisk: shownPassage === diskPassage,
+    });
+    expect(shownPassage).toBe(diskPassage);
+    expect(read()).toBe(outside);
+
+    await page.reload();
+    await expect(page.getByTestId("draft-recovery")).toBeVisible();
+    expect(read()).toBe(outside);
+    await page.getByTestId("draft-recovery-restore").click();
+    await expect(documentSaveStatus(page)).toHaveAccessibleName(
+      "Autosave paused",
+    );
+    await expect(notice).toContainText("Autosave paused");
+    await expect(editor).toContainText("Ship on Friday{++ at noon++}.");
+    expect(read()).toBe(outside);
+    logE2eEvent("stale-write.feedback-draft-recovered", {
+      autosavePaused: true,
+      diskPreserved: true,
+    });
+  });
+
+  test("can use the disk version when a saved suggestion was applied", async ({
     page,
   }) => {
     const original = "# Plan\n\nShip on Friday.\n";
@@ -196,7 +413,9 @@ test.describe("stale writes", () => {
     const applied = original.replace("Friday", "Monday");
     fs.writeFileSync(filePath, applied);
     const notice = fileConflictNotice(page);
-    await expect(notice).toContainText("may have applied a suggestion");
+    await expect(
+      notice.getByRole("button", { name: "Copy draft" }),
+    ).toBeVisible();
     await expect(notice).toContainText(
       "“Use disk version” keeps the file’s changes",
     );
@@ -204,6 +423,9 @@ test.describe("stale writes", () => {
     await expect(notice).toHaveCount(0);
     await expect(richTextEditor(page)).toContainText("Ship on Monday.");
     expect(read()).toBe(applied);
+    await page.reload();
+    await expect(richTextEditor(page)).toContainText("Ship on Monday.");
+    await expect(page.getByTestId("draft-recovery")).toHaveCount(0);
   });
 
   test("asks before accepting missing feedback when an agent removed it and edited prose", async ({
@@ -220,7 +442,7 @@ test.describe("stale writes", () => {
 
     const notice = fileConflictNotice(page);
     await expect(notice).toContainText(
-      "“Use disk version” discards that feedback and any unsaved edits",
+      "“Use disk version” keeps the file as it is and discards this draft.",
     );
     await expect(comment).toBeVisible();
     expect(read()).toBe(edited);
@@ -332,7 +554,7 @@ test.describe("stale writes", () => {
     const edited = "# Plan\n\nThen rest.\n";
     fs.writeFileSync(filePath, edited);
     const notice = fileConflictNotice(page);
-    await expect(notice).toContainText("couldn’t merge your draft");
+    await expect(notice).toContainText("Your draft is still here");
     await expect(notice).toContainText(
       "discards feedback and edits that are only in your draft",
     );
