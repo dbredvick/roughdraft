@@ -496,6 +496,44 @@ describe("writes from an older copy of a saved review", () => {
     expect(review.previewBase(page(saved), page(edit(previous)))).toBeNull();
   });
 
+  it("detects the stale placement in reordered sections with repeated headings", () => {
+    const east = "## East\n\nShip on Friday.\n\n";
+    const west = east.replace("East", "West");
+    const mark = (section: string) =>
+      section.replace("Friday", "Friday{++ at noon++}");
+    const archive =
+      "# Archive\n\n## East\n\nArchived East notes.\n\n## West\n\nArchived West notes.\n\n";
+    const copy = (sections: string, action = "Call") =>
+      `# Launch\n\n${sections}${archive}${action} the team.\n`;
+    const previous = copy(mark(east) + west);
+    const saved = copy(east + mark(west));
+    const incoming = copy(west + mark(east), "Email");
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    expect(
+      review.previewBase(page(saved), page(copy(mark(west) + east, "Email"))),
+    ).toBeUndefined();
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    if (typeof base === "string") {
+      const preview = previewSavedFeedback(base, saved, incoming);
+      if (typeof preview === "string")
+        expect(preview).toBe(copy(mark(west) + east, "Email"));
+    }
+  });
+
+  it("keeps an unchanged suggestion when the neighboring duplicate is rewritten", () => {
+    const original = "# Plan\n\nShip on Friday.\n\nShip on Friday.\n";
+    const saved = original.replace(/Friday\.\n$/, "Friday{++ at noon++}.\n");
+    const incoming = saved.replace("Ship on Friday.", "Prepare on Thursday.");
+    const review = new SavedReview();
+    review.record(original, saved);
+
+    expect(review.previewBase(page(saved), page(incoming))).toBeUndefined();
+  });
+
   it.each([
     ["a different suggestion", "Ship on {~~Friday~>Tuesday~~}."],
     ["rewritten prose", "Ship immediately."],

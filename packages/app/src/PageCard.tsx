@@ -128,6 +128,7 @@ export interface DocumentSaveController {
     content: string,
     options?: { base?: string; reattachId?: string },
   ) => string | PassageConflict | null;
+  rememberConflictDraft: () => void;
   /** What the reviewer wrote that isn't in the file, for copying. */
   getUnsavedEdits: () => string;
 }
@@ -2779,8 +2780,11 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       const dirty = pending !== lastAcceptedMarkdownRef.current;
       reportDirtyState(dirty || !!inFlightSaveRef.current);
       if (!dirty && !inFlightSaveRef.current) {
-        // Undone, so there is nothing left to offer next time.
-        recovery?.clear();
+        // Undo can bring back the saved draft even while disk holds another
+        // version. Keep any recovery copy until that conflict is resolved.
+        if (paused && recovery?.current && typeof pending === "string")
+          recovery.remember(pending);
+        else if (!paused) recovery?.clear();
         onSaveStateChange("saved");
         return;
       }
@@ -2856,12 +2860,19 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     return [edits, drafts].filter(Boolean).join("\n\n");
   }, [getMarkdown]);
 
+  const rememberConflictDraft = useCallback(() => {
+    // The last save may still look clean to the editor, but it is no longer
+    // on disk. Reopening this draft must require a decision before any write.
+    recovery?.remember(getMarkdown());
+  }, [getMarkdown, recovery]);
+
   useEffect(() => {
     onSaveControllerChange?.({
       flushSave,
       getMarkdown,
       mergeFile,
       getUnsavedEdits,
+      rememberConflictDraft,
     });
     return () => onSaveControllerChange?.(null);
   }, [
@@ -2870,6 +2881,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     getUnsavedEdits,
     mergeFile,
     onSaveControllerChange,
+    rememberConflictDraft,
   ]);
 
   const handleMoveCommentOutOfCode = useCallback(

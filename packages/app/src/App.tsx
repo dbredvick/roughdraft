@@ -1749,6 +1749,7 @@ export function App() {
       if (typeof merged !== "string") {
         setPassageConflict(merged && { ...merged, file: nextDocument });
         if (base === undefined) return null;
+        saveControllerRef.current?.rememberConflictDraft();
         setDocumentDiskChangeState("feedback-conflict");
         return "pending" as const;
       }

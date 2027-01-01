@@ -297,6 +297,55 @@ test.describe("stale writes", () => {
     logE2eEvent("stale-write.moved-suggestion-copied", { diskPreserved: true });
   });
 
+  test("protects a moved suggestion when sections with repeated headings are reordered", async ({
+    page,
+    context,
+  }) => {
+    const east = "## East\n\nShip on Friday.\n\n";
+    const west = east.replace("East", "West");
+    const mark = (section: string) =>
+      section.replace("Friday", "Friday{++ at noon++}");
+    const archive =
+      "# Archive\n\n## East\n\nArchived East notes.\n\n## West\n\nArchived West notes.\n\n";
+    const copy = (sections: string, action = "Call") =>
+      `# Launch\n\n${sections}${archive}${action} the team.\n`;
+    const original = copy(mark(east) + west);
+    const saved = copy(east + mark(west));
+    const outside = copy(west + mark(east), "Email");
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText("{++ at noon++}");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(saved);
+    await expect.poll(read).toBe(saved);
+    const status = documentSaveStatus(page);
+    await expect(status).toHaveAccessibleName("Saved");
+
+    fs.writeFileSync(filePath, outside);
+    const notice = fileConflictNotice(page);
+    await expect(editor).toContainText("{++ at noon++}");
+    await expect(notice).toBeVisible();
+    expect(read()).toBe(outside);
+    const restore = notice.getByRole("button", { name: "Restore feedback" });
+    if (await restore.isVisible()) {
+      await expect(editor).toContainText("Email the team.");
+      await restore.click();
+      await expect.poll(read).toBe(copy(mark(west) + east, "Email"));
+      await expect(status).toHaveAccessibleName("Saved");
+    } else {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await notice.getByRole("button", { name: "Copy draft" }).click();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        saved,
+      );
+      expect(read()).toBe(outside);
+    }
+    logE2eEvent("stale-write.reordered-sections-protected", { visible: true });
+  });
+
   test("quotes the disk text when the prose around a hand-written suggestion changes", async ({
     page,
   }) => {
@@ -332,6 +381,24 @@ test.describe("stale writes", () => {
     });
     expect(shownPassage).toBe(diskPassage);
     expect(read()).toBe(outside);
+
+    await page.reload();
+    const recovery = page.getByRole("dialog", {
+      name: "Restore unsaved edits?",
+    });
+    await expect(recovery).toBeVisible();
+    expect(read()).toBe(outside);
+    await recovery.getByRole("button", { name: "Restore draft" }).click();
+    await expect(documentSaveStatus(page)).toHaveAccessibleName(
+      "Autosave paused",
+    );
+    await expect(notice).toContainText("Autosave paused");
+    await expect(editor).toContainText("Ship on Friday{++ at noon++}.");
+    expect(read()).toBe(outside);
+    logE2eEvent("stale-write.feedback-draft-recovered", {
+      autosavePaused: true,
+      diskPreserved: true,
+    });
   });
 
   test("can use the disk version when a saved suggestion was applied", async ({
@@ -359,6 +426,9 @@ test.describe("stale writes", () => {
     await expect(notice).toHaveCount(0);
     await expect(richTextEditor(page)).toContainText("Ship on Monday.");
     expect(read()).toBe(applied);
+    await page.reload();
+    await expect(richTextEditor(page)).toContainText("Ship on Monday.");
+    await expect(page.getByTestId("draft-recovery")).toHaveCount(0);
   });
 
   test("asks before accepting missing feedback when an agent removed it and edited prose", async ({

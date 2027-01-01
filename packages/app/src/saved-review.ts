@@ -12,7 +12,7 @@ type FeedbackPart =
   | [CriticChangeAttrs["kind"], string, JSONContent["marks"]];
 type FeedbackAnchor = { offset: number; parts: FeedbackPart[] };
 type Occurrence = { id: string; passages: number[] };
-type Passage = { key: string; root: number };
+type Passage = { key: string; root: number; section: string };
 
 /** Track ID-less feedback by what it says and where it sits in its passage.
  * The generated editor ID is only for addressing marks in this particular parse. */
@@ -23,7 +23,9 @@ export function indexSavedFeedback(state: EditorState) {
     { passage: number; anchor: FeedbackAnchor }[]
   >();
   const passages: Passage[] = [];
-  const visit = (node: JSONContent, root: number) => {
+  const headings: { level: number; key: string }[] = [];
+  let section = JSON.stringify(headings);
+  const visit = (node: JSONContent, root: number, topLevel = false) => {
     const children = node.content ?? [];
     const passage = children.map((child) => {
       const change = child.marks?.find(({ type }) => type === "criticChange")
@@ -36,6 +38,14 @@ export function indexSavedFeedback(state: EditorState) {
       return { child, change, text, original };
     });
     const original = passage.map((part) => part.original).join("");
+    const key = JSON.stringify([node.type, original]);
+    if (topLevel && node.type === "heading") {
+      const level = node.attrs?.level ?? 1;
+      while (headings.length && headings[headings.length - 1].level >= level)
+        headings.pop();
+      headings.push({ level, key });
+      section = JSON.stringify(headings);
+    }
     const byId = new Map<string, FeedbackAnchor>();
     let offset = 0;
     for (const part of passage) {
@@ -59,14 +69,16 @@ export function indexSavedFeedback(state: EditorState) {
     }
     if (!original && !byId.size) return;
     const index = passages.length;
-    passages.push({ key: JSON.stringify([node.type, original]), root });
+    passages.push({ key, root, section });
     for (const [id, anchor] of byId) {
       const places = anchors.get(id) ?? [];
       places.push({ passage: index, anchor });
       anchors.set(id, places);
     }
   };
-  doc.content?.forEach(visit);
+  doc.content?.forEach((node, root) => {
+    visit(node, root, true);
+  });
 
   const groups = new Map<string, Occurrence[]>();
   for (const id of new Set([...anchors.keys(), ...comments.keys()])) {
@@ -100,44 +112,97 @@ function positions(keys: string[]) {
   return result;
 }
 
-/** Unique prose matches directly. For repeats, use the unchanged unique
- * passages on either side to find which occurrence is in the same place. */
+/** Match unique passages inside their heading hierarchy first. Use unchanged
+ * neighbors to distinguish repeats within a section or around edited headings. */
 function matchPassages(from: FeedbackIndex, to: FeedbackIndex) {
   const before = from.passages.map(({ key }) => key);
   const after = to.passages.map(({ key }) => key);
-  const left = positions(before);
-  const right = positions(after);
-  const landmarks = new Set(
-    [...left.keys()].filter(
-      (key) => left.get(key)?.length === 1 && right.get(key)?.length === 1,
-    ),
-  );
-  const withContext = (keys: string[]) => {
-    let following: string | undefined;
-    const next = keys.map(() => following);
-    for (let index = keys.length - 1; index >= 0; index--) {
-      next[index] = following;
-      if (landmarks.has(keys[index])) following = keys[index];
-    }
-    let preceding: string | undefined;
-    return keys.map((key, index) => {
-      if (!landmarks.has(key))
-        return JSON.stringify([preceding, key, next[index]]);
-      preceding = key;
-      return key;
-    });
-  };
-
-  const contextual = positions(withContext(after));
   const matches = new Map<number, { index: number; certain: boolean }>();
-  for (const [key, originals] of positions(withContext(before))) {
-    const others = contextual.get(key);
-    if (others?.length !== originals.length) continue;
-    for (const [offset, original] of originals.entries())
-      matches.set(original, {
-        index: others[offset],
-        certain: others.length === 1,
-      });
+  const origins = new Map<number, number>();
+  const beforeSections = new Set(from.passages.map(({ section }) => section));
+  const afterSections = new Set(to.passages.map(({ section }) => section));
+  const sameSection = (left: number, right: number) => {
+    const oldSection = from.passages[left].section;
+    const newSection = to.passages[right].section;
+    return (
+      oldSection === newSection ||
+      !afterSections.has(oldSection) ||
+      !beforeSections.has(newSection)
+    );
+  };
+  const matchUnique = (left: string[], right: string[]) => {
+    const candidates = positions(right);
+    for (const [key, [original, duplicate]] of positions(left)) {
+      const targets = candidates.get(key);
+      if (duplicate !== undefined || targets?.length !== 1) continue;
+      const [target] = targets;
+      if (matches.has(original) || origins.has(target)) continue;
+      if (!sameSection(original, target)) continue;
+      matches.set(original, { index: target, certain: true });
+      origins.set(target, original);
+    }
+  };
+  const scopedKeys = ({ passages }: FeedbackIndex) =>
+    passages.map(({ key, section }) => JSON.stringify([section, key]));
+  matchUnique(scopedKeys(from), scopedKeys(to));
+  matchUnique(before, after);
+
+  const gaps = (size: number, landmarks: Map<number, number>) => {
+    let following: number | undefined;
+    const next: (number | undefined)[] = [];
+    for (let index = size - 1; index >= 0; index--) {
+      next[index] = following;
+      if (landmarks.has(index)) following = landmarks.get(index);
+    }
+    let preceding: number | undefined;
+    const result = new Map<string, number[]>();
+    for (let index = 0; index < size; index++) {
+      if (landmarks.has(index)) {
+        preceding = landmarks.get(index);
+        continue;
+      }
+      const key = JSON.stringify([preceding, next[index]]);
+      const items = result.get(key) ?? [];
+      items.push(index);
+      result.set(key, items);
+    }
+    return result;
+  };
+  const beforeLandmarks = new Map([...origins.values()].map((i) => [i, i]));
+  const incomingGaps = gaps(after.length, origins);
+  for (const [gap, originals] of gaps(before.length, beforeLandmarks)) {
+    const targets = incomingGaps.get(gap);
+    if (!targets) continue;
+    const candidates = positions(targets.map((index) => after[index]));
+    for (const [key, offsets] of positions(originals.map((i) => before[i]))) {
+      const targetOffsets = candidates.get(key);
+      if (targetOffsets?.length !== offsets.length) continue;
+      for (const [i, offset] of offsets.entries()) {
+        const original = originals[offset];
+        const target = targets[targetOffsets[i]];
+        if (sameSection(original, target)) {
+          matches.set(original, {
+            index: target,
+            certain: offsets.length === 1,
+          });
+          origins.set(target, original);
+        }
+      }
+    }
+    // A neighboring duplicate may have been rewritten in place. An unchanged
+    // marker in the same slot can still match, but this cannot prove a move.
+    if (originals.length !== targets.length) continue;
+    for (const [offset, original] of originals.entries()) {
+      const target = targets[offset];
+      if (
+        !matches.has(original) &&
+        !origins.has(target) &&
+        before[original] === after[target] &&
+        sameSection(original, target)
+      ) {
+        matches.set(original, { index: target, certain: false });
+      }
+    }
   }
   return matches;
 }
