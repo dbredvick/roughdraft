@@ -8,6 +8,7 @@ import {
   logE2eEvent,
   muteLiveEvents,
   openMarkdownFile,
+  overwriteDiskFile,
   readProjectFile,
   removeMarkdownProject,
   richTextEditor,
@@ -388,7 +389,7 @@ test.describe("markdown round-trips", () => {
     expect(writes).toHaveLength(1);
     expect(readProjectFile(projectDir, "queued.md")).toBe("# External\n");
 
-    await page.getByTestId("file-conflict-action-overwrite").click();
+    await overwriteDiskFile(page);
     await expect
       .poll(() => readProjectFile(projectDir, "queued.md"))
       .toContain("{++firstlast++}");
@@ -420,6 +421,39 @@ test.describe("markdown round-trips", () => {
     await reopened.reload();
     await expect(richTextEditor(reopened)).toContainText("Later version");
     await expect(restore).toBeHidden();
+  });
+
+  test("keeps a recovered draft when the file changes just before restore", async ({
+    page,
+    context,
+  }) => {
+    const original = "# Plan\n\nShip Friday.\n\nThen rest.\n";
+    const filePath = writeProjectFile(projectDir, "draft.md", original);
+    await openMarkdownFile(page, filePath, "code");
+    await expect(codeEditor(page)).toContainText("Friday");
+    await page.route("**/api/markdown-file?**", (route) => route.abort());
+    await codeEditor(page).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(original.replace("Friday", "Monday"));
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Save failed");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.goto("about:blank");
+    await page.close();
+
+    const reopened = await context.newPage();
+    await muteLiveEvents(reopened);
+    await openMarkdownFile(reopened, filePath, "rich-text");
+    const restore = reopened.getByTestId("draft-recovery-restore");
+    await expect(restore).toBeVisible();
+    const disk = original.replace("rest", "celebrate");
+    fs.writeFileSync(filePath, disk);
+    await restore.click();
+
+    await expect(documentSaveStatus(reopened)).toHaveAccessibleName(
+      "Save conflict",
+    );
+    await expect(richTextEditor(reopened)).toContainText("Ship Monday.");
+    expect(readProjectFile(projectDir, "draft.md")).toBe(disk);
   });
 
   test("an older acknowledgement leaves the queued suggestion recoverable without replacing the changed file", async ({
