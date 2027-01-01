@@ -290,12 +290,47 @@ describe("copying what the file doesn't have", () => {
     }
   });
 
+  it("locates an addition by the original words even if the lines have shifted on disk", () => {
+    const base = "# Plan\n\nShip Friday.\n\nTell the team.\n";
+    const own = base.replace("Tell", "Order lunch.\n\nTell");
+    expect(copy(own, base)).toBe(
+      "Added before “Tell the team.” (original line 5)\nOrder lunch.\n\n",
+    );
+  });
+
+  it("locates an addition with no original words to quote", () => {
+    expect(copy("Start here.", "")).toBe(
+      "Added at the start of the file\nStart here.",
+    );
+  });
+
+  it.each([
+    "One.",
+    "One.\n",
+    "One.\n\n",
+  ])("locates an appended paragraph after the last words of %j", (base) => {
+    expect(copy("One.\n\nTwo.\n", base)).toContain(
+      "Added after “One.” (original line 1)",
+    );
+  });
+
+  it("locates an extra blank line before the following paragraph", () => {
+    const base = "One.\n\nTwo.\n\nThree.\n";
+    expect(copy(base.replace("Three.", "\nThree."), base)).toBe(
+      'Added before “Three.” (original line 5)\n"\\n"',
+    );
+  });
+
   it("distinguishes additions, deletions and changes to repeated passages", () => {
-    expect(copy("New.\n\nSame.\n", "Same.\n")).toBe("Added (line 1)\nNew.\n\n");
-    expect(copy("", "Gone.\n")).toBe("Deleted (line 1)\nGone.\n");
-    expect(copy("One.\n", "One.\n\nGone.\n")).toContain("Deleted (line 3)");
+    expect(copy("New.\n\nSame.\n", "Same.\n")).toBe(
+      "Added before “Same.” (original line 1)\nNew.\n\n",
+    );
+    expect(copy("", "Gone.\n")).toBe("Deleted (original line 1)\nGone.\n");
+    expect(copy("One.\n", "One.\n\nGone.\n")).toContain(
+      "Deleted (original line 3)",
+    );
     expect(copy("Same.\n\nNow.\n", "Same.\n\nSame.\n")).toBe(
-      "Before (line 3)\nSame.\n\nAfter\nNow.",
+      "Before (original line 3)\nSame.\n\nAfter\nNow.",
     );
     expect(copy("Same.\r\n", "Same.\n")).toContain('"\\r\\n"');
   });

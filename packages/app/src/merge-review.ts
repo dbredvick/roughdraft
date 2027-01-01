@@ -1033,7 +1033,30 @@ function commentsOnly(base: string, ours: string): string | null {
   return texts.join("\n\n");
 }
 
-function formatChange({ line, before, after }: MarkdownChange) {
+/** Quote a neighbor so an addition can still be placed if lines moved on disk. */
+function additionLocation(lines: string[], line: number, atLineStart: boolean) {
+  let index = line - 1;
+  if (atLineStart) {
+    while (index < lines.length && !lines[index].trim()) index++;
+  }
+  const before = atLineStart && index < lines.length;
+  if (!before) {
+    // A final newline starts an empty line in the split, not another passage.
+    index = line - 1;
+    while (index >= 0 && !lines[index].trim()) index--;
+    if (index < 0)
+      return line === 1 ? "at the start of the file" : "at the end of the file";
+  }
+  const text = lines[index].trim();
+  const quote = text.length > 140 ? `${text.slice(0, 140)}…` : text;
+  return `${before ? "before" : "after"} “${quote}” (original line ${index + 1})`;
+}
+
+function formatChange(
+  { line, offset, before, after }: MarkdownChange,
+  base: string,
+  lines: string[],
+) {
   // A final paragraph can take its preceding blank line with it. Label
   // the line with the words, and quote differences made of whitespace.
   const leading = before.match(/^(?:\r?\n)+/)?.[0] ?? "";
@@ -1041,12 +1064,16 @@ function formatChange({ line, before, after }: MarkdownChange) {
   const whitespace = before.trim() === after.trim();
   const show = (text: string) =>
     whitespace || !text.trim() ? JSON.stringify(text) : text;
-  if (!after) return `Deleted (line ${start})\n${show(before)}`;
+  if (!after) return `Deleted (original line ${start})\n${show(before)}`;
   if (!before) {
-    const at = /^\r?\n/.test(after) ? "after line" : "line";
-    return `Added (${at} ${line})\n${show(after)}`;
+    const at = additionLocation(
+      lines,
+      line,
+      offset === 0 || base[offset - 1] === "\n",
+    );
+    return `Added ${at}\n${show(after)}`;
   }
-  return `Before (line ${start})\n${show(before)}\n\nAfter\n${show(after)}`;
+  return `Before (original line ${start})\n${show(before)}\n\nAfter\n${show(after)}`;
 }
 
 export function getOwnMarkdown(base: string, ours: string): string {
@@ -1058,10 +1085,11 @@ export function getOwnMarkdown(base: string, ours: string): string {
     // A partial edit in code view needn't parse to be copied.
   }
   let copy = "";
+  const lines = base.split("\n");
   for (const change of getMarkdownChanges(base, ours)) {
     if (copy && !copy.endsWith("\n\n"))
       copy += copy.endsWith("\n") ? "\n" : "\n\n";
-    copy += formatChange(change);
+    copy += formatChange(change, base, lines);
   }
   return copy;
 }

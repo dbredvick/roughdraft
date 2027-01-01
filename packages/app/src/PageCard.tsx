@@ -138,7 +138,7 @@ interface RichTextMerger {
     own: string | null,
   ) => { source: string; markdown: string } | null;
   /** What's still in a box. */
-  getUnsavedText: () => string;
+  getUnsavedText: (withLabels: boolean) => string;
 }
 
 type EditorViewMode = "rich-text" | "code";
@@ -1363,16 +1363,22 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     });
     if (range) scrollIntoReach(currentEditor, range);
   };
-  const unsavedTextRef = useRef({ reveal: revealUnsavedText, text: "" });
-  unsavedTextRef.current = {
-    reveal: revealUnsavedText,
-    text: [
-      unsavedSuggestion,
-      ...unsavedComments.map(({ id }) => commentDrafts.get(id)),
+  const getDraftText = (withLabels = false) => {
+    const format = (
+      kind: UnsavedText["kind"],
+      text: string | null | undefined,
+    ) => (withLabels && text ? `Draft ${kind}\n${text}` : text);
+    return [
+      format("suggestion", unsavedSuggestion),
+      ...unsavedComments.map(({ id, parentCommentId }) =>
+        format(parentCommentId ? "reply" : "comment", commentDrafts.get(id)),
+      ),
     ]
       .filter(Boolean)
-      .join("\n\n"),
+      .join("\n\n");
   };
+  const unsavedTextRef = useRef({ reveal: revealUnsavedText, getDraftText });
+  unsavedTextRef.current = { reveal: revealUnsavedText, getDraftText };
   const hasUnsavedTextRef = useRef(false);
   hasUnsavedTextRef.current = unsavedKind !== null;
   useEffect(() => {
@@ -1380,7 +1386,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     onUnsavedTextChange?.({
       kind: unsavedKind,
       reveal: () => unsavedTextRef.current.reveal(),
-      getText: () => unsavedTextRef.current.text,
+      getText: () => unsavedTextRef.current.getDraftText(),
     });
     return () => onUnsavedTextChange?.(null);
   }, [unsavedKind, onUnsavedTextChange]);
@@ -2134,7 +2140,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   };
   useImperativeHandle(mergerRef, () => ({
     merge: mergeFile,
-    getUnsavedText: () => unsavedTextRef.current.text,
+    getUnsavedText: getDraftText,
   }));
 
   const documentShellRef =
@@ -2783,9 +2789,9 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   const getUnsavedEdits = useCallback(() => {
     const base = lastAcceptedMarkdownRef.current;
     const own = getMarkdown();
-    return [getOwnMarkdown(base, own), mergerRef.current?.getUnsavedText()]
-      .filter(Boolean)
-      .join("\n\n");
+    const edits = getOwnMarkdown(base, own);
+    const drafts = mergerRef.current?.getUnsavedText(Boolean(edits));
+    return [edits, drafts].filter(Boolean).join("\n\n");
   }, [getMarkdown]);
 
   useEffect(() => {

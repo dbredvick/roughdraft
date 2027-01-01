@@ -335,7 +335,7 @@ test.describe("stale writes", () => {
     await notice.getByTestId("file-conflict-action-copy").click();
     await expect(notice).toContainText("Copied");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-      "Before (line 3)\n- One\n\nAfter\n* One\n\nNot before Monday.",
+      "Before (original line 3)\n- One\n\nAfter\n* One\n\nDraft comment\nNot before Monday.",
     );
 
     // The file gets the edit, and the comment stays in its box.
@@ -427,15 +427,15 @@ test.describe("stale writes", () => {
       await expect(notice).toContainText("Copied");
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
         [
-          "Before (line 1)\n# Plan",
+          "Before (original line 1)\n# Plan",
           "After\n# My plan",
-          "Before (line 3)\nRead [the notes](https://example.com/old).",
+          "Before (original line 3)\nRead [the notes](https://example.com/old).",
           "After\nRead [the notes](https://example.com/new).",
-          "Before (line 5)\nShip it on Friday.",
+          "Before (original line 5)\nShip it on Friday.",
           "After\nShip it on **Friday**.",
-          "Before (line 7)\nTell the team.",
+          "Before (original line 7)\nTell the team.",
           "After\nTell everyone.",
-          "For how long?",
+          "Draft comment\nFor how long?",
         ].join("\n\n"),
       );
     });
@@ -603,7 +603,9 @@ test.describe("stale writes", () => {
 
   test("says a reload also discards edits that couldn't be saved", async ({
     page,
+    context,
   }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await muteLiveEvents(page);
     await page.setViewportSize({ width: 768, height: 844 });
     const filePath = writeProjectFile(
@@ -633,8 +635,12 @@ test.describe("stale writes", () => {
     await expect(notice).toContainText(
       "discards your edits and the suggestion you’re writing, so copy them first.",
     );
-    await expect(notice.getByTestId("file-conflict-action-copy")).toHaveText(
-      "Copy your changes",
+    const copy = notice.getByTestId("file-conflict-action-copy");
+    await expect(copy).toHaveText("Copy your changes");
+    await copy.click();
+    await expect(copy).toHaveText("Copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
+      "\n\nDraft suggestion\nLaunch plan",
     );
   });
 
