@@ -9,6 +9,7 @@ import {
   mergeReview,
   updateDocument,
 } from "../src/merge-review";
+import { SavedReview } from "../src/saved-review";
 import { createSourcePreservingSerializer } from "../src/source-preserving-markdown";
 
 const schema = getSchema(createEditorExtensions(""));
@@ -252,6 +253,49 @@ describe("merging a changed file into a review", () => {
     expect(getOwnText(read(plan), read(own))).toBe(
       "whole company\n\nThen celebrate.\n\nWhy then?",
     );
+  });
+});
+
+describe("writes from an older copy of a saved review", () => {
+  const plan = "# Plan\n\nShip on Friday.\n\nTell the team.\n";
+  const commented = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+  const suggested = commented.replace(
+    "team",
+    `{~~team~>company~~}${meta("s1")}`,
+  );
+  const edit = (copy: string) => copy.replace("# Plan", "# Launch");
+
+  it("keeps the review whether the writer missed one save or both", () => {
+    const review = new SavedReview();
+    review.record(plan, commented);
+    review.record(commented, suggested);
+    for (const copy of [plan, commented]) {
+      const incoming = edit(copy);
+      expect(
+        merge(review.staleBase(incoming) ?? suggested, suggested, incoming),
+      ).toBe(edit(suggested));
+    }
+  });
+
+  it("honors a removal that keeps newer feedback or only changes line endings", () => {
+    const review = new SavedReview();
+    review.record(plan, commented);
+    review.record(commented, suggested);
+    const withoutComment = suggested.replace(
+      comment("Friday", "Why?", "c1"),
+      "Friday",
+    );
+    expect(review.staleBase(edit(withoutComment))).toBeUndefined();
+    expect(
+      review.staleBase(commented.replaceAll("\n", "\r\n")),
+    ).toBeUndefined();
+  });
+
+  it("doesn't replay a saved prose edit when a writer removes the comment", () => {
+    const review = new SavedReview();
+    review.record(plan, commented);
+    review.record(commented, edit(commented));
+    expect(review.staleBase(edit(plan))).toBeUndefined();
   });
 });
 

@@ -120,8 +120,9 @@ export interface DocumentSaveController {
   /**
    * Takes in a newer version of the file and keeps what's unsaved here. Returns
    * the document with both, or null if both changed the same passage.
+   * Pass an earlier base when the file predates a saved review.
    */
-  mergeFile: (content: string) => string | null;
+  mergeFile: (content: string, base?: string) => string | null;
   /** What the reviewer wrote that isn't in the file, for copying. */
   getUnsavedEdits: () => string;
 }
@@ -2759,8 +2760,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   );
 
   const mergeFile = useCallback(
-    (content: string) => {
-      const base = lastAcceptedMarkdownRef.current;
+    (content: string, base = lastAcceptedMarkdownRef.current) => {
       const own = getMarkdown();
       let merged: string | null;
       if (mergerRef.current) {

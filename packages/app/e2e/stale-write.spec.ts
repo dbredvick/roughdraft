@@ -79,6 +79,40 @@ test.describe("stale writes", () => {
     removeMarkdownProject(projectDir);
   });
 
+  test("keeps a saved comment across a stale edit but honors its later deletion", async ({
+    page,
+  }) => {
+    const original = "# Plan\n\nShip it on Friday.\n\nThen rest.\n";
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath);
+    await selectRichText(page, "Friday");
+    await page.getByTestId("selection-menu-action-comment").click();
+    const rail = page.getByTestId("document-review-rail");
+    const box = rail.getByRole("textbox");
+    await box.fill("Not before Monday.");
+    await box.press("ControlOrMeta+Enter");
+    await expect.poll(read).toContain("{==Friday==}{>>Not before Monday.<<}");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    const saved = read();
+
+    // An agent edited a different paragraph in the copy it read before the save.
+    const edited = original.replace("Then rest.", "Then celebrate.");
+    fs.writeFileSync(filePath, edited);
+    await expect(richTextEditor(page)).toContainText("Then celebrate.");
+    await expect
+      .poll(read)
+      .toBe(saved.replace("Then rest.", "Then celebrate."));
+    const comment = rail.getByText("Not before Monday.");
+    await expect(comment).toBeVisible();
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+
+    // Removing only the comment from that result must stick.
+    fs.writeFileSync(filePath, edited);
+    await expect(comment).toHaveCount(0);
+    expect(read()).toBe(edited);
+  });
+
   test("surfaces a save conflict when the file changed externally @smoke", async ({
     page,
   }) => {

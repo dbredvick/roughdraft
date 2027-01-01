@@ -43,7 +43,7 @@ import {
 } from "./components/ui/tooltip";
 import {
   criticMarkdownHasReviewRail,
-  criticMarkdownToRenderedHtml,
+  markdownToCleanRichHtml,
 } from "./critic-markup";
 import { cn } from "./lib/utils";
 import {
@@ -204,45 +204,6 @@ function markdownToPlainText(markdown: string) {
     lineBreak.replaceWith(next?.startsWith("\n") ? "" : "\n");
   }
   return (template.content.textContent ?? "").trimEnd();
-}
-
-function unwrapElement(element: HTMLElement) {
-  element.replaceWith(...element.childNodes);
-}
-
-function markdownToCleanRichHtml(markdown: string) {
-  const template = document.createElement("template");
-  template.innerHTML = criticMarkdownToRenderedHtml(markdown).html;
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>(
-      "[data-comment-anchorless='true']",
-    ),
-  )) {
-    element.remove();
-  }
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>("[data-comment-ids]"),
-  )) {
-    unwrapElement(element);
-  }
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>(
-      "[data-critic-change-kind='addition'], [data-critic-change-kind='substitution-new']",
-    ),
-  )) {
-    element.remove();
-  }
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>("[data-critic-change-kind]"),
-  )) {
-    unwrapElement(element);
-  }
-
-  return template.innerHTML;
 }
 
 async function writeRichTextToClipboard(markdown: string) {

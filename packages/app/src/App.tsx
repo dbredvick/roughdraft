@@ -58,6 +58,7 @@ import { openLiveEvents } from "./live-events";
 import type { DocumentSaveController, DocumentSaveState } from "./PageCard";
 import { PreviewBackend } from "./preview-backend";
 import { RoughdraftFormatDemo } from "./RoughdraftFormatDemo";
+import { SavedReview } from "./saved-review";
 import {
   type CompleteReviewOptions,
   MarkdownFileConflictError,
@@ -1532,6 +1533,7 @@ export function App() {
   const documentSaveStateRef = useRef<DocumentSaveState>("saved");
   const documentDraftContentRef = useRef<string | null>(null);
   const latestSaveRef = useRef<Promise<void>>(Promise.resolve());
+  const savedReviewRef = useRef(new SavedReview());
   const savedVersionsRef = useRef(new Set<string>());
   const saveControllerRef = useRef<DocumentSaveController | null>(null);
 
@@ -1541,16 +1543,24 @@ export function App() {
   activeDocumentPathRef.current = activeDocumentPath;
   documentSaveStateRef.current = documentSaveState;
 
-  const applyDocumentPage = useCallback((nextDocument: Page) => {
-    // Done Reviewing saves and then hands off without a render in between. The
-    // second save has to see the version the first one produced.
-    documentPageRef.current = nextDocument;
-    setDocumentPage(nextDocument);
-    // An earlier PUT may finish after the exit handler captured a newer draft.
-    if (!documentDirtyRef.current) {
-      documentDraftContentRef.current = nextDocument.content;
-    }
-  }, []);
+  const applyDocumentPage = useCallback(
+    (nextDocument: Page, previous?: Page) => {
+      if (previous) {
+        savedReviewRef.current.record(previous.content, nextDocument.content);
+      } else {
+        savedReviewRef.current.clear();
+      }
+      // Done Reviewing saves and then hands off without a render in between. The
+      // second save has to see the version the first one produced.
+      documentPageRef.current = nextDocument;
+      setDocumentPage(nextDocument);
+      // An earlier PUT may finish after the exit handler captured a newer draft.
+      if (!documentDirtyRef.current) {
+        documentDraftContentRef.current = nextDocument.content;
+      }
+    },
+    [],
+  );
 
   const loadDocument = useCallback(
     async (nextBackend: StorageBackend, relativePath: string) => {
@@ -1719,8 +1729,15 @@ export function App() {
    */
   const mergeDocumentPage = useCallback(
     (nextDocument: Page) => {
-      const merged =
-        saveControllerRef.current?.mergeFile(nextDocument.content) ?? null;
+      const controller = saveControllerRef.current;
+      if (!controller) return null;
+      const base = savedReviewRef.current.staleBase(nextDocument.content);
+      let merged = controller.mergeFile(nextDocument.content, base);
+      if (merged === null && base !== undefined) {
+        // If the passage itself changed, the author may have acted on the
+        // feedback. Let the normal merge handle that and any unsaved work.
+        merged = controller.mergeFile(nextDocument.content);
+      }
       if (merged === null) return null;
       applyDocumentPage(nextDocument);
       setDocumentDiskChangeState("clean");
@@ -1780,6 +1797,7 @@ export function App() {
         // It reports whether the acknowledged version is still current.
         applyDocumentPage(
           savedDocument ?? { ...currentDocument, content, title },
+          overwrite ? undefined : currentDocument,
         );
         setDocumentDiskChangeState("clean");
         return content;
