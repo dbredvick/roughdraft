@@ -440,6 +440,44 @@ describe("writes from an older copy of a saved review", () => {
     }
   });
 
+  it("restores a hand-written suggestion in the section it was moved to", () => {
+    const first = "## First\n\nShip on Friday{++ at noon++}.\n";
+    const second = "## Second\n\nShip on Friday.\n";
+    const previous = `# Plan\n\n${first}\n${second}`;
+    const saved = previous
+      .replace(first, first.replace("{++ at noon++}", ""))
+      .replace(second, second.replace("Friday", "Friday{++ at noon++}"));
+    const incoming = edit(previous);
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    expect(review.previewBase(page(saved), page(edit(saved)))).toBeUndefined();
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    expect(previewSavedFeedback(base ?? saved, saved, incoming)).toBe(
+      edit(saved),
+    );
+
+    const rewrittenOrigin = incoming.replace(
+      "Ship on Friday{++ at noon++}.",
+      "Ship the release on Friday{++ at noon++}.",
+    );
+    expect(review.previewBase(page(saved), page(rewrittenOrigin))).toBeNull();
+  });
+
+  it("keeps the draft available when a move has no distinguishing passage", () => {
+    const plain = "Ship on Friday.";
+    const marked = "Ship on Friday{++ at noon++}.";
+    const previous = `# Plan\n\n${marked}\n\n${plain}\n`;
+    const saved = `# Plan\n\n${plain}\n\n${marked}\n`;
+    const review = new SavedReview();
+    review.record(previous, saved);
+
+    expect(review.previewBase(page(saved), page(edit(saved)))).toBeUndefined();
+    expect(review.previewBase(page(saved), page(edit(previous)))).toBeNull();
+  });
+
   it.each([
     ["a different suggestion", "Ship on {~~Friday~>Tuesday~~}."],
     ["rewritten prose", "Ship immediately."],

@@ -11,16 +11,19 @@ type FeedbackPart =
   | string
   | [CriticChangeAttrs["kind"], string, JSONContent["marks"]];
 type FeedbackAnchor = { offset: number; parts: FeedbackPart[] };
+type Occurrence = { id: string; passages: number[] };
+type Passage = { key: string; root: number };
 
 /** Track ID-less feedback by what it says and where it sits in its passage.
  * The generated editor ID is only for addressing marks in this particular parse. */
-export function savedFeedback(state: EditorState) {
+export function indexSavedFeedback(state: EditorState) {
   const { doc, comments, writtenIds } = state;
   const anchors = new Map<
     string,
-    [type: JSONContent["type"], original: string, anchor: FeedbackAnchor][]
+    { passage: number; anchor: FeedbackAnchor }[]
   >();
-  const visit = (node: JSONContent) => {
+  const passages: Passage[] = [];
+  const visit = (node: JSONContent, root: number) => {
     const children = node.content ?? [];
     const passage = children.map((child) => {
       const change = child.marks?.find(({ type }) => type === "criticChange")
@@ -52,100 +55,281 @@ export function savedFeedback(state: EditorState) {
         for (const id of mark.attrs?.commentIds ?? []) add(id, part.text);
       }
       offset += part.original.length;
-      if (part.child.content) visit(part.child);
+      if (part.child.content) visit(part.child, root);
     }
+    if (!original && !byId.size) return;
+    const index = passages.length;
+    passages.push({ key: JSON.stringify([node.type, original]), root });
     for (const [id, anchor] of byId) {
       const places = anchors.get(id) ?? [];
-      places.push([node.type, original, anchor]);
+      places.push({ passage: index, anchor });
       anchors.set(id, places);
     }
   };
-  visit(doc);
+  doc.content?.forEach(visit);
 
-  const feedback = new Map<string, string[]>();
+  const groups = new Map<string, Occurrence[]>();
   for (const id of new Set([...anchors.keys(), ...comments.keys()])) {
     if (writtenIds.has(id)) {
-      feedback.set(id, [id]);
+      groups.set(id, [{ id, passages: [] }]);
       continue;
     }
+    const places = anchors.get(id) ?? [];
     const signature = JSON.stringify([
       comments.get(id)?.content,
-      anchors.get(id),
+      places.map(({ passage, anchor }) => [passages[passage].key, anchor]),
     ]);
     // Written IDs cannot contain a colon.
     const key = `anonymous:${signature}`;
-    const editorIds = feedback.get(key) ?? [];
-    editorIds.push(id);
-    feedback.set(key, editorIds);
+    const occurrences = groups.get(key) ?? [];
+    occurrences.push({ id, passages: places.map(({ passage }) => passage) });
+    groups.set(key, occurrences);
   }
-  return feedback;
+  return { groups, passages };
 }
 
-/** Only feedback added by this page needs protection from an older copy. */
+type FeedbackIndex = ReturnType<typeof indexSavedFeedback>;
+
+function positions(keys: string[]) {
+  const result = new Map<string, number[]>();
+  for (const [index, key] of keys.entries()) {
+    const items = result.get(key) ?? [];
+    items.push(index);
+    result.set(key, items);
+  }
+  return result;
+}
+
+/** Unique prose matches directly. For repeats, use the unchanged unique
+ * passages on either side to find which occurrence is in the same place. */
+function matchPassages(from: FeedbackIndex, to: FeedbackIndex) {
+  const before = from.passages.map(({ key }) => key);
+  const after = to.passages.map(({ key }) => key);
+  const left = positions(before);
+  const right = positions(after);
+  const landmarks = new Set(
+    [...left.keys()].filter(
+      (key) => left.get(key)?.length === 1 && right.get(key)?.length === 1,
+    ),
+  );
+  const withContext = (keys: string[]) => {
+    let following: string | undefined;
+    const next = keys.map(() => following);
+    for (let index = keys.length - 1; index >= 0; index--) {
+      next[index] = following;
+      if (landmarks.has(keys[index])) following = keys[index];
+    }
+    let preceding: string | undefined;
+    return keys.map((key, index) => {
+      if (!landmarks.has(key))
+        return JSON.stringify([preceding, key, next[index]]);
+      preceding = key;
+      return key;
+    });
+  };
+
+  const contextual = positions(withContext(after));
+  const matches = new Map<number, { index: number; certain: boolean }>();
+  for (const [key, originals] of positions(withContext(before))) {
+    const others = contextual.get(key);
+    if (others?.length !== originals.length) continue;
+    for (const [offset, original] of originals.entries())
+      matches.set(original, {
+        index: others[offset],
+        certain: others.length === 1,
+      });
+  }
+  return matches;
+}
+
+/** Finds feedback whose signature and location both survived the edit. */
+export function compareSavedFeedback(from: FeedbackIndex, to: FeedbackIndex) {
+  const matches = matchPassages(from, to);
+  const matchesOccurrence = (before: Occurrence, after: Occurrence) =>
+    before.passages.every(
+      (passage, index) => matches.get(passage)?.index === after.passages[index],
+    );
+  return {
+    missing: (key: string) => {
+      const remaining = [...(to.groups.get(key) ?? [])];
+      return (from.groups.get(key) ?? []).filter((before) => {
+        const match = remaining.findIndex((after) =>
+          matchesOccurrence(before, after),
+        );
+        if (match < 0) return true;
+        remaining.splice(match, 1);
+        return false;
+      });
+    },
+    certain: ({ passages }: Occurrence) =>
+      passages.every((passage) => matches.get(passage)?.certain),
+  };
+}
+
+type MoveSource = { index: FeedbackIndex; occurrence: Occurrence };
+
+/** Protect feedback this page saved, including a changed placement. */
 export class SavedReview {
-  private counts = new Map<string, number>();
+  private protectedKeys = new Set<string>();
+  private moveSources = new Map<string, MoveSource>();
+  private saved?: FeedbackIndex;
 
   record(previous: string, content: string) {
     if (content === previous) return;
-    const before = savedFeedback(criticMarkdownToEditorState(previous));
-    const after = savedFeedback(criticMarkdownToEditorState(content));
-    for (const [key, ids] of after) {
-      if (ids.length > (before.get(key)?.length ?? 0))
-        this.counts.set(key, ids.length);
+    const before = indexSavedFeedback(criticMarkdownToEditorState(previous));
+    const after = indexSavedFeedback(criticMarkdownToEditorState(content));
+    const additions = compareSavedFeedback(after, before);
+    const removals = compareSavedFeedback(before, after);
+    for (const [key, occurrences] of after.groups) {
+      if (!additions.missing(key).length) continue;
+      this.protectedKeys.add(key);
+      const [source] = removals.missing(key);
+      if (
+        source &&
+        before.groups.get(key)?.length === 1 &&
+        occurrences.length === 1
+      )
+        this.moveSources.set(key, { index: before, occurrence: source });
+      else this.moveSources.delete(key);
     }
     this.retain(after);
   }
 
   /** Called after accepting a file, never while previewing a possible removal. */
   accept(content: string) {
-    if (this.counts.size)
-      this.retain(savedFeedback(criticMarkdownToEditorState(content)));
+    if (this.protectedKeys.size)
+      this.retain(indexSavedFeedback(criticMarkdownToEditorState(content)));
   }
 
-  private retain(feedback: ReturnType<typeof savedFeedback>) {
-    for (const key of this.counts.keys()) {
-      const ids = feedback.get(key);
-      if (ids) this.counts.set(key, ids.length);
-      else this.counts.delete(key);
+  private retain(feedback: FeedbackIndex) {
+    for (const key of this.protectedKeys) {
+      if (feedback.groups.has(key)) continue;
+      this.protectedKeys.delete(key);
+      this.moveSources.delete(key);
     }
+    this.saved = this.protectedKeys.size ? feedback : undefined;
   }
 
   previewBase(current: Page, incoming: Page) {
-    if (!this.counts.size) return;
-    const next = savedFeedback(criticMarkdownToEditorState(incoming.content));
-    const missing = [...this.counts].filter(
-      ([key, count]) => (next.get(key)?.length ?? 0) < count,
+    const saved = this.saved;
+    if (!saved) return;
+    const nextState = criticMarkdownToEditorState(incoming.content);
+    const next = indexSavedFeedback(nextState);
+    const comparison = compareSavedFeedback(saved, next);
+    const missing = [...this.protectedKeys].filter(
+      (key) => comparison.missing(key).length > 0,
     );
     if (!missing.length) return;
 
     // A checked write can remove feedback the writer saw. During a pending
     // choice, the disk version may itself already be missing that feedback.
     const state = criticMarkdownToEditorState(current.content);
-    const present = savedFeedback(state);
+    const present = indexSavedFeedback(state);
+    const onDisk = compareSavedFeedback(saved, present);
     if (
       incoming.baseVersion &&
       incoming.baseVersion === current.version &&
-      missing.every(([key, count]) => (present.get(key)?.length ?? 0) >= count)
+      missing.every((key) => !onDisk.missing(key).length)
     )
       return;
 
-    // An identical suggestion in an identical passage can hide the one we
-    // saved. Keep the draft available without guessing which copy disappeared.
-    if (missing.some(([, count]) => count > 1)) return null;
+    const remove = new Set<string>();
+    const moved: Occurrence[] = [];
+    for (const key of missing) {
+      const occurrences = saved.groups.get(key) ?? [];
+      // When identical markers cannot be separated, keep the draft available.
+      if (occurrences.length !== 1) return null;
+      const [expected] = occurrences;
+      const existing = present.groups.get(key) ?? [];
+      if (existing.length > 1) return null;
+      if (existing.length && !onDisk.missing(key).length)
+        remove.add(existing[0].id);
+      const alternatives = next.groups.get(key) ?? [];
+      const source = this.moveSources.get(key);
+      // A same-looking marker elsewhere might be new. Only replay a known move.
+      if (!source) {
+        if (alternatives.length) return null;
+        continue;
+      }
+      const origin = compareSavedFeedback(source.index, next);
+      if (!origin.certain(source.occurrence) || !comparison.certain(expected))
+        return null;
+      if (!alternatives.length) continue;
+      if (alternatives.length !== 1 || origin.missing(key).length) return null;
+      moved.push(alternatives[0]);
+    }
 
-    // Start from today's prose, even after another writer has edited it.
-    // The existing three-way merge then sees only these items as additions.
-    const editorIds = new Set(
-      missing.flatMap(([key]) => present.get(key) ?? []),
-    );
-    if (!editorIds.size) return current.content;
-    const comments = new Map(state.comments);
-    for (const id of editorIds) comments.delete(id);
-    return createSourcePreservingSerializer(current.content, state)(
-      withoutFeedback(state.doc, editorIds),
-      comments,
-    );
+    // Start from today's prose, so Restore only replays changes to feedback.
+    const base = removeFeedback(current.content, state, remove);
+    return moved.length
+      ? restoreMoveSources(base, incoming.content, nextState, next, moved)
+      : base;
   }
+}
+
+function removeFeedback(source: string, state: EditorState, ids: Set<string>) {
+  if (!ids.size) return source;
+  const comments = new Map(state.comments);
+  for (const id of ids) comments.delete(id);
+  return createSourcePreservingSerializer(source, state)(
+    withoutFeedback(state.doc, ids),
+    comments,
+  );
+}
+
+function sourceRange(state: EditorState, { root }: Passage) {
+  const offset = state.frontmatter?.length ?? 0;
+  const block = state.blocks?.find(
+    ({ fromNode, toNode }) => fromNode === root && toNode === root + 1,
+  );
+  if (block) return { start: block.start + offset, end: block.end + offset };
+}
+
+/** Put a stale marker back into the merge base so Restore moves it instead
+ * of leaving a second copy. Copy source only when the surrounding block agrees. */
+function restoreMoveSources(
+  base: string,
+  incoming: string,
+  state: EditorState,
+  from: FeedbackIndex,
+  moved: Occurrence[],
+) {
+  const baseState = criticMarkdownToEditorState(base);
+  const to = indexSavedFeedback(baseState);
+  const matches = matchPassages(from, to);
+  const stripped = removeFeedback(
+    incoming,
+    state,
+    new Set(moved.map(({ id }) => id)),
+  );
+  const strippedState = criticMarkdownToEditorState(stripped);
+  const plainIndex = indexSavedFeedback(strippedState);
+  const plainMatches = matchPassages(from, plainIndex);
+  const replacements = new Map<number, { end: number; text: string }>();
+  for (const { passages } of moved) {
+    if (passages.length !== 1) return null;
+    const [index] = passages;
+    const match = matches.get(index);
+    const plainMatch = plainMatches.get(index);
+    if (!match?.certain || !plainMatch?.certain) return null;
+    const original = sourceRange(state, from.passages[index]);
+    const plain = sourceRange(
+      strippedState,
+      plainIndex.passages[plainMatch.index],
+    );
+    const target = sourceRange(baseState, to.passages[match.index]);
+    if (!original || !plain || !target) return null;
+    const text = incoming.slice(original.start, original.end);
+    const existing = base.slice(target.start, target.end);
+    if (text === existing) continue;
+    if (existing !== stripped.slice(plain.start, plain.end)) return null;
+    replacements.set(target.start, { end: target.end, text });
+  }
+  for (const [start, { end, text }] of [...replacements].sort(
+    ([a], [b]) => b - a,
+  ))
+    base = base.slice(0, start) + text + base.slice(end);
+  return base;
 }
 
 /** Remove comment marks and reject only the missing suggestions. */

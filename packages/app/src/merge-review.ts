@@ -21,7 +21,7 @@ import {
   withResolved,
 } from "./critic-markup";
 import { splitYamlDocumentMetadata } from "./markdown";
-import { savedFeedback } from "./saved-review";
+import { compareSavedFeedback, indexSavedFeedback } from "./saved-review";
 import { createSourcePreservingSerializer } from "./source-preserving-markdown";
 import {
   createEditorExtensions,
@@ -1373,14 +1373,16 @@ export function serializeMergedReview(
   { restoring = false } = {},
 ): string | null {
   let merged: string;
-  const before = restoring ? savedFeedback(read(base)) : new Map();
-  const anonymous = restoring
-    ? [...savedFeedback(read(ours))].filter(
-        ([key, ids]) =>
-          key !== ids[0] && ids.length > (before.get(key)?.length ?? 0),
-      )
-    : [];
-  if (anonymous.length > 0) {
+  const own = restoring ? indexSavedFeedback(read(ours)) : undefined;
+  const before =
+    own && compareSavedFeedback(own, indexSavedFeedback(read(base)));
+  const anonymous =
+    own && before
+      ? [...own.groups.keys()].filter(
+          (key) => key.startsWith("anonymous:") && before.missing(key).length,
+        )
+      : [];
+  if (own && anonymous.length > 0) {
     // A rewritten editor block would give hand-written feedback an ID. Reuse
     // its source passage when the prose on disk leaves that passage intact.
     try {
@@ -1394,11 +1396,8 @@ export function serializeMergedReview(
       if (error instanceof SamePassageError) return null;
       throw error;
     }
-    const kept = savedFeedback(read(merged));
-    if (
-      anonymous.some(([key, ids]) => (kept.get(key)?.length ?? 0) < ids.length)
-    )
-      return null;
+    const kept = compareSavedFeedback(own, indexSavedFeedback(read(merged)));
+    if (anonymous.some((key) => kept.missing(key).length)) return null;
   } else {
     merged = createSourcePreservingSerializer(theirs, read(theirs))(
       review.doc.toJSON(),

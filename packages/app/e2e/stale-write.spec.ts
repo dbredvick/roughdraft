@@ -223,6 +223,71 @@ test.describe("stale writes", () => {
     await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
   });
 
+  async function saveMovedSuggestion(page: Page, between: string) {
+    const plain = "Ship on Friday.";
+    const marked = "Ship on Friday{++ at noon++}.";
+    const plan = (first: string, second: string) =>
+      `# Launch plan\n\n${first}\n\n${between}${second}\n\nCall the team.\n`;
+    const original = plan(marked, plain);
+    const moved = plan(plain, marked);
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText(marked);
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(moved);
+    await expect.poll(read).toBe(moved);
+    const status = documentSaveStatus(page);
+    await expect(status).toHaveAccessibleName("Saved");
+
+    const outside = original.replace("Call", "Email");
+    fs.writeFileSync(filePath, outside);
+    return { read, editor, status, outside, moved };
+  }
+
+  test("restores a hand-written suggestion in the section it was moved to", async ({
+    page,
+  }) => {
+    const { read, editor, status, outside, moved } = await saveMovedSuggestion(
+      page,
+      "## West\n\n",
+    );
+    const notice = fileConflictNotice(page);
+    const restore = notice.getByRole("button", { name: "Restore feedback" });
+    await expect(notice).toBeVisible();
+    logE2eEvent("stale-write.moved-suggestion-notice", { visible: true });
+    await expect(restore).toBeVisible();
+    await expect(editor).toContainText("Email the team.");
+    expect(read()).toBe(outside);
+    await restore.click();
+    await expect.poll(read).toBe(moved.replace("Call", "Email"));
+    await expect(status).toHaveAccessibleName("Saved");
+    logE2eEvent("stale-write.moved-suggestion-restored", { saved: true });
+  });
+
+  test("copies the draft when a moved suggestion could belong to either passage", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const { read, outside, moved } = await saveMovedSuggestion(page, "");
+    const notice = fileConflictNotice(page);
+    const copy = notice.getByTestId("file-conflict-action-copy");
+    await expect(copy).toHaveAccessibleName("Copy draft");
+    await expect(
+      notice.getByRole("button", { name: "Restore feedback" }),
+    ).toHaveCount(0);
+    await copy.click();
+    await expect(copy).toHaveText("Copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      moved,
+    );
+    expect(read()).toBe(outside);
+    logE2eEvent("stale-write.moved-suggestion-copied", { diskPreserved: true });
+  });
+
   test("explains that a saved suggestion may have been applied on disk", async ({
     page,
   }) => {
