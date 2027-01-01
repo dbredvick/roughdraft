@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { criticMarkdownToEditorState } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
 import {
-  getOwnText,
+  getOwnEdits,
   mergeMarkdown,
   mergeReview,
   updateDocument,
@@ -243,14 +243,71 @@ describe("merging a changed file into a review", () => {
       own.replace("title: Plan", "title: New"),
     );
   });
+});
 
-  it("collects what the reviewer wrote", () => {
+describe("copying what the file doesn't have", () => {
+  const plan =
+    "# Plan\n\nRead [the notes](https://old.test).\n\n![Chart](old.png)\n\n## Rollout\n\n```js\nship();\n\nrest();\n```\n\nShip on Friday.\n\nTell the team.\n";
+  const copy = (own: string, base = plan) =>
+    getOwnEdits(
+      { ...read(base), markdown: base },
+      read(own),
+      createSourcePreservingSerializer(base, criticMarkdownToEditorState(base)),
+    );
+
+  it.each([
+    ["a link's address", "https://old.test", "https://new.test", null],
+    ["an image's address", "old.png", "new.png", "![Chart](new.png)"],
+    ["a heading's level", "## Rollout", "### Rollout", "### Rollout"],
+    [
+      "a code block's language",
+      "```js",
+      "```ts",
+      "```ts\nship();\n\nrest();\n```",
+    ],
+    ["bold", "Friday", "**Friday**", "Ship on **Friday**."],
+  ])("copies %s, alone and beside other edits", (_name, from, to, line) => {
+    const expected = line ?? "Read [the notes](https://new.test).";
+    const own = plan.replace(from, to);
+    expect(copy(own)).toBe(expected);
+    expect(copy(own.replace("the team", "everyone"))).toBe(
+      `${expected}\n\nTell everyone.`,
+    );
+    expect(copy(own.replace("team", comment("team", "All of it?", "c1")))).toBe(
+      `${expected}\n\nAll of it?`,
+    );
+  });
+
+  it("copies a new comment or reply as its text", () => {
+    const own = plan.replace("team", comment("team", "All of it?", "c1"));
+    expect(copy(own)).toBe("All of it?");
+    const reply = `{>>Yes.<<}${meta("c2", ' re="c1"')}`;
+    expect(copy(own.replace(".\n\nTell", `.\n\n${reply}Tell`), own)).toContain(
+      "Yes.",
+    );
+    expect(copy(own.replace("All of it?", "Who?"), own)).toBe("Who?");
+  });
+
+  it("copies suggestions as the text they lead to", () => {
     const own = plan
-      .replace("Friday", comment("Friday", "Why then?", "c1"))
-      .replace("team", `{~~team~>whole company~~}${meta("s1")}`)
-      .replace("Then rest.", "Then celebrate.");
-    expect(getOwnText(read(plan), read(own))).toBe(
-      "whole company\n\nThen celebrate.\n\nWhy then?",
+      .replace("team", `{~~team~>**whole** company~~}${meta("s1")}`)
+      .replace(
+        "Friday.",
+        `Friday.{++ Or [later](https://new.test).++}${meta("s2")}`,
+      );
+    expect(copy(own)).toBe(
+      "Ship on Friday. Or [later](https://new.test).\n\nTell the **whole** company.",
+    );
+  });
+
+  it("shows what's struck out, and what was decided about it", () => {
+    const own = plan
+      .replace(" on Friday", `{-- on Friday--}${meta("s1")}`)
+      .replace("team", comment("team", "All of it?", "c1"));
+    expect(copy(own)).toContain("{--on Friday--}");
+    expect(copy(own)).toContain("All of it?");
+    expect(copy(plan.replace("the team", "everyone"), own)).toBe(
+      "Ship on Friday.\n\nTell everyone.",
     );
   });
 });

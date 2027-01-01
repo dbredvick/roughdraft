@@ -61,8 +61,8 @@ import { getScrollParent, keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import {
+  getOwnEdits,
   getOwnMarkdown,
-  getOwnText,
   mergeMarkdown,
   type MergedReview,
   mergeReview,
@@ -139,7 +139,7 @@ interface RichTextMerger {
     own: string | null,
   ) => { source: string; markdown: string } | null;
   /** The edits in `own`, or nothing if the document doesn't show them all. */
-  getOwnText: (base: string, own: string) => string;
+  getOwnEdits: (base: string, own: string) => string;
   /** What's still in a box. */
   getUnsavedText: () => string;
 }
@@ -2127,7 +2127,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   };
   useImperativeHandle(mergerRef, () => ({
     merge: mergeFile,
-    getOwnText: (base, own) => {
+    getOwnEdits: (base, own) => {
       const currentEditor = editorRef.current;
       if (!currentEditor) return "";
       const before = readReview(base, currentEditor);
@@ -2136,7 +2136,11 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         comments: commentsRef.current,
       };
       return showsEdits(base, before, live, own)
-        ? getOwnText(before, live)
+        ? getOwnEdits(
+            { ...before, markdown: base },
+            live,
+            createSourcePreservingSerializer(base, before.content),
+          )
         : "";
     },
     getUnsavedText: () => unsavedTextRef.current.text,
@@ -2789,7 +2793,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     const own = getMarkdown();
     // Something can be all but invisible, like a comment that was deleted.
     const edits =
-      mergerRef.current?.getOwnText(base, own) ||
+      mergerRef.current?.getOwnEdits(base, own) ||
       getOwnMarkdown(base, own) ||
       own;
     return [edits, mergerRef.current?.getUnsavedText()]

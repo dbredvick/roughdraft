@@ -1,3 +1,4 @@
+import type { JSONContent } from "@tiptap/core";
 import {
   Fragment,
   type Mark,
@@ -8,7 +9,11 @@ import { diffArrays } from "diff";
 import { nextId } from "../../rfm/src/ids";
 import { type CriticComment, getCommentDescendantIds } from "./critic-markup";
 import type { CriticChangeAttrs } from "./editor-extensions";
-import { getDocumentCriticChanges, getUsedIds } from "./suggestion-parts";
+import {
+  getDocumentCriticChanges,
+  getSuggestionId,
+  getUsedIds,
+} from "./suggestion-parts";
 
 /** Stands in for text where a comment or an empty paragraph has none. */
 const noText = /\u2060/g;
@@ -927,73 +932,99 @@ function countIds(markdown: string) {
   return counts;
 }
 
-/** What the reviewer wrote that the file doesn't have, for copying. */
-export function getOwnText(base: ReviewDocument, ours: ReviewDocument): string {
-  const baseIds = new Set(
-    getDocumentCriticChanges(base.doc).map(({ changeId }) => changeId),
+/**
+ * What the reviewer wrote that the file doesn't have, for copying: the passages
+ * that are different with their new suggestions accepted, as Markdown, and then
+ * the text of their comments. Whatever neither of those covers is different in
+ * the Markdown too, so nothing can be left out without a trace.
+ */
+export function getOwnEdits(
+  base: ReviewDocument & { markdown: string },
+  ours: ReviewDocument,
+  serialize: (doc: JSONContent, comments: Map<string, CriticComment>) => string,
+): string {
+  const baseIds = getAllIds(base);
+  // One that only takes text out stays, as nothing else would show it.
+  const acceptedIds = new Set(
+    getDocumentCriticChanges(ours.doc)
+      .filter(
+        ({ changeId, kind }) => !baseIds.has(changeId) && kind !== "deletion",
+      )
+      .map(getSuggestionId),
   );
-  const isAddition = ({ type, attrs }: Mark) =>
+  const isAccepted = ({ type, attrs }: Mark) =>
     type.name === "criticChange" &&
-    (attrs.kind === "addition" || attrs.kind === "substitution-new");
-  const readBlocks = (doc: ProseMirrorNode) => {
-    const blocks: Array<{ text: string; added: string }> = [];
-    doc.descendants((node) => {
-      if (!node.isTextblock) return;
-      let text = "";
-      let added = "";
-      let lastId = "";
-      for (const child of node.children) {
-        const content =
-          child.type.name === "hardBreak" ? "\n" : child.textContent;
-        const change = child.marks.find(isAddition);
-        if (!change) {
-          text += content;
-        } else if (!baseIds.has(change.attrs.changeId)) {
-          if (added && lastId !== change.attrs.changeId) added += "\n";
-          lastId = change.attrs.changeId;
-          added += content;
-        }
-      }
-      blocks.push({
-        text: text.replace(noText, ""),
-        added: added.replace(noText, ""),
-      });
-      return false;
-    });
-    return blocks;
+    !baseIds.has(attrs.changeId) &&
+    acceptedIds.has(getSuggestionId(attrs as CriticChangeAttrs));
+  const withoutNew = (mark: Mark) => {
+    if (isAccepted(mark)) return null;
+    if (mark.type.name !== "commentRef") return mark;
+    const commentIds = (mark.attrs.commentIds as string[]).filter((id) =>
+      baseIds.has(id),
+    );
+    return commentIds.length > 0
+      ? mark.type.create({ ...mark.attrs, commentIds })
+      : null;
   };
+  const isGone = (node: ProseMirrorNode) =>
+    node.marks.some(
+      (mark) =>
+        isAccepted(mark) &&
+        (mark.attrs.kind === "deletion" ||
+          mark.attrs.kind === "substitution-old"),
+    ) ||
+    (node.isText &&
+      !node.text?.replace(noText, "") &&
+      node.marks.some((mark) => !withoutNew(mark)));
+  const withoutGone = (node: ProseMirrorNode): ProseMirrorNode =>
+    node.isLeaf
+      ? node
+      : node.copy(
+          Fragment.fromArray(
+            node.children.filter((child) => !isGone(child)).map(withoutGone),
+          ),
+        );
 
-  const before = readBlocks(base.doc);
-  const blocks = readBlocks(ours.doc);
-  const parts: string[] = [];
-  let position = 0;
-  for (const change of diffArrays(
-    before.map(({ text }) => text),
-    blocks.map(({ text }) => text),
-  )) {
-    if (change.removed) continue;
-    for (const block of blocks.slice(
-      position,
-      position + change.value.length,
+  const comments = new Map<string, CriticComment>();
+  const texts: string[] = [];
+  for (const [id, comment] of ours.comments) {
+    const before = base.comments.get(id);
+    if (before) comments.set(id, { ...comment, content: before.content });
+    if (comment.content !== before?.content) texts.push(comment.content);
+  }
+  const markdown = serialize(
+    mapMarks(withoutGone(ours.doc), withoutNew).toJSON(),
+    comments,
+  );
+  return [getOwnMarkdown(base.markdown, markdown), ...texts]
+    .filter((text) => text.trim())
+    .join("\n\n");
+}
+
+/** Passages, but with a code block in one piece even if it has blank lines. */
+function toCopiedPassages(markdown: string) {
+  const passages: string[] = [];
+  let fence = "";
+  for (const passage of toPassages(markdown)) {
+    if (fence) passages.push(passages.pop() + passage);
+    else passages.push(passage);
+    for (const [, marker, info] of passage.matchAll(
+      /^(?:[\s>]|[-*+] |\d+[.)] )*(`{3,}|~{3,})(.*)$/gm,
     )) {
-      if (change.added) parts.push(block.text);
-      parts.push(block.added);
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && !info.trim()) fence = "";
     }
-    position += change.value.length;
   }
-  for (const { id, content } of ours.comments.values()) {
-    if (content !== base.comments.get(id)?.content) parts.push(content);
-  }
-  return parts.filter((part) => part.trim()).join("\n\n");
+  return passages;
 }
 
 /** The same for the code view: the passages that aren't in the file. */
 export function getOwnMarkdown(base: string, ours: string): string {
-  const passages = toPassages(ours);
+  const passages = toCopiedPassages(ours);
   let position = 0;
   const own: string[] = [];
   for (const change of diffArrays(
-    toPassages(base).map((passage) => passage.trimEnd()),
+    toCopiedPassages(base).map((passage) => passage.trimEnd()),
     passages.map((passage) => passage.trimEnd()),
   )) {
     if (change.removed) continue;

@@ -342,6 +342,66 @@ test.describe("stale writes", () => {
     await expect(box).toHaveValue("Not before Monday.");
   });
 
+  for (const width of [1280, 390]) {
+    test(`copies edits that leave the words alone along with other edits at ${width}px`, async ({
+      page,
+      context,
+    }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await muteLiveEvents(page);
+      await page.setViewportSize({ width, height: 844 });
+      const name = `copy-format-${width}.md`;
+      const plan = (title: string) =>
+        `# ${title}\n\nRead [the notes](https://example.com/old).\n\nShip it on Friday.\n\nTell the team.\n\nThen rest.\n`;
+      const filePath = writeProjectFile(projectDir, name, plan("Plan"));
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor).toContainText("Friday");
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-option-editing").click();
+      fs.writeFileSync(filePath, plan("New plan"));
+
+      // The first save that fails is what reports the change, so this has to
+      // conflict with it.
+      await selectRichText(page, "Plan");
+      await page.keyboard.type("My plan");
+      const notice = fileConflictNotice(page);
+      await expect(notice).toContainText("Save conflict");
+      await editor.getByRole("link", { name: "the notes" }).click();
+      const address = page.getByTestId("link-url-input");
+      await expect(address).toHaveValue("https://example.com/old");
+      await address.fill("https://example.com/new");
+      await address.press("Enter");
+      await selectRichText(page, "Friday");
+      await page.keyboard.press("ControlOrMeta+b");
+      await selectRichText(page, "the team");
+      await page.keyboard.type("everyone");
+      await selectRichText(page, "rest");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await page
+        .getByTestId(
+          width === 390 ? "document-comment-fallback" : "document-review-rail",
+        )
+        .getByRole("textbox")
+        .fill("For how long?");
+
+      await expect(notice).toContainText(
+        "your edits and the comment you’re writing",
+      );
+      await notice.getByTestId("file-conflict-action-copy").click();
+      await expect(notice).toContainText("Copied");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        [
+          "# My plan",
+          "Read [the notes](https://example.com/new).",
+          "Ship it on **Friday**.",
+          "Tell everyone.",
+          "For how long?",
+        ].join("\n\n"),
+      );
+    });
+  }
+
   test("offers only copying while the file is gone, and saves once it's back", async ({
     page,
     context,
