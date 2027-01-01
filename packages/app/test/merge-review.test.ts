@@ -27,7 +27,7 @@ function merge(
 ) {
   const own = read(ours);
   const merged = mergeReview(read(base), own, read(theirs), options);
-  if (!merged) return null;
+  if (!merged || "passage" in merged) return null;
 
   // The open editor has to end up with exactly the merged document.
   const { tr } = EditorState.create({ doc: own.doc });
@@ -90,6 +90,47 @@ describe("merging a changed file into a review", () => {
         merge(plan, commented, plan.replace("Ship on Friday.", replacement)),
       ).toBeNull();
     }
+  });
+
+  it("shows only the matched passage, even when the file also changed above it", () => {
+    const own = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const file = plan
+      .replace("# Plan", "# New plan")
+      .replace("Friday", "**Monday**");
+    expect(mergeReview(read(plan), read(own), read(file))).toEqual({
+      passage: "Ship on Monday.",
+    });
+  });
+
+  it("distinguishes a removed passage from a replacement containing a suggestion", () => {
+    const own = read(plan.replace("Friday", comment("Friday", "Why?", "c1")));
+    const removed = read(plan.replace("Ship on Friday.\n\n", ""));
+    expect(mergeReview(read(plan), own, removed)).toEqual({ passage: null });
+    const suggested = read(
+      plan.replace("Friday", `{~~Friday~>Monday~~}${meta("s1")}`),
+    );
+    expect(mergeReview(read(plan), own, suggested)).toMatchObject({
+      passage: expect.stringContaining("{~~Friday~>Monday~~}"),
+    });
+  });
+
+  it("won’t move the draft if the reviewer edited the document after the notice appeared", () => {
+    const own = read(
+      plan
+        .replace("Friday", comment("Friday", "", "c1"))
+        .replace("rest", "wait"),
+    );
+    expect(own.comments.get("c1")?.content).toBe("");
+    const file = read(plan.replace("Friday", "Monday"));
+    expect(
+      mergeReview(read(plan), own, file, {
+        unfinished: {
+          commentDrafts: new Map([["c1", "Can we wait?"]]),
+          suggestionRanges: [],
+        },
+        reattachId: "c1",
+      }),
+    ).toEqual({ passage: "Ship on Monday." });
   });
 
   it("keeps a suggestion and an edit to another item of the same list", () => {
@@ -280,13 +321,13 @@ describe("merging Markdown in the code view", () => {
     );
   });
 
-  it("asks about the same paragraph, even for different lines of it", () => {
+  it("shows the whole file passage when different lines of it changed", () => {
     expect(
       mergeMarkdown(
         base,
         base.replace("One", "First"),
         base.replace("more", "less"),
       ),
-    ).toBeNull();
+    ).toEqual({ passage: "One\nless." });
   });
 });

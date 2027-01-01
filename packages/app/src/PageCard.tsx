@@ -66,6 +66,7 @@ import {
   mergeMarkdown,
   type MergedReview,
   mergeReview,
+  type PassageConflict,
   reopenThread,
   updateDocument,
   withoutUnsubmitted,
@@ -119,9 +120,12 @@ export interface DocumentSaveController {
   flushSave: () => Promise<ManualSaveResult>;
   /**
    * Takes in a newer version of the file and keeps what's unsaved here. Returns
-   * the document with both, or null if both changed the same passage.
+   * the document with both, the conflicting passage, or null if unknown.
    */
-  mergeFile: (content: string) => string | null;
+  mergeFile: (
+    content: string,
+    reattachId?: string,
+  ) => string | PassageConflict | null;
   /** What the reviewer wrote that isn't in the file, for copying. */
   getUnsavedEdits: () => string;
 }
@@ -137,7 +141,8 @@ interface RichTextMerger {
     base: string,
     next: string,
     own: string | null,
-  ) => { source: string; markdown: string } | null;
+    reattachId?: string,
+  ) => { source: string; markdown: string } | PassageConflict | null;
   /** The edits in `own`, or nothing if the document doesn't show them all. */
   getOwnText: (base: string, own: string) => string;
   /** What's still in a box. */
@@ -2026,7 +2031,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     );
   };
 
-  const mergeFile: RichTextMerger["merge"] = (base, next, own) => {
+  const mergeFile: RichTextMerger["merge"] = (base, next, own, reattachId) => {
     const currentEditor = editorRef.current;
     if (!currentEditor) return null;
 
@@ -2039,13 +2044,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     if (own !== null && !showsEdits(base, before, live, own)) {
       // Those edits are merged as text before the rest.
       const merged = mergeMarkdown(base, own, next);
-      if (merged === null) return null;
+      if (typeof merged !== "string") return merged;
       before = readReview(own, currentEditor);
       source = merged;
     }
     const file = readReview(source, currentEditor);
 
     const merged = mergeReview(before, live, file, {
+      reattachId: own === null ? reattachId : undefined,
       unfinished: {
         commentDrafts,
         suggestionRanges: draftSuggestion?.ranges ?? [],
@@ -2053,6 +2059,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       reservedIds: findCommentsInCode(source).flatMap(({ ids }) => ids),
     });
     if (!merged) return null;
+    if ("passage" in merged) {
+      return own === null ? merged : { passage: merged.passage };
+    }
 
     const { tr } = currentEditor.state;
     updateDocument(tr, merged.doc);
@@ -2759,22 +2768,23 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   );
 
   const mergeFile = useCallback(
-    (content: string) => {
+    (content: string, reattachId?: string) => {
       const base = lastAcceptedMarkdownRef.current;
       const own = getMarkdown();
-      let merged: string | null;
+      let merged: string | PassageConflict | null;
       if (mergerRef.current) {
         const review = mergerRef.current.merge(
           base,
           content,
           own === base ? null : own,
+          reattachId,
         );
-        if (!review) return null;
+        if (!review || "passage" in review) return review;
         merged = review.markdown;
         setRichTextSourceMarkdown(review.source);
       } else {
         merged = mergeMarkdown(base, own, content);
-        if (merged === null) return null;
+        if (typeof merged !== "string") return merged;
       }
 
       lastAcceptedMarkdownRef.current = content;

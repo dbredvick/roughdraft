@@ -100,6 +100,7 @@ test.describe("stale writes", () => {
       "aria-label",
       "Save conflict",
     );
+    await expect(fileConflictNotice(page)).toContainText("External body.");
     await expect(page.getByTestId("file-conflict-action-reload")).toBeVisible();
     await expect(
       page.getByTestId("file-conflict-action-keep-editing"),
@@ -434,7 +435,12 @@ test.describe("stale writes", () => {
       await box.fill("Not before Monday.");
 
       fs.writeFileSync(filePath, plan("Tuesday"));
-      await expect(fileConflictNotice(page)).toBeVisible();
+      await expect(fileConflictNotice(page)).toContainText(
+        "Ship it on Tuesday.",
+      );
+      await expect(
+        page.getByTestId("file-conflict-action-reattach"),
+      ).toHaveCount(0);
       await expect(box).toHaveValue("Not before Monday.");
 
       // The file's version can go without taking the comment with it.
@@ -447,6 +453,38 @@ test.describe("stale writes", () => {
         .toContain("Not before Monday.");
     });
   }
+
+  test("moves an unfinished comment onto the latest paragraph and waits for Save", async ({
+    page,
+  }) => {
+    const plan = (day: string) =>
+      `# Plan\n\nShip it on ${day}.\n\nTell the team.\n`;
+    const path = writeProjectFile(projectDir, "move.md", plan("Friday"));
+    await openMarkdownFile(page, path);
+    await selectRichText(page, "Friday");
+    await page.getByTestId("selection-menu-action-comment").click();
+    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    await box.fill("Will support");
+
+    fs.writeFileSync(path, plan("Tuesday"));
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText("Ship it on Tuesday.");
+    await box.pressSequentially(" be ready?");
+    const latest = plan("Monday").replace("Tell the team.", "Send an update.");
+    fs.writeFileSync(path, latest);
+    await expect(notice).toContainText("Ship it on Monday.");
+    await notice.getByTestId("file-conflict-action-reattach").click();
+
+    await expect(notice).toHaveCount(0);
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("Will support be ready?");
+    await expect(richTextEditor(page)).toContainText("Send an update.");
+    expect(fs.readFileSync(path, "utf8")).toBe(latest);
+    await box.press("ControlOrMeta+Enter");
+    await expect
+      .poll(() => fs.readFileSync(path, "utf8"))
+      .toContain("{==Ship it on Monday.==}{>>Will support be ready?<<}");
+  });
 
   for (const width of [1280, 390]) {
     test(`offers a half-written comment back before reloading at ${width}px`, async ({
@@ -471,6 +509,21 @@ test.describe("stale writes", () => {
       fs.writeFileSync(filePath, plan("Tuesday"));
       const notice = fileConflictNotice(page);
       await expect(notice).toContainText("the comment you’re writing");
+      const passage = notice.getByTestId("file-conflict-passage");
+      await expect(passage).toHaveText("Ship it on Tuesday.");
+      await expect(passage).toBeInViewport({ ratio: 1 });
+      await expect(box).toHaveValue("Not before Monday.");
+      const heading = richTextEditor(page).getByRole("heading");
+      const bottom = await notice.evaluate(
+        (el) => el.getBoundingClientRect().bottom,
+      );
+      const top = await heading.evaluate(
+        (el) => el.getBoundingClientRect().top,
+      );
+      expect(
+        top,
+        "The notice should clear the first heading",
+      ).toBeGreaterThanOrEqual(bottom);
       await expect(notice.getByRole("button").first()).toHaveText(
         "Back to your comment",
       );

@@ -4,9 +4,14 @@ import {
   type Node as ProseMirrorNode,
 } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
+import { Transform } from "@tiptap/pm/transform";
 import { diffArrays } from "diff";
 import { nextId } from "../../rfm/src/ids";
-import { type CriticComment, getCommentDescendantIds } from "./critic-markup";
+import {
+  type CriticComment,
+  editorStateToCriticBody,
+  getCommentDescendantIds,
+} from "./critic-markup";
 import type { CriticChangeAttrs } from "./editor-extensions";
 import { getDocumentCriticChanges, getUsedIds } from "./suggestion-parts";
 
@@ -39,8 +44,19 @@ export interface MergedReview {
   renamed: ReadonlyMap<string, string>;
 }
 
-/** Thrown inside a merge where both sides changed the same passage. */
-class SamePassageError extends Error {}
+export interface PassageConflict {
+  /** null when this passage was removed from the file. */
+  passage: string | null;
+  /** A new comment that can be moved onto this entire paragraph. */
+  reattachId?: string;
+}
+
+/** Some conflicts (for example, competing metadata edits) have no passage. */
+class SamePassageError extends Error {
+  constructor(readonly file?: ProseMirrorNode | string | null) {
+    super();
+  }
+}
 
 const nothingUnfinished: UnfinishedReview = {
   commentDrafts: new Map(),
@@ -54,12 +70,15 @@ export function mergeReview(
   {
     unfinished = nothingUnfinished,
     reservedIds = [],
+    reattachId,
   }: {
     unfinished?: UnfinishedReview;
     /** Ids in the new file that its document doesn't show. */
     reservedIds?: Iterable<string>;
+    /** Explicitly move this draft onto the paragraph shown in the notice. */
+    reattachId?: string;
   } = {},
-): MergedReview | null {
+): MergedReview | PassageConflict | null {
   const renamed = findNewNames(base, ours, theirs, reservedIds);
   const rename = (id: string) => renamed.get(id) ?? id;
   const drafts = new Map(
@@ -87,6 +106,14 @@ export function mergeReview(
     ),
   };
 
+  const finish = (
+    doc: ProseMirrorNode,
+    comments: Map<string, CriticComment>,
+  ) => ({
+    doc: lastParagraph ? doc.copy(doc.content.addToEnd(lastParagraph)) : doc,
+    comments,
+    renamed,
+  });
   try {
     const comments = mergeComments(
       base.comments,
@@ -103,15 +130,84 @@ export function mergeReview(
       comments,
     });
     if (!keepsFeedback(base, [own, theirs], { doc, comments })) return null;
-    return {
-      doc: lastParagraph ? doc.copy(doc.content.addToEnd(lastParagraph)) : doc,
-      comments,
-      renamed,
-    };
+    return finish(doc, comments);
   } catch (error) {
-    if (error instanceof SamePassageError) return null;
-    throw error;
+    if (!(error instanceof SamePassageError)) throw error;
+    const block = error.file;
+    if (block === null) return { passage: null };
+    if (!block || typeof block === "string" || !block.isTextblock) return null;
+    // A substitution's old and new words would otherwise run together.
+    const passage = block.children.some((node) =>
+      node.marks.some((mark) => mark.type.name === "criticChange"),
+    )
+      ? editorStateToCriticBody(
+          { type: "doc", content: [block.toJSON()] },
+          new Map(theirs.comments),
+          true,
+        ).trimEnd()
+      : block
+          .textBetween(0, block.content.size, "\n", (node) =>
+            node.type.name === "hardBreak" ? "\n" : (node.attrs.alt ?? ""),
+          )
+          .replace(noText, "");
+    if (!passage.trim()) return null;
+
+    const draft = movableDraft(base, own, unfinished, block, rename);
+    if (!draft || draft.id !== reattachId)
+      return { passage, reattachId: draft?.id };
+
+    // The draft stays in its box. Only its highlight moves, so the file is
+    // still the starting point for the reviewer's eventual save.
+    const mark = block.type.schema.marks.commentRef.create({
+      commentIds: [draft.comment.id],
+    });
+    const tr = new Transform(theirs.doc);
+    theirs.doc.descendants((node, pos) => {
+      if (node === block)
+        tr.addMark(pos + 1, pos + 1 + block.content.size, mark);
+    });
+    if (!tr.docChanged) return { passage };
+    const comments = new Map(theirs.comments);
+    comments.set(draft.comment.id, draft.comment);
+    return finish(tr.doc, comments);
   }
+}
+
+/** Taking the file wholesale is safe only if this one draft is all we added. */
+function movableDraft(
+  base: ReviewDocument,
+  own: Pick<MergedReview, "doc" | "comments">,
+  { commentDrafts, suggestionRanges }: UnfinishedReview,
+  block: ProseMirrorNode,
+  rename: (id: string) => string,
+) {
+  if (
+    commentDrafts.size !== 1 ||
+    suggestionRanges.length ||
+    block.type.name !== "paragraph" ||
+    block.children.some((node) => !node.isText || node.marks.length)
+  )
+    return;
+  const [[id, text]] = commentDrafts;
+  const draft = own.comments.get(rename(id));
+  if (
+    !text.trim() ||
+    !draft ||
+    draft.content ||
+    draft.parentCommentId ||
+    base.comments.has(draft.id) ||
+    getAnchors(own.doc).get(draft.id)?.length !== 1
+  )
+    return;
+  const rest = withoutUnsubmitted(own, (key) => key === draft.id);
+  if (
+    getKey(rest.doc) === getKey(base.doc) &&
+    rest.comments.size === base.comments.size &&
+    [...rest.comments].every(([key, value]) =>
+      isSame(value, base.comments.get(key)),
+    )
+  )
+    return { id, comment: draft };
 }
 
 function getExtraParagraph(base: ProseMirrorNode, ours: ProseMirrorNode) {
@@ -571,7 +667,7 @@ function findChanges<T>(
   return { kept, added, isReplaced };
 }
 
-function mergeSequences<T>(
+function mergeSequences<T extends string | ProseMirrorNode>(
   base: T[],
   ours: T[],
   theirs: T[],
@@ -597,13 +693,21 @@ function mergeSequences<T>(
     const ownItem = own.kept[index];
     const fileItem = file.kept[index];
     if (ownItem !== undefined && fileItem !== undefined) {
-      merged.push(merge(item, ownItem, fileItem));
+      try {
+        merged.push(merge(item, ownItem, fileItem));
+      } catch (error) {
+        // Keep the innermost match, e.g. a paragraph inside a list item.
+        if (!(error instanceof SamePassageError) || error.file !== undefined)
+          throw error;
+        throw new SamePassageError(fileItem);
+      }
     } else if (ownItem !== undefined) {
       if (getKey(ownItem) !== getKey(item) || isTouched?.(ownItem)) {
-        throw new SamePassageError();
+        throw new SamePassageError(file.isReplaced[index] ? undefined : null);
       }
     } else if (fileItem !== undefined) {
-      if (getKey(fileItem) !== getKey(item)) throw new SamePassageError();
+      if (getKey(fileItem) !== getKey(item))
+        throw new SamePassageError(fileItem);
     } else if (
       own.isReplaced[index] &&
       file.isReplaced[index] &&
@@ -867,7 +971,7 @@ export function mergeMarkdown(
   base: string,
   ours: string,
   theirs: string,
-): string | null {
+): string | PassageConflict | null {
   if (ours === base || ours === theirs) return theirs;
   if (theirs === base) return ours;
   // The code view has already made every line ending the same.
@@ -896,8 +1000,11 @@ export function mergeMarkdown(
       },
     );
   } catch (error) {
-    if (error instanceof SamePassageError) return null;
-    throw error;
+    if (!(error instanceof SamePassageError)) throw error;
+    if (error.file === null) return { passage: null };
+    return typeof error.file === "string"
+      ? { passage: error.file.trimEnd() }
+      : null;
   }
   const merged = passages
     .map((passage, index) =>

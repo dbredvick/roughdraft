@@ -405,6 +405,8 @@ interface DocumentWorkspaceProps {
   onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
   onDocumentLocalContentChange: (markdown: string) => void;
   documentDiskChangeState: DiskChangeState;
+  conflictPassage?: string | null;
+  onReattachComment?: () => boolean;
   documentForceResetKey: string | null;
   onReloadDocumentFromDisk: () => void | Promise<void>;
   onKeepEditingWithoutAutosave: () => void;
@@ -429,6 +431,8 @@ export function DocumentWorkspace({
   onUnsavedTextChange,
   onDocumentLocalContentChange,
   documentDiskChangeState,
+  conflictPassage,
+  onReattachComment,
   documentForceResetKey,
   onReloadDocumentFromDisk,
   onKeepEditingWithoutAutosave,
@@ -652,13 +656,24 @@ export function DocumentWorkspace({
             ? "conflict"
             : documentDiskChangeState
         ];
+  const canReattach =
+    onReattachComment && unsavedText?.kind === "comment" && !hasUnsavedEdits;
+  // Keep the scrollable page below the fixed notice, even when the passage
+  // or actions wrap. The comment dock uses this same viewport for scrolling.
+  const [noticeHeight, setNoticeHeight] = useState(0);
+  const noticeRef = useCallback((notice: HTMLDivElement | null) => {
+    if (!notice) return;
+    const measure = () => setNoticeHeight(notice.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(notice);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div
-      className={cn(
-        "min-h-0 flex-1 overflow-y-auto px-8 pb-8 sm:px-12",
-        conflictNotice ? "pt-52 sm:pt-32" : "pt-10",
-      )}
+      className="min-h-0 flex-1 overflow-y-auto px-8 pt-10 pb-8 sm:px-12"
+      style={conflictNotice ? { marginTop: noticeHeight + 12 } : undefined}
     >
       <RemoteSessionBanner backend={backend} />
       {documentPage ? (
@@ -676,10 +691,8 @@ export function DocumentWorkspace({
         </div>
       ) : null}
       <div
-        className={cn(
-          "fixed right-3 z-[60] flex max-w-[min(16rem,calc(100vw-1rem))] flex-col items-end gap-1.5",
-          conflictNotice ? "top-[19rem] sm:top-[8.25rem]" : "top-3",
-        )}
+        className="fixed top-3 right-3 z-[60] flex max-w-[min(16rem,calc(100vw-1rem))] flex-col items-end gap-1.5"
+        style={conflictNotice ? { top: noticeHeight + 24 } : undefined}
         data-testid="document-status-stack"
         data-document-status-stack="true"
       >
@@ -697,31 +710,57 @@ export function DocumentWorkspace({
       </div>
       {conflictNotice ? (
         <div
+          ref={noticeRef}
           data-testid="file-conflict-notice"
           role="status"
           aria-label="File conflict"
-          className="fixed top-3 left-1/2 z-50 flex w-[min(calc(100vw-1rem),52rem)] -translate-x-1/2 flex-col gap-2 rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
+          className="fixed top-3 left-1/2 z-50 flex max-h-[50dvh] w-[min(calc(100vw-1rem),54rem)] -translate-x-1/2 flex-col gap-2 overflow-y-auto overscroll-contain rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_10px_30px_rgba(120,53,15,0.12)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
               aria-hidden="true"
             />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold leading-5">
                 {conflictNotice.title}
+                {conflictPassage && documentDiskChangeState !== "changed" ? (
+                  <span className="ml-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+                    New version on disk
+                  </span>
+                ) : null}
               </div>
+              {conflictPassage === null ? (
+                <p className="mt-1 text-sm">
+                  This passage was removed from the file.
+                </p>
+              ) : conflictPassage ? (
+                <blockquote
+                  data-testid="file-conflict-passage"
+                  aria-label="New version on disk"
+                  className="my-2 max-h-[min(8rem,16dvh)] overflow-y-auto overscroll-contain border-l-2 border-amber-400 pl-2.5 text-sm leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-stone-900 dark:text-stone-50"
+                >
+                  {conflictPassage}
+                </blockquote>
+              ) : null}
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
-                {unsavedText && !isFileGone
-                  ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
-                  : conflictNotice.body}
+                {canReattach
+                  ? "You can move the comment you’re writing to the whole paragraph above. Reloading discards it."
+                  : unsavedText && !isFileGone
+                    ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
+                    : conflictNotice.body}
                 {unsavedWork && isFileGone
                   ? ` Copy ${unsavedWork} so you don’t lose ${unsavedPronoun}.`
                   : null}
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 empty:hidden sm:justify-end">
+          <div
+            className={cn(
+              "flex shrink-0 flex-wrap items-center gap-1.5 empty:hidden sm:justify-end",
+              canReattach && "max-sm:*:grow",
+            )}
+          >
             {unsavedText ? (
               <Button
                 type="button"
@@ -763,6 +802,24 @@ export function DocumentWorkspace({
                   <Copy className="size-3.5" />
                 )}
                 {unsavedTextCopied ? "Copied" : `Copy your ${unsavedLabel}`}
+              </Button>
+            ) : null}
+            {canReattach ? (
+              <Button
+                type="button"
+                data-testid="file-conflict-action-reattach"
+                variant="ghost"
+                size="sm"
+                className={cn(
+                  conflictActionClass,
+                  "border-amber-300 dark:border-amber-700 max-sm:basis-full",
+                )}
+                onClick={() => {
+                  if (onReattachComment()) unsavedText.reveal();
+                }}
+              >
+                <MessageSquarePlus className="size-3.5" />
+                Keep comment on new text
               </Button>
             ) : null}
             {isFileGone ? null : (
