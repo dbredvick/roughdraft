@@ -369,6 +369,7 @@ test.describe("stale writes", () => {
       "aria-label",
       "Save conflict",
     );
+    await expect(fileConflictNotice(page)).toContainText("External body.");
     await expect(page.getByTestId("file-conflict-action-reload")).toBeVisible();
     await expect(
       page.getByTestId("file-conflict-action-keep-editing"),
@@ -911,7 +912,12 @@ test.describe("stale writes", () => {
       await box.fill("Not before Monday.");
 
       fs.writeFileSync(filePath, plan("Tuesday"));
-      await expect(fileConflictNotice(page)).toBeVisible();
+      await expect(fileConflictNotice(page)).toContainText(
+        "Ship it on Tuesday.",
+      );
+      await expect(
+        page.getByTestId("file-conflict-action-reattach"),
+      ).toHaveCount(0);
       await expect(box).toHaveValue("Not before Monday.");
 
       // The file's version can go without taking the comment with it.
@@ -925,8 +931,89 @@ test.describe("stale writes", () => {
     });
   }
 
+  for (const change of ["rewritten", "deleted"]) {
+    test(`Keep comment leaves the draft in place when the file was ${change} before the watcher caught up`, async ({
+      page,
+    }) => {
+      let holdEvents = false;
+      await page.routeWebSocket(/\/api\/markdown-file\/events/, (socket) => {
+        socket.connectToServer().onMessage((message) => {
+          if (!holdEvents) socket.send(message);
+        });
+      });
+      const plan = (day: string) => `# Plan\n\nShip it on ${day}.\n`;
+      const path = writeProjectFile(projectDir, "keep.md", plan("Friday"));
+      await openMarkdownFile(page, path);
+      await selectRichText(page, "Friday");
+      await page.getByTestId("selection-menu-action-comment").click();
+      const box = page.getByTestId("document-review-rail").getByRole("textbox");
+      await box.fill("Will support be ready?");
+      fs.writeFileSync(path, plan("Tuesday"));
+      const notice = fileConflictNotice(page);
+      await expect(notice).toContainText("Ship it on Tuesday.");
+
+      holdEvents = true;
+      if (change === "deleted") fs.unlinkSync(path);
+      else fs.writeFileSync(path, plan("Monday"));
+      const keep = notice.getByTestId("file-conflict-action-reattach");
+      await keep.click();
+
+      if (change === "deleted") {
+        await expect(notice).toContainText("File moved or deleted");
+        await expect(keep).toHaveCount(0);
+        await expect(
+          notice.getByTestId("file-conflict-action-copy"),
+        ).toBeVisible();
+      } else {
+        await expect(notice).toContainText("Ship it on Monday.");
+        await expect(keep).toBeVisible();
+      }
+      await expect(richTextEditor(page)).toContainText("Ship it on Friday.");
+      await expect(box).toHaveValue("Will support be ready?");
+      if (change === "rewritten") {
+        await keep.click();
+        await expect(notice).toHaveCount(0);
+        await expect(richTextEditor(page)).toContainText("Ship it on Monday.");
+        await expect(box).toHaveValue("Will support be ready?");
+        expect(fs.readFileSync(path, "utf8")).toBe(plan("Monday"));
+      }
+    });
+  }
+
+  test("moves an unfinished comment onto the latest paragraph and waits for Save", async ({
+    page,
+  }) => {
+    const plan = (day: string) =>
+      `# Plan\n\nShip it on ${day}.\n\nTell the team.\n`;
+    const path = writeProjectFile(projectDir, "move.md", plan("Friday"));
+    await openMarkdownFile(page, path);
+    await selectRichText(page, "Friday");
+    await page.getByTestId("selection-menu-action-comment").click();
+    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    await box.fill("Will support");
+
+    fs.writeFileSync(path, plan("Tuesday"));
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText("Ship it on Tuesday.");
+    await box.pressSequentially(" be ready?");
+    const latest = "# Plan\n\nPricing starts at $10.\n\nShip it on Monday.\n";
+    fs.writeFileSync(path, latest);
+    await expect(notice).toContainText("Ship it on Monday.");
+    await notice.getByTestId("file-conflict-action-reattach").click();
+
+    await expect(notice).toHaveCount(0);
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("Will support be ready?");
+    await expect(richTextEditor(page)).toContainText("Pricing starts at $10.");
+    expect(fs.readFileSync(path, "utf8")).toBe(latest);
+    await box.press("ControlOrMeta+Enter");
+    await expect
+      .poll(() => fs.readFileSync(path, "utf8"))
+      .toContain("{==Ship it on Monday.==}{>>Will support be ready?<<}");
+  });
+
   for (const width of [1280, 390]) {
-    test(`offers a half-written comment back before reloading at ${width}px`, async ({
+    test(`leads with keeping a draft and offers copy and overwrite in More options at ${width}px`, async ({
       page,
       context,
     }) => {
@@ -943,14 +1030,47 @@ test.describe("stale writes", () => {
 
       fs.writeFileSync(filePath, plan("Tuesday"));
       const notice = fileConflictNotice(page);
-      await expect(notice).toContainText("the comment you’re writing");
-      await expect(notice.getByRole("button").first()).toHaveText(
-        "Back to your comment",
+      await expect(notice).toContainText(
+        "Move your comment to the whole paragraph above",
       );
-      const copy = notice.getByTestId("file-conflict-action-copy");
+      const passage = notice.getByTestId("file-conflict-passage");
+      await expect(passage).toHaveText("Ship it on Tuesday.");
+      await expect(passage).toBeInViewport({ ratio: 1 });
+      await expect(box).toHaveValue("Not before Monday.");
+      const heading = richTextEditor(page).getByRole("heading");
+      const bottom = await notice.evaluate(
+        (el) => el.getBoundingClientRect().bottom,
+      );
+      const top = await heading.evaluate(
+        (el) => el.getBoundingClientRect().top,
+      );
+      expect(
+        top,
+        "The notice should clear the first heading",
+      ).toBeGreaterThanOrEqual(bottom);
+      await expect(notice).toContainText("New version on disk");
+      await expect(notice.getByRole("button").first()).toHaveText(
+        "Keep comment on new text",
+      );
+      const options = notice.getByTestId("file-conflict-action-options");
+      const reload = notice.getByTestId("file-conflict-action-reload");
+      // The secondary actions should fit on one line, even on a phone.
+      const bounds = await Promise.all(
+        [notice.getByTestId("file-conflict-action-back"), reload, options].map(
+          (button) =>
+            button.evaluate((el) => el.getBoundingClientRect().toJSON()),
+        ),
+      );
+      expect(Math.max(...bounds.map((b) => b.top))).toBeLessThan(
+        Math.min(...bounds.map((b) => b.bottom)),
+      );
+      const copy = page.getByTestId("file-conflict-action-copy");
+      await expect(copy).toBeHidden();
+      await options.click();
       await expect(copy).toHaveText("Copy your comment");
       await copy.click();
-      await expect(notice).toContainText("Copied");
+      await expect(copy).toHaveText("Copied");
+      await page.keyboard.press("Escape");
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
         "Not before Monday.",
       );
@@ -960,7 +1080,8 @@ test.describe("stale writes", () => {
       await expect(box).toHaveValue("Not before Monday.");
 
       // Overwriting asks first, and changing one's mind loses nothing.
-      await notice.getByTestId("file-conflict-action-overwrite").click();
+      await options.click();
+      await page.getByTestId("file-conflict-action-overwrite").click();
       await expect(page.getByTestId("overwrite-confirm")).toContainText(name);
       await expect(page.getByTestId("overwrite-confirm-cancel")).toBeFocused();
       await page.keyboard.press("Enter");
@@ -968,7 +1089,6 @@ test.describe("stale writes", () => {
       expect(readProjectFile(projectDir, name)).toBe(plan("Tuesday"));
       await expect(box).toHaveValue("Not before Monday.");
 
-      const reload = notice.getByTestId("file-conflict-action-reload");
       await expect(reload).toHaveText("Discard and reload");
       await reload.click();
       await expect(notice).toHaveCount(0);
