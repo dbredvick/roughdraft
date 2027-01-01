@@ -383,12 +383,9 @@ test.describe("stale writes", () => {
     expect(read()).toBe(outside);
 
     await page.reload();
-    const recovery = page.getByRole("dialog", {
-      name: "Restore unsaved edits?",
-    });
-    await expect(recovery).toBeVisible();
+    await expect(page.getByTestId("draft-recovery")).toBeVisible();
     expect(read()).toBe(outside);
-    await recovery.getByRole("button", { name: "Restore draft" }).click();
+    await page.getByTestId("draft-recovery-restore").click();
     await expect(documentSaveStatus(page)).toHaveAccessibleName(
       "Autosave paused",
     );
