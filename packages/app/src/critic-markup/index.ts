@@ -48,6 +48,7 @@ import {
   type YamlDocumentMetadataSplit,
 } from "../markdown";
 import { convertMarkdownEscapes, markdownEscapes } from "../markdown-escapes";
+import { nestedMarkdownSourceRange } from "../markdown-source";
 import { createNextChangeId } from "../suggestion-parts";
 import { nextId } from "../../../rfm/src/ids";
 import {
@@ -1705,6 +1706,7 @@ interface SourceBlock {
 // definitions). Only index a complete mapping to editor nodes.
 function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
   const blocks: SourceBlock[] = [];
+  const roots: Array<{ token: Token; offset: number } | undefined> = [];
   let offset = 0;
   let index = 0;
   for (const token of tokens) {
@@ -1752,6 +1754,8 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
         return null;
       }
     } else if (type !== node.type) return null;
+    if (["list", "blockquote", "table"].includes(token.type))
+      roots[index] = { token, offset: start };
 
     // Keep neighboring lines together. Even across a blank line, changing
     // a list marker can join two previously separate lists.
@@ -1769,7 +1773,7 @@ function sourceBlocks(body: string, tokens: Token[], doc: JSONContent) {
     index += nodeCount;
   }
   return offset === body.length && index === doc.content?.length
-    ? blocks
+    ? { blocks, roots }
     : null;
 }
 
@@ -1779,6 +1783,9 @@ export function criticMarkdownToEditorState(
 ): {
   doc: JSONContent;
   blocks: SourceBlock[] | null;
+  nestedSourceRange: (
+    path: number[],
+  ) => { start: number; end: number } | undefined;
   comments: Map<string, CriticComment>;
   writtenIds: ReadonlySet<string>;
   frontmatter: string | null;
@@ -1827,15 +1834,38 @@ export function criticMarkdownToEditorState(
         end <= offset ? position + removed : position,
       offset,
     );
+  const source = sourceBlocks(foldedBody, tokens, doc);
   const blocks =
-    sourceBlocks(foldedBody, tokens, doc)?.map((block) => ({
+    source?.blocks.map((block) => ({
       ...block,
       start: toSource(block.start),
       end: toSource(block.end),
     })) ?? null;
+  const nestedSourceRange = ([root, ...path]: number[]) => {
+    const entry = source?.roots[root];
+    const node = doc.content?.[root];
+    if (!path.length || !entry || !node) return;
+    const range = nestedMarkdownSourceRange(
+      entry.token,
+      node,
+      path,
+      entry.offset,
+    );
+    if (range)
+      return { start: toSource(range.start), end: toSource(range.end) };
+  };
   const reread = (other: string | YamlDocumentMetadataSplit) =>
     criticMarkdownToEditorState(other, options);
-  return { doc, comments, writtenIds, frontmatter, endmatter, blocks, reread };
+  return {
+    doc,
+    comments,
+    writtenIds,
+    frontmatter,
+    endmatter,
+    blocks,
+    nestedSourceRange,
+    reread,
+  };
 }
 
 export function collectCriticChangesFromDoc(

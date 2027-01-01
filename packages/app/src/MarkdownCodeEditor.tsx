@@ -29,8 +29,15 @@ export function createMarkdownCodeEditorExtensions(
     EditorView.updateListener.of((update) => {
       if (!update.docChanged) return;
 
-      const nextValue = update.state.doc.toString();
-      if (nextValue === lastValueRef.current) return;
+      // CodeMirror represents every line break as LF. Keep its normalized
+      // text from echoing a disk refresh back as a local edit.
+      const text = update.state.doc.toString();
+      const previous = lastValueRef.current;
+      if (text === previous.replace(/\r\n?/g, "\n")) return;
+      const nextValue =
+        /\r\n/.test(previous) && !/(^|[^\r])\n/.test(previous)
+          ? text.replaceAll("\n", "\r\n")
+          : text;
 
       lastValueRef.current = nextValue;
       onDocumentChange(nextValue);
@@ -119,7 +126,6 @@ export function MarkdownCodeEditor({
     });
 
     editorViewRef.current = view;
-    lastValueRef.current = view.state.doc.toString();
 
     if (autoFocus) {
       view.focus();
@@ -136,17 +142,14 @@ export function MarkdownCodeEditor({
     if (!view) return;
 
     const currentValue = view.state.doc.toString();
-    if (currentValue === value) {
-      lastValueRef.current = value;
-      return;
-    }
-
+    const displayValue = value.replace(/\r\n?/g, "\n");
     lastValueRef.current = value;
+    if (currentValue === displayValue) return;
     view.dispatch({
       changes: {
         from: 0,
         to: currentValue.length,
-        insert: value,
+        insert: displayValue,
       },
     });
   }, [value]);

@@ -98,8 +98,13 @@ const conflictNoticeCopy: Record<
     body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Reloading discards them, so copy them first.",
   },
   "missing-feedback": {
-    title: "The updated file differs from your saved review",
-    body: "Autosave is paused. “Restore feedback” keeps your feedback where you saved it and includes the file’s other changes.",
+    title: "The updated file is missing a comment or suggestion you saved",
+    body: "Someone may have saved an older copy or removed it on purpose. Autosave is paused. “Restore feedback” puts it back and keeps the other changes.",
+  },
+  "moved-feedback": {
+    title:
+      "A comment or suggestion you saved is in a different place in the updated file",
+    body: "Someone may have saved an older copy or moved it on purpose. Autosave is paused. “Restore feedback” moves it back to where you saved it and keeps the other changes.",
   },
   "feedback-conflict": {
     title: "Roughdraft couldn’t match your saved feedback to the updated file",
@@ -279,7 +284,8 @@ function getSaveStatusViewModel(
   if (
     diskChangeState === "conflict" ||
     diskChangeState === "feedback-conflict" ||
-    diskChangeState === "missing-feedback"
+    diskChangeState === "missing-feedback" ||
+    diskChangeState === "moved-feedback"
   ) {
     return {
       label: "Save conflict",
@@ -655,9 +661,11 @@ export function DocumentWorkspace({
   const unsavedLabel = hasUnsavedEdits
     ? "changes"
     : (unsavedText?.kind ?? "changes");
-  const preview = documentDiskChangeState === "missing-feedback";
+  const feedbackMoved = documentDiskChangeState === "moved-feedback";
+  const preview =
+    documentDiskChangeState === "missing-feedback" || feedbackMoved;
   const copyDraft = documentDiskChangeState === "feedback-conflict";
-  const feedbackMissing = preview || copyDraft;
+  const savedFeedbackConflict = preview || copyDraft;
   const restoring = preview && saveState === "saving";
   const isFileGone = documentDiskChangeState === "deleted";
   const unsavedWork = [
@@ -680,7 +688,7 @@ export function DocumentWorkspace({
     "idle" | "checking" | "updated" | "error"
   >("idle");
   const canReattach =
-    !feedbackMissing &&
+    !savedFeedbackConflict &&
     onReattachComment &&
     unsavedText?.kind === "comment" &&
     !hasUnsavedEdits;
@@ -746,7 +754,7 @@ export function DocumentWorkspace({
   // lines on phones and the view switch must stay reachable below them.
   const statusAndActions = (
     <>
-      {documentPage && !feedbackMissing ? (
+      {documentPage && !savedFeedbackConflict ? (
         <div
           className={cn(
             "fixed top-3 left-3 z-[60]",
@@ -765,7 +773,7 @@ export function DocumentWorkspace({
           className="z-50 mx-auto mt-3 flex max-h-[50dvh] w-[min(calc(100vw-1rem),54rem)] shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_10px_30px_rgba(120,53,15,0.12)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
         >
           <div className="flex min-w-0 items-start gap-2.5">
-            {feedbackMissing ? (
+            {savedFeedbackConflict ? (
               <span className="-m-1 flex">{saveStatus}</span>
             ) : (
               <AlertTriangle
@@ -806,15 +814,27 @@ export function DocumentWorkspace({
                     : keepState === "updated"
                       ? "The file changed again. Check the new text before moving your comment."
                       : "Move your comment to the whole paragraph above. Reloading discards your draft."
-                  : unsavedText && !isFileGone && !feedbackMissing
+                  : unsavedText && !isFileGone && !savedFeedbackConflict
                     ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
                     : conflictNotice.body}
-                {preview && !unsavedText
-                  ? " “Use disk version” keeps the file as it is and discards this draft."
-                  : null}
-                {preview && unsavedText
-                  ? ` Reloading discards this draft and the ${unsavedText.kind} you’re writing. Copy them first.`
-                  : null}
+                {preview ? (
+                  <>
+                    {" "}
+                    {unsavedText ? (
+                      <>
+                        {feedbackMoved
+                          ? "Reloading leaves it where the file has it, and discards any unsaved edits"
+                          : "Reloading discards that feedback, any unsaved edits"}
+                        {" and the "}
+                        {unsavedText.kind} you’re writing. Copy them first.
+                      </>
+                    ) : feedbackMoved ? (
+                      "“Use disk version” leaves it where the file has it and discards any unsaved edits."
+                    ) : (
+                      "“Use disk version” discards that feedback and any unsaved edits."
+                    )}
+                  </>
+                ) : null}
                 {copyDraft ? (
                   <>
                     {" "}
@@ -918,7 +938,7 @@ export function DocumentWorkspace({
                   onClick={() => void onReloadDocumentFromDisk()}
                 >
                   {!canReattach && <RefreshCcw className="size-3.5" />}
-                  {feedbackMissing && !unsavedText
+                  {savedFeedbackConflict && !unsavedText
                     ? "Use disk version"
                     : unsavedWork
                       ? "Discard and reload"
@@ -926,7 +946,7 @@ export function DocumentWorkspace({
                 </Button>
                 {documentDiskChangeState !== "paused" &&
                 !unsavedText &&
-                !feedbackMissing ? (
+                !savedFeedbackConflict ? (
                   <Button
                     type="button"
                     data-testid="file-conflict-action-keep-editing"
@@ -995,7 +1015,7 @@ export function DocumentWorkspace({
             data-testid="document-page-header"
             className={cn(
               "review-layout-grid document-page-shell mb-2 text-[0.62rem] font-medium tracking-[0.01em] text-stone-400",
-              feedbackMissing &&
+              savedFeedbackConflict &&
                 "sticky top-0 z-20 bg-[#FCFCFC] py-2 dark:bg-background",
               !documentHasComments &&
                 "review-layout-grid--centered document-page-shell-no-comments",

@@ -1736,26 +1736,26 @@ export function App() {
   const mergeDocumentPage = useCallback(
     (nextDocument: Page, reattachId?: string) => {
       const current = documentPageRef.current;
-      const base = current
+      const recovery = current
         ? savedReviewRef.current.previewBase(current, nextDocument)
         : undefined;
       const merged =
-        base === null
+        recovery === null
           ? null
           : (saveControllerRef.current?.mergeFile(nextDocument.content, {
-              base,
+              base: recovery?.base,
               reattachId,
             }) ?? null);
       if (typeof merged !== "string") {
         setPassageConflict(merged && { ...merged, file: nextDocument });
-        if (base === undefined) return null;
+        if (recovery === undefined) return null;
         saveControllerRef.current?.rememberConflictDraft();
         setDocumentDiskChangeState("feedback-conflict");
         return "pending" as const;
       }
-      if (base !== undefined) {
+      if (recovery) {
         applyDocumentPage(nextDocument, "preview");
-        setDocumentDiskChangeState("missing-feedback");
+        setDocumentDiskChangeState(recovery.kind);
         return "pending" as const;
       }
       applyDocumentPage(nextDocument);
