@@ -500,6 +500,8 @@ function isAlike(one: ProseMirrorNode, two: ProseMirrorNode) {
 
 interface SequenceOptions<T> {
   getKey: (item: T) => string;
+  /** Separate two independent insertions at the same position. */
+  beforeNextAddition?: (last: T) => T;
   isTouched?: (item: T) => boolean;
   /** Whether an item can be another one that was edited. */
   isAlike?: (one: T, two: T) => boolean;
@@ -597,7 +599,18 @@ function mergeSequences<T>(
       ownAdded.length === fileAdded.length &&
       ownAdded.every((item, at) => getKey(item) === getKey(fileAdded[at]));
     // What the reviewer adds goes with the text above it.
-    if (!isSameAddition) merged.push(...ownAdded);
+    if (isSameAddition) {
+      // Matching keys can still hide different Markdown whitespace.
+      if (ownAdded.some((item, at) => !isSame(item, fileAdded[at]))) {
+        throw new SamePassageError();
+      }
+    } else {
+      merged.push(...ownAdded);
+      if (ownAdded.length && fileAdded.length && options.beforeNextAddition) {
+        const last = merged.length - 1;
+        merged[last] = options.beforeNextAddition(merged[last]);
+      }
+    }
     merged.push(...fileAdded);
     if (index === base.length) break;
 
@@ -607,11 +620,11 @@ function mergeSequences<T>(
     if (ownItem !== undefined && fileItem !== undefined) {
       merged.push(merge(item, ownItem, fileItem));
     } else if (ownItem !== undefined) {
-      if (getKey(ownItem) !== getKey(item) || isTouched?.(ownItem)) {
+      if (!isSame(ownItem, item) || isTouched?.(ownItem)) {
         throw new SamePassageError();
       }
     } else if (fileItem !== undefined) {
-      if (getKey(fileItem) !== getKey(item)) throw new SamePassageError();
+      if (!isSame(fileItem, item)) throw new SamePassageError();
     } else if (
       own.isReplaced[index] &&
       file.isReplaced[index] &&
@@ -870,6 +883,10 @@ const sameMarks = (one: readonly Mark[], two: readonly Mark[]) =>
 const toPassages = (markdown: string) =>
   markdown.match(/(?:[^\n]*\S[^\n]*(?:\n|$))+(?:[^\S\n]*\n)*|\s+/g) ?? [];
 
+const endsWithBlankLine = (passage: string) => /\n[^\S\n]*\n$/.test(passage);
+const trailingSpace = (passage: string) =>
+  passage.slice(passage.trimEnd().length);
+
 /** The same merge for the code view, where the text is all there is. */
 export function mergeMarkdown(
   base: string,
@@ -888,17 +905,23 @@ export function mergeMarkdown(
       toPassages(ours),
       toPassages(theirs),
       {
-        // What follows a passage can add a blank line after it.
+        // Align on words, but merge the exact suffix against the original.
         getKey: (passage) => passage.trimEnd(),
+        beforeNextAddition: (last) =>
+          endsWithBlankLine(last)
+            ? last
+            : last + (last.endsWith("\n") ? "\n" : "\n\n"),
         merge: (before, own, file) => {
           const text = mergeValue(
             before.trimEnd(),
             own.trimEnd(),
             file.trimEnd(),
           );
-          const space = [own, file]
-            .map((passage) => passage.slice(passage.trimEnd().length))
-            .reduce((one, two) => (two.length > one.length ? two : one));
+          const space = mergeValue(
+            trailingSpace(before),
+            trailingSpace(own),
+            trailingSpace(file),
+          );
           return text + space;
         },
       },
@@ -907,13 +930,18 @@ export function mergeMarkdown(
     if (error instanceof SamePassageError) return null;
     throw error;
   }
-  const merged = passages
-    .map((passage, index) =>
-      index === passages.length - 1 || /\n[^\S\n]*\n$/.test(passage)
-        ? passage
-        : `${passage.trimEnd()}\n\n`,
+  // Don't silently restore a separator one side removed at EOF when
+  // the other side needs it for a following paragraph.
+  if (
+    passages.some(
+      (passage, index) =>
+        index < passages.length - 1 &&
+        passage.trim() &&
+        !endsWithBlankLine(passage),
     )
-    .join("");
+  )
+    return null;
+  const merged = passages.join("");
   // Both can have given a new comment or suggestion the same id.
   const [ownIds, fileIds] = [countIds(ours), countIds(theirs)];
   const isRepeated = [...countIds(merged)].some(
@@ -974,7 +1002,8 @@ export function getMarkdownChanges(
   base: string,
   ours: string,
 ): MarkdownChange[] {
-  const changes: MarkdownChange[] = [];
+  const runs: MarkdownChange[][] = [];
+  let run: MarkdownChange[] | undefined;
   let offset = 0;
   let line = 1;
   let open: MarkdownChange | undefined;
@@ -983,19 +1012,43 @@ export function getMarkdownChanges(
     if (part.added || part.removed) {
       if (!open) {
         open = { offset, line, before: "", after: "" };
-        changes.push(open);
+        if (!run) {
+          run = [];
+          runs.push(run);
+        }
+        run.push(open);
       }
       if (part.removed) open.before += text;
       else open.after += text;
     } else {
       open = undefined;
+      if (text.trim()) run = undefined;
     }
     if (!part.added) {
       offset += text.length;
       line += text.split("\n").length - 1;
     }
   }
-  return changes;
+  // A matching blank line doesn't tell us which paragraph was replaced
+  // when its neighbor was inserted or deleted. Quote that whole run.
+  return runs.flatMap((run) => {
+    if (run.length === 1 || run.every(({ before, after }) => before && after))
+      return run;
+    const first = run[0];
+    for (const change of run.slice(1)) {
+      const gap = base.slice(first.offset + first.before.length, change.offset);
+      first.before += gap + change.before;
+      first.after += gap + change.after;
+    }
+    // Keep the shared paragraph break outside the quoted replacement.
+    while (first.before.endsWith("\n")) {
+      const ending = first.before.endsWith("\r\n") ? "\r\n" : "\n";
+      if (!first.after.endsWith(ending)) break;
+      first.before = first.before.slice(0, -ending.length);
+      first.after = first.after.slice(0, -ending.length);
+    }
+    return [first];
+  });
 }
 
 /** Plain comment text is useful on its own. Only take that shortcut when

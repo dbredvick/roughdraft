@@ -305,6 +305,16 @@ describe("copying what the file doesn't have", () => {
   });
 
   it.each([
+    ["Intro words.\n\nShip Friday.", "Ship Monday."],
+    ["Ship Friday.", "Order.\n\nShip Monday."],
+  ])("shows adjacent edits to %j together when the paragraph count changes", (before, after) => {
+    const wrap = (text: string) => `# Plan\n\n${text}\n\nTell the team.\n`;
+    expect(copy(wrap(after), wrap(before))).toBe(
+      `Before (original line 3)\n${before}\n\nAfter\n${after}`,
+    );
+  });
+
+  it.each([
     "One.",
     "One.\n",
     "One.\n\n",
@@ -426,6 +436,43 @@ describe("merging Markdown in the code view", () => {
     expect(mergeMarkdown(base, `${base}\nMine.\n`, `${base}\nFile.\n`)).toBe(
       `${base}\nMine.\n\nFile.\n`,
     );
+  });
+
+  it.each([
+    ["a leading blank line", "\n\nOpen.", "\nOpen."],
+    ["a blank line inside a fence", "\n\n\nvalue", "\n\nvalue"],
+    ["trailing spaces inside a fence", "field  \n", "field\n"],
+    ["a blank line between paragraphs", "Open.\n\n\n", "Open.\n\n"],
+    ["the final newline", "End.\n", "End."],
+  ])("keeps either side's deletion of %s alongside another edit", (_, from, to) => {
+    const start =
+      "\n\nOpen.\n\n\n```text\nheading field  \n\n\nvalue field\n```\n\nClose the meeting.\n\nEnd.\n";
+    const deletion = start.replace(from, to);
+    const edit = start.replace(
+      "Close the meeting.",
+      "Agent added a checklist.",
+    );
+    const expected = edit.replace(from, to);
+    expect(mergeMarkdown(start, deletion, edit)).toBe(expected);
+    expect(mergeMarkdown(start, edit, deletion)).toBe(expected);
+  });
+
+  it("asks if the other side changes or removes the same separator", () => {
+    const start = "One.\n\n\nTwo.";
+    const own = "One.\n\nTwo.";
+    expect(mergeMarkdown(start, own, "One.\n\n\n\nTwo.")).toBeNull();
+    expect(mergeMarkdown(start, own, "Two.")).toBeNull();
+    expect(mergeMarkdown(start, "Two.", own)).toBeNull();
+    expect(mergeMarkdown("One.\n\n", "One.\n", own)).toBeNull();
+  });
+
+  it("preserves spaces when separating simultaneous additions", () => {
+    expect(mergeMarkdown(base, `${base}\nMine.  `, `${base}\nFile.`)).toBe(
+      `${base}\nMine.  \n\nFile.`,
+    );
+    expect(
+      mergeMarkdown(base, `${base}\nMine.  `, `${base}\nMine.`),
+    ).toBeNull();
   });
 
   it("asks when both gave a new comment the same id", () => {
