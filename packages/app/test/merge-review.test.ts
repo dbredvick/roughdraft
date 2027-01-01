@@ -13,6 +13,7 @@ import {
   mergeReview,
   updateDocument,
 } from "../src/merge-review";
+import { SavedReview } from "../src/saved-review";
 import { createSourcePreservingSerializer } from "../src/source-preserving-markdown";
 
 const schema = getSchema(createEditorExtensions(""));
@@ -374,6 +375,79 @@ describe("merging a changed file into a review", () => {
     expect(merge(base, own, base.replace("title: Plan", "title: New"))).toBe(
       own.replace("title: Plan", "title: New"),
     );
+  });
+});
+
+describe("writes from an older copy of a saved review", () => {
+  const plan = "# Plan\n\nShip on Friday.\n\nTell the team.\n";
+  const commented = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+  const suggested = commented.replace(
+    "team",
+    `{~~team~>company~~}${meta("s1")}`,
+  );
+  const edit = (copy: string) => copy.replace("# Plan", "# Launch");
+
+  const page = (content: string) => ({
+    id: "plan",
+    title: "Plan",
+    content,
+    version: "current",
+  });
+
+  it("previews only the missing feedback whether the writer missed one save or both", () => {
+    const review = new SavedReview();
+    review.record(plan, commented);
+    review.record(commented, suggested);
+    for (const copy of [plan, commented]) {
+      const incoming = edit(copy);
+      const base = review.previewBase(page(suggested), page(incoming));
+      expect(merge(base ?? suggested, suggested, incoming)).toBe(
+        edit(suggested),
+      );
+    }
+  });
+
+  it("retires only the confirmed removal and leaves the other suggestion protected", () => {
+    const review = new SavedReview();
+    review.record(plan, commented);
+    review.record(commented, suggested);
+    const withoutComment = suggested.replace(
+      comment("Friday", "Why?", "c1"),
+      "Friday",
+    );
+    expect(
+      review.previewBase(page(suggested), {
+        ...page(withoutComment),
+        baseVersion: "current",
+      }),
+    ).toBeUndefined();
+    review.accept(withoutComment);
+    const base = review.previewBase(page(withoutComment), page(edit(plan)));
+    expect(merge(base ?? withoutComment, withoutComment, edit(plan))).toBe(
+      edit(withoutComment),
+    );
+    review.record(withoutComment, plan);
+    expect(review.previewBase(page(plan), page(edit(plan)))).toBeUndefined();
+  });
+
+  it("doesn't replay ordinary prose saved with the comment", () => {
+    const review = new SavedReview();
+    review.record(plan, edit(commented));
+    const incoming = plan.replace("Tell", "Ask");
+    const base = review.previewBase(page(edit(commented)), page(incoming));
+    expect(merge(base ?? edit(commented), edit(commented), incoming)).toBe(
+      commented.replace("Tell", "Ask"),
+    );
+  });
+
+  it("asks on a direct removal even with no prose change or a mismatched revision", () => {
+    const review = new SavedReview();
+    review.record(plan, commented);
+    for (const baseVersion of [undefined, "old"]) {
+      expect(
+        review.previewBase(page(commented), { ...page(plan), baseVersion }),
+      ).toBe(plan);
+    }
   });
 });
 

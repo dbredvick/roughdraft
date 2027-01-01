@@ -12,6 +12,7 @@ interface RemoteDocumentPayload {
   originPath: string;
   content: string;
   version: string;
+  baseVersion?: string;
 }
 
 export type RemoteSessionStatus = "connected" | "disconnected";
@@ -92,6 +93,7 @@ export class RemoteBackend implements StorageBackend {
       title: titleFromContent(this.bootstrap.content, this.documentPath()),
       content: this.bootstrap.content,
       version: this.bootstrap.version,
+      baseVersion: this.bootstrap.baseVersion,
     };
   }
 
@@ -156,6 +158,7 @@ export class RemoteBackend implements StorageBackend {
       ...this.bootstrap,
       content,
       version: updated.version,
+      baseVersion: expectedVersion,
     };
     return this.pageFromBootstrap();
   }

@@ -49,7 +49,7 @@ import {
 } from "./components/ui/tooltip";
 import {
   criticMarkdownHasReviewRail,
-  criticMarkdownToRenderedHtml,
+  markdownToCleanRichHtml,
 } from "./critic-markup";
 import { cn } from "./lib/utils";
 import {
@@ -96,6 +96,14 @@ const conflictNoticeCopy: Record<
   conflict: {
     title: "Save conflict",
     body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Reloading discards them, so copy them first.",
+  },
+  "missing-feedback": {
+    title: "The updated file is missing a comment or suggestion you saved",
+    body: "Someone may have saved an older copy or removed it on purpose. Autosave is paused. “Restore feedback” puts it back and keeps the other changes.",
+  },
+  "feedback-conflict": {
+    title: "The updated file no longer shows a comment or suggestion you saved",
+    body: "Someone may have applied a suggestion, removed feedback or saved an older copy. Roughdraft couldn’t merge your draft with the file, so autosave is paused.",
   },
   paused: {
     title: "Autosave paused",
@@ -244,45 +252,6 @@ function markdownToPlainText(markdown: string) {
   return (template.content.textContent ?? "").trimEnd();
 }
 
-function unwrapElement(element: HTMLElement) {
-  element.replaceWith(...element.childNodes);
-}
-
-function markdownToCleanRichHtml(markdown: string) {
-  const template = document.createElement("template");
-  template.innerHTML = criticMarkdownToRenderedHtml(markdown).html;
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>(
-      "[data-comment-anchorless='true']",
-    ),
-  )) {
-    element.remove();
-  }
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>("[data-comment-ids]"),
-  )) {
-    unwrapElement(element);
-  }
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>(
-      "[data-critic-change-kind='addition'], [data-critic-change-kind='substitution-new']",
-    ),
-  )) {
-    element.remove();
-  }
-
-  for (const element of Array.from(
-    template.content.querySelectorAll<HTMLElement>("[data-critic-change-kind]"),
-  )) {
-    unwrapElement(element);
-  }
-
-  return template.innerHTML;
-}
-
 async function writeRichTextToClipboard(markdown: string) {
   const clipboardWithRichText = navigator.clipboard as Clipboard & {
     write?: Clipboard["write"];
@@ -307,7 +276,11 @@ function getSaveStatusViewModel(
   saveState: DocumentSaveState,
   diskChangeState: DiskChangeState,
 ) {
-  if (diskChangeState === "conflict") {
+  if (
+    diskChangeState === "conflict" ||
+    diskChangeState === "feedback-conflict" ||
+    diskChangeState === "missing-feedback"
+  ) {
     return {
       label: "Save conflict",
       ariaLabel: "Save conflict",
@@ -682,6 +655,10 @@ export function DocumentWorkspace({
   const unsavedLabel = hasUnsavedEdits
     ? "changes"
     : (unsavedText?.kind ?? "changes");
+  const preview = documentDiskChangeState === "missing-feedback";
+  const copyDraft = documentDiskChangeState === "feedback-conflict";
+  const feedbackMissing = preview || copyDraft;
+  const restoring = preview && saveState === "saving";
   const isFileGone = documentDiskChangeState === "deleted";
   const unsavedWork = [
     hasUnsavedEdits && "your edits",
@@ -703,23 +680,37 @@ export function DocumentWorkspace({
     "idle" | "checking" | "updated" | "error"
   >("idle");
   const canReattach =
-    onReattachComment && unsavedText?.kind === "comment" && !hasUnsavedEdits;
+    !feedbackMissing &&
+    onReattachComment &&
+    unsavedText?.kind === "comment" &&
+    !hasUnsavedEdits;
   useEffect(() => {
     if (!canReattach) setKeepState("idle");
   }, [canReattach]);
 
   const copyAction =
-    unsavedText || hasUnsavedEdits ? (
+    unsavedText || hasUnsavedEdits || copyDraft ? (
       <Button
         type="button"
         data-testid="file-conflict-action-copy"
         variant="ghost"
         size="sm"
-        className={canReattach ? "h-9 justify-start" : conflictLeadActionClass}
+        className={
+          canReattach
+            ? "h-9 justify-start"
+            : unsavedText || preview
+              ? conflictActionClass
+              : conflictLeadActionClass
+        }
         onClick={async () => {
-          const text = hasUnsavedEdits
-            ? saveControllerRef.current?.getUnsavedEdits()
-            : unsavedText?.getText();
+          const controller = saveControllerRef.current;
+          const text = copyDraft
+            ? [controller?.getMarkdown(), unsavedText?.getText()]
+                .filter(Boolean)
+                .join("\n\n")
+            : hasUnsavedEdits
+              ? controller?.getUnsavedEdits()
+              : unsavedText?.getText();
           if (!text) return;
           try {
             const revision = copyRevisionRef.current;
@@ -736,15 +727,26 @@ export function DocumentWorkspace({
         ) : (
           <Copy className="size-3.5" />
         )}
-        {unsavedTextCopied ? "Copied" : `Copy your ${unsavedLabel}`}
+        {unsavedTextCopied
+          ? "Copied"
+          : copyDraft
+            ? "Copy draft"
+            : `Copy your ${unsavedLabel}`}
       </Button>
     ) : null;
+
+  const saveStatus = (
+    <DocumentSaveStatusIndicator
+      saveState={saveState}
+      diskChangeState={documentDiskChangeState}
+    />
+  );
 
   // Keep the notice outside the scroll area. Its actions can wrap to several
   // lines on phones and the view switch must stay reachable below them.
   const statusAndActions = (
     <>
-      {documentPage ? (
+      {documentPage && !feedbackMissing ? (
         <div
           className={cn(
             "fixed top-3 left-3 z-[60]",
@@ -752,10 +754,7 @@ export function DocumentWorkspace({
           )}
           data-testid="document-save-status-corner"
         >
-          <DocumentSaveStatusIndicator
-            saveState={saveState}
-            diskChangeState={documentDiskChangeState}
-          />
+          {saveStatus}
         </div>
       ) : null}
       {conflictNotice ? (
@@ -766,10 +765,14 @@ export function DocumentWorkspace({
           className="z-50 mx-auto mt-3 flex max-h-[50dvh] w-[min(calc(100vw-1rem),54rem)] shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_10px_30px_rgba(120,53,15,0.12)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
         >
           <div className="flex min-w-0 items-start gap-2.5">
-            <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
-              aria-hidden="true"
-            />
+            {feedbackMissing ? (
+              <span className="-m-1 flex">{saveStatus}</span>
+            ) : (
+              <AlertTriangle
+                className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
+                aria-hidden="true"
+              />
+            )}
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold leading-5">
                 {conflictPassage &&
@@ -803,9 +806,30 @@ export function DocumentWorkspace({
                     : keepState === "updated"
                       ? "The file changed again. Check the new text before moving your comment."
                       : "Move your comment to the whole paragraph above. Reloading discards your draft."
-                  : unsavedText && !isFileGone
+                  : unsavedText && !isFileGone && !feedbackMissing
                     ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
                     : conflictNotice.body}
+                {preview && !unsavedText
+                  ? " “Use disk version” discards that feedback and any unsaved edits."
+                  : null}
+                {preview && unsavedText
+                  ? ` Reloading discards that feedback, any unsaved edits and the ${unsavedText.kind} you’re writing. Copy them first.`
+                  : null}
+                {copyDraft ? (
+                  <>
+                    {" "}
+                    {unsavedText ? "Reloading" : "“Use disk version”"} keeps the
+                    file’s changes but discards feedback and edits that are only
+                    in your draft
+                    {unsavedText
+                      ? `, including the ${unsavedText.kind} you’re writing`
+                      : null}
+                    . Copy your draft first.
+                  </>
+                ) : null}
+                {preview && saveState === "error"
+                  ? " Your draft hasn’t been saved."
+                  : null}
                 {unsavedWork && isFileGone
                   ? ` Copy ${unsavedWork} so you don’t lose ${unsavedPronoun}.`
                   : null}
@@ -862,6 +886,22 @@ export function DocumentWorkspace({
                 Back to your {unsavedText.kind}
               </Button>
             ) : null}
+            {preview && hasUnsavedEdits ? (
+              <Button
+                type="button"
+                data-testid="file-conflict-action-restore"
+                variant="ghost"
+                size="sm"
+                className={conflictLeadActionClass}
+                disabled={restoring}
+                onClick={() =>
+                  void saveControllerRef.current?.flushSave("restore")
+                }
+              >
+                <Check className="size-3.5" />
+                {restoring ? "Saving…" : "Restore feedback"}
+              </Button>
+            ) : null}
             {!canReattach && copyAction}
             {isFileGone ? null : (
               <>
@@ -874,12 +914,19 @@ export function DocumentWorkspace({
                     conflictActionClass,
                     canReattach && "max-sm:h-9 max-sm:grow",
                   )}
+                  disabled={restoring}
                   onClick={() => void onReloadDocumentFromDisk()}
                 >
                   {!canReattach && <RefreshCcw className="size-3.5" />}
-                  {unsavedWork ? "Discard and reload" : "Reload from disk"}
+                  {feedbackMissing && !unsavedText
+                    ? "Use disk version"
+                    : unsavedWork
+                      ? "Discard and reload"
+                      : "Reload from disk"}
                 </Button>
-                {documentDiskChangeState !== "paused" && !unsavedText ? (
+                {documentDiskChangeState !== "paused" &&
+                !unsavedText &&
+                !feedbackMissing ? (
                   <Button
                     type="button"
                     data-testid="file-conflict-action-keep-editing"
@@ -892,15 +939,17 @@ export function DocumentWorkspace({
                     Keep editing with autosave paused
                   </Button>
                 ) : null}
-                <FileConflictOptions
-                  copyAction={canReattach ? copyAction : null}
-                  filename={documentFilenameLabel}
-                  unsavedKind={unsavedText?.kind}
-                  onOverwrite={() => {
-                    saveControllerRef.current?.getMarkdown();
-                    void onOverwriteDocumentOnDisk();
-                  }}
-                />
+                {preview ? null : (
+                  <FileConflictOptions
+                    copyAction={canReattach ? copyAction : null}
+                    filename={documentFilenameLabel}
+                    unsavedKind={unsavedText?.kind}
+                    onOverwrite={() => {
+                      saveControllerRef.current?.getMarkdown();
+                      void onOverwriteDocumentOnDisk();
+                    }}
+                  />
+                )}
               </>
             )}
           </div>
@@ -946,6 +995,8 @@ export function DocumentWorkspace({
             data-testid="document-page-header"
             className={cn(
               "review-layout-grid document-page-shell mb-2 text-[0.62rem] font-medium tracking-[0.01em] text-stone-400",
+              feedbackMissing &&
+                "sticky top-0 z-20 bg-[#FCFCFC] py-2 dark:bg-background",
               !documentHasComments &&
                 "review-layout-grid--centered document-page-shell-no-comments",
             )}

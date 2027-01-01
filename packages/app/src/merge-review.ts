@@ -8,6 +8,7 @@ import type { Transaction } from "@tiptap/pm/state";
 import { Transform } from "@tiptap/pm/transform";
 import { diffArrays } from "diff";
 import { nextId } from "../../rfm/src/ids";
+import { findCommentsInCode } from "../../rfm/src/index";
 import {
   attributeMetadataBlock,
   type CriticComment,
@@ -1326,6 +1327,36 @@ export function keepsBothSides(
       return toExact(saved) === toExact({ ...item, createdAt });
     })
   );
+}
+
+/** Code view has no live rich editor. Preview the saved feedback against the
+ * incoming source, with the same final Markdown check as the rich editor. */
+export function previewSavedFeedback(
+  base: string,
+  ours: string,
+  theirs: string,
+) {
+  const schema = getSchema(createEditorExtensions(""));
+  const read = (markdown: string) => {
+    const content = criticMarkdownToEditorState(markdown);
+    return {
+      content,
+      doc: schema.nodeFromJSON(content.doc),
+      comments: content.comments,
+    };
+  };
+  const file = read(theirs);
+  const review = mergeReview(read(base), read(ours), file, {
+    reservedIds: findCommentsInCode(theirs).flatMap(({ ids }) => ids),
+  });
+  if (!review || "passage" in review) return review;
+  const merged = createSourcePreservingSerializer(theirs, file.content)(
+    review.doc.toJSON(),
+    review.comments,
+  );
+  return keepsBothSides({ base, ours, theirs, merged }, review.renamed)
+    ? merged
+    : null;
 }
 
 /** Passages, but with a code block in one piece even if it has blank lines. */

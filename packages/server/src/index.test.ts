@@ -151,6 +151,30 @@ describe("createApp", () => {
     );
   });
 
+  it("reports the writer's base only for the exact version saved by a checked PUT", async () => {
+    const { app } = createApp({ homeDir, staticDirPath: projectDir });
+    const file = path.join(projectDir, "draft.md");
+    fs.writeFileSync(file, "First");
+    const query = { projectPath: projectDir, path: "draft.md" };
+    const read = () => request(app).get("/api/markdown-file").query(query);
+    const expectedVersion = (await read()).body.version;
+    const save = () =>
+      request(app)
+        .put("/api/markdown-file")
+        .query(query)
+        .send({ content: "Second", expectedVersion });
+
+    await save().expect(200);
+    expect((await read()).body.baseVersion).toBe(expectedVersion);
+    expect((await save().expect(409)).body.current.baseVersion).toBe(
+      expectedVersion,
+    );
+
+    fs.writeFileSync(file, "Third");
+    expect((await read()).body.baseVersion).toBeUndefined();
+    expect((await save().expect(409)).body.current.baseVersion).toBeUndefined();
+  });
+
   it("rejects stale markdown-file writes", async () => {
     const nestedDir = path.join(projectDir, "notes");
     fs.mkdirSync(nestedDir, { recursive: true });
@@ -1042,6 +1066,7 @@ describe("createApp", () => {
     expect(conflict.body.current).toMatchObject({
       id: "s3",
       content: "v2",
+      baseVersion: register.body.version,
     });
   });
 

@@ -3,6 +3,8 @@ export interface Page {
   title: string;
   content: string;
   version?: string;
+  /** Revision verified by the writer of this exact version, when known. */
+  baseVersion?: string;
 }
 
 export interface MarkdownFileChangeEvent {

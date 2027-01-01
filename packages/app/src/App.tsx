@@ -59,6 +59,8 @@ import type { PassageConflict } from "./merge-review";
 import type { DocumentSaveController, DocumentSaveState } from "./PageCard";
 import { PreviewBackend } from "./preview-backend";
 import { RoughdraftFormatDemo } from "./RoughdraftFormatDemo";
+import type { DiskChangeState } from "./ReviewHandoffControl";
+import { SavedReview } from "./saved-review";
 import {
   type CompleteReviewOptions,
   MarkdownFileConflictError,
@@ -70,12 +72,7 @@ import { UpdateNotice } from "./UpdateNotice";
 import type { UnsavedText } from "./unsaved-text";
 import { fetchUpdateStatus, type UpdateStatus } from "./update-status";
 
-export type DocumentDiskChangeState =
-  | "clean"
-  | "changed"
-  | "conflict"
-  | "paused"
-  | "deleted";
+export type DocumentDiskChangeState = DiskChangeState;
 
 export function shouldWarnBeforeUnload({
   activeDocumentPath,
@@ -1537,6 +1534,7 @@ export function App() {
   const documentSaveStateRef = useRef<DocumentSaveState>("saved");
   const documentDraftContentRef = useRef<string | null>(null);
   const latestSaveRef = useRef<Promise<void>>(Promise.resolve());
+  const savedReviewRef = useRef(new SavedReview());
   // Watcher reads and Keep can finish out of order while the editor stays
   // on the same version. Only the latest read may act on the conflict.
   const latestChange = useRef(0);
@@ -1549,21 +1547,33 @@ export function App() {
   activeDocumentPathRef.current = activeDocumentPath;
   documentSaveStateRef.current = documentSaveState;
 
-  const applyDocumentPage = useCallback((nextDocument: Page) => {
-    // Done Reviewing saves and then hands off without a render in between. The
-    // second save has to see the version the first one produced.
-    documentPageRef.current = nextDocument;
-    setDocumentPage(nextDocument);
-    setPassageConflict(null);
-    // An earlier PUT may finish after the exit handler captured a newer draft.
-    if (!documentDirtyRef.current) {
-      documentDraftContentRef.current = nextDocument.content;
-    }
-  }, []);
+  const applyDocumentPage = useCallback(
+    (nextDocument: Page, source: "save" | "file" | "preview" = "file") => {
+      if (source === "save" && documentPageRef.current) {
+        savedReviewRef.current.record(
+          documentPageRef.current.content,
+          nextDocument.content,
+        );
+      } else if (source === "file") {
+        savedReviewRef.current.accept(nextDocument.content);
+      }
+      // Done Reviewing saves and then hands off without a render in between. The
+      // second save has to see the version the first one produced.
+      documentPageRef.current = nextDocument;
+      setDocumentPage(nextDocument);
+      setPassageConflict(null);
+      // An earlier PUT may finish after the exit handler captured a newer draft.
+      if (!documentDirtyRef.current) {
+        documentDraftContentRef.current = nextDocument.content;
+      }
+    },
+    [],
+  );
 
   const loadDocument = useCallback(
     async (nextBackend: StorageBackend, relativePath: string) => {
       const nextDocument = await nextBackend.getMarkdownFile(relativePath);
+      savedReviewRef.current = new SavedReview();
       applyDocumentPage(nextDocument);
       setActiveDocumentPath(relativePath);
       documentDirtyRef.current = false;
@@ -1722,24 +1732,32 @@ export function App() {
     requestedPathState.rawPath,
   ]);
 
-  /**
-   * Opens a newer version of the file with the reviewer's unsaved work in it.
-   * Returns the Markdown of both, or null if they changed the same passage.
-   */
+  /** A preview needs a decision even if the editor has no unsaved edits. */
   const mergeDocumentPage = useCallback(
     (nextDocument: Page, reattachId?: string) => {
+      const current = documentPageRef.current;
+      const base = current
+        ? savedReviewRef.current.previewBase(current, nextDocument)
+        : undefined;
       const merged =
-        saveControllerRef.current?.mergeFile(
-          nextDocument.content,
+        saveControllerRef.current?.mergeFile(nextDocument.content, {
+          base,
           reattachId,
-        ) ?? null;
+        }) ?? null;
       if (typeof merged !== "string") {
         setPassageConflict(merged && { ...merged, file: nextDocument });
-        return null;
+        if (base === undefined) return null;
+        setDocumentDiskChangeState("feedback-conflict");
+        return "pending" as const;
+      }
+      if (base !== undefined) {
+        applyDocumentPage(nextDocument, "preview");
+        setDocumentDiskChangeState("missing-feedback");
+        return "pending" as const;
       }
       applyDocumentPage(nextDocument);
       setDocumentDiskChangeState("clean");
-      return merged;
+      return { content: merged };
     },
     [applyDocumentPage],
   );
@@ -1778,7 +1796,8 @@ export function App() {
               setDocumentDiskChangeState("conflict");
               throw error;
             }
-            content = merged;
+            if (merged === "pending") throw error;
+            content = merged.content;
             currentDocument = current;
           }
         }
@@ -1795,6 +1814,7 @@ export function App() {
         // It reports whether the acknowledged version is still current.
         applyDocumentPage(
           savedDocument ?? { ...currentDocument, content, title },
+          "save",
         );
         setDocumentDiskChangeState("clean");
         return content;
@@ -1897,7 +1917,8 @@ export function App() {
       mergeDocumentPage(current);
       return false;
     }
-    return mergeDocumentPage(current, reattachId) !== null;
+    const merged = mergeDocumentPage(current, reattachId);
+    return merged !== null && merged !== "pending";
   };
 
   const handleReloadDocumentFromDisk = useCallback(async () => {

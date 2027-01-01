@@ -1626,6 +1626,46 @@ export function criticMarkdownToRenderedHtml(
   return { html, comments, changes, frontmatter, endmatter };
 }
 
+function unwrapElement(element: HTMLElement) {
+  element.replaceWith(...element.childNodes);
+}
+
+/** What the author wrote, without comments or proposed edits. */
+export function markdownToCleanRichHtml(markdown: string) {
+  const template = document.createElement("template");
+  template.innerHTML = criticMarkdownToRenderedHtml(markdown).html;
+
+  for (const element of Array.from(
+    template.content.querySelectorAll<HTMLElement>(
+      "[data-comment-anchorless='true']",
+    ),
+  )) {
+    element.remove();
+  }
+
+  for (const element of Array.from(
+    template.content.querySelectorAll<HTMLElement>("[data-comment-ids]"),
+  )) {
+    unwrapElement(element);
+  }
+
+  for (const element of Array.from(
+    template.content.querySelectorAll<HTMLElement>(
+      "[data-critic-change-kind='addition'], [data-critic-change-kind='substitution-new']",
+    ),
+  )) {
+    element.remove();
+  }
+
+  for (const element of Array.from(
+    template.content.querySelectorAll<HTMLElement>("[data-critic-change-kind]"),
+  )) {
+    unwrapElement(element);
+  }
+
+  return template.innerHTML;
+}
+
 /**
  * The rail shows the comments named on the highlighted text. A reply written in
  * YAML names only its parent, so give it the parent's place in the document.
