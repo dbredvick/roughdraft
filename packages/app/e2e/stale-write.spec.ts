@@ -181,6 +181,31 @@ test.describe("stale writes", () => {
     await expect.poll(read).toBe(outside.replace("Friday", suggestion));
   });
 
+  test("explains that a saved suggestion may have been applied on disk", async ({
+    page,
+  }) => {
+    const original = "# Plan\n\nShip on Friday.\n";
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "rich-text");
+    await selectRichText(page, "Friday");
+    await page.keyboard.type("Monday");
+    await expect.poll(read).toContain("{~~Friday~>Monday~~}");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+
+    const applied = original.replace("Friday", "Monday");
+    fs.writeFileSync(filePath, applied);
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText("may have applied a suggestion");
+    await expect(notice).toContainText(
+      "“Use disk version” keeps the file’s changes",
+    );
+    await notice.getByRole("button", { name: "Use disk version" }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(richTextEditor(page)).toContainText("Ship on Monday.");
+    expect(read()).toBe(applied);
+  });
+
   test("asks before accepting missing feedback when an agent removed it and edited prose", async ({
     page,
   }) => {
@@ -309,7 +334,7 @@ test.describe("stale writes", () => {
     const notice = fileConflictNotice(page);
     await expect(notice).toContainText("couldn’t merge your draft");
     await expect(notice).toContainText(
-      "“Use disk version” discards that feedback and any unsaved edits",
+      "discards feedback and edits that are only in your draft",
     );
     await expect(comment).toBeVisible();
     await expect(

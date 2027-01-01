@@ -76,11 +76,6 @@ const documentInteractionModeOptions = [
   Icon: typeof Eye;
 }[];
 
-const missingFeedbackTitle =
-  "The updated file is missing a comment or suggestion you saved";
-const missingFeedbackReason =
-  "Someone may have saved an older copy or removed it on purpose. Autosave is paused.";
-
 const conflictNoticeCopy: Record<
   Exclude<DiskChangeState, "clean">,
   {
@@ -97,12 +92,12 @@ const conflictNoticeCopy: Record<
     body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Reloading discards them, so copy them first.",
   },
   "missing-feedback": {
-    title: missingFeedbackTitle,
-    body: `${missingFeedbackReason} “Restore feedback” puts it back and keeps the other changes.`,
+    title: "The updated file is missing a comment or suggestion you saved",
+    body: "Someone may have saved an older copy or removed it on purpose. Autosave is paused. “Restore feedback” puts it back and keeps the other changes.",
   },
   "feedback-conflict": {
-    title: missingFeedbackTitle,
-    body: `${missingFeedbackReason} Roughdraft couldn’t merge your draft with the file.`,
+    title: "The updated file no longer shows a comment or suggestion you saved",
+    body: "Someone may have applied a suggestion, removed feedback or saved an older copy. Roughdraft couldn’t merge your draft with the file, so autosave is paused.",
   },
   paused: {
     title: "Autosave paused",
@@ -686,16 +681,27 @@ export function DocumentWorkspace({
                 {feedbackMissing || !unsavedText || isFileGone
                   ? conflictNotice.body
                   : null}
-                {feedbackMissing && !unsavedText
+                {preview && !unsavedText
                   ? " “Use disk version” discards that feedback and any unsaved edits."
                   : null}
-                {feedbackMissing && unsavedText
+                {preview && unsavedText
                   ? ` Reloading discards that feedback, any unsaved edits and the ${unsavedText.kind} you’re writing. Copy them first.`
                   : null}
+                {copyDraft ? (
+                  <>
+                    {" "}
+                    {unsavedText ? "Reloading" : "“Use disk version”"} keeps the
+                    file’s changes but discards feedback and edits that are only
+                    in your draft
+                    {unsavedText
+                      ? `, including the ${unsavedText.kind} you’re writing`
+                      : null}
+                    . Copy your draft first.
+                  </>
+                ) : null}
                 {unsavedText && !isFileGone && !feedbackMissing
                   ? ` Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
                   : null}
-                {copyDraft && !unsavedText ? " Copy your draft first." : null}
                 {preview && saveState === "error"
                   ? " Your draft hasn’t been saved."
                   : null}
