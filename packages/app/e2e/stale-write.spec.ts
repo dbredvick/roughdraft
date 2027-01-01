@@ -893,9 +893,11 @@ test.describe("stale writes", () => {
       "Roughdraft couldn’t combine your unsaved edits",
     );
     await expect(conflictNotice).toContainText(
-      "Autosave is paused until you choose which to keep.",
+      "Reloading discards them, so copy them first.",
     );
-    await expect(page.getByTestId("file-conflict-action-reload")).toBeVisible();
+    await expect(page.getByTestId("file-conflict-action-reload")).toHaveText(
+      "Discard and reload",
+    );
     await expect(
       page.getByTestId("file-conflict-action-keep-editing"),
     ).toBeVisible();

@@ -89,7 +89,7 @@ const conflictNoticeCopy: Record<
   },
   conflict: {
     title: "Save conflict",
-    body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Autosave is paused until you choose which to keep.",
+    body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Reloading discards them, so copy them first.",
   },
   paused: {
     title: "Autosave paused",
@@ -776,7 +776,7 @@ export function DocumentWorkspace({
                   onClick={() => void onReloadDocumentFromDisk()}
                 >
                   <RefreshCcw className="size-3.5" />
-                  {unsavedText ? "Discard and reload" : "Reload from disk"}
+                  {unsavedWork ? "Discard and reload" : "Reload from disk"}
                 </Button>
                 {documentDiskChangeState !== "paused" && !unsavedText ? (
                   <Button
