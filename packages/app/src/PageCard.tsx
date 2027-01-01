@@ -63,7 +63,6 @@ import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import {
   getOwnMarkdown,
   keepsBothSides,
-  mergeMarkdown,
   type MergedReview,
   mergeReview,
   reopenThread,
@@ -119,7 +118,7 @@ export interface DocumentSaveController {
   flushSave: () => Promise<ManualSaveResult>;
   /**
    * Takes in a newer version of the file and keeps what's unsaved here. Returns
-   * the document with both, or null if both changed the same passage.
+   * the document with both, or null if it needs a decision.
    */
   mergeFile: (content: string) => string | null;
   /** What the reviewer wrote that isn't in the file, for copying. */
@@ -130,14 +129,9 @@ export interface DocumentSaveController {
 interface RichTextMerger {
   /**
    * Merges `next` into the open document. `own` is the unsaved Markdown, or
-   * null if only boxes hold unsaved text. Resolves with the Markdown that the
-   * document now starts from, and with what it is once the edits are written.
+   * null if only boxes hold unsaved text. Returns the Markdown to save.
    */
-  merge: (
-    base: string,
-    next: string,
-    own: string | null,
-  ) => { source: string; markdown: string } | null;
+  merge: (base: string, next: string, own: string | null) => string | null;
   /** What's still in a box. */
   getUnsavedText: (withLabels: boolean) => string;
 }
@@ -162,6 +156,7 @@ interface PageCardProps {
   onDirtyStateChange?: (isDirty: boolean) => void;
   /** Whether a comment or suggestion box holds text that isn't saved. */
   onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
+  onPendingEdit?: () => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
   onPauseAutosave?: () => void;
@@ -185,6 +180,7 @@ interface PageCardEditorSurfaceProps {
   onDirtyStateChange?: (isDirty: boolean) => void;
   /** Whether a comment or suggestion box holds text that isn't saved. */
   onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
+  onPendingEdit?: () => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
   onPauseAutosave?: () => void;
@@ -1378,19 +1374,20 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       .filter(Boolean)
       .join("\n\n");
   };
-  const unsavedTextRef = useRef({ reveal: revealUnsavedText, getDraftText });
-  unsavedTextRef.current = { reveal: revealUnsavedText, getDraftText };
+  const revealRef = useRef(revealUnsavedText);
+  revealRef.current = revealUnsavedText;
+  const draftText = getDraftText();
   const hasUnsavedTextRef = useRef(false);
   hasUnsavedTextRef.current = unsavedKind !== null;
   useEffect(() => {
     if (!unsavedKind) return;
     onUnsavedTextChange?.({
       kind: unsavedKind,
-      reveal: () => unsavedTextRef.current.reveal(),
-      getText: () => unsavedTextRef.current.getDraftText(),
+      reveal: () => revealRef.current(),
+      getText: () => draftText,
     });
     return () => onUnsavedTextChange?.(null);
-  }, [unsavedKind, onUnsavedTextChange]);
+  }, [unsavedKind, draftText, onUnsavedTextChange]);
 
   useEffect(() => {
     setSelectedCommentId((current) =>
@@ -2006,7 +2003,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   }, []);
 
   const readReview = (markdown: string, currentEditor: Editor) => {
-    const content = readMarkdown(markdown);
+    // Reuse the original parse, including the time assigned to undated comments.
+    const content =
+      markdown === sourceMarkdown ? parsedContent : readMarkdown(markdown);
     return {
       content,
       doc: currentEditor.schema.nodeFromJSON(content.doc),
@@ -2030,7 +2029,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     );
   };
 
-  const mergeFile: RichTextMerger["merge"] = (base, next, own) => {
+  const mergeFile: RichTextMerger["merge"] = (base, source, own) => {
     const currentEditor = editorRef.current;
     if (!currentEditor) return null;
 
@@ -2038,17 +2037,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       doc: currentEditor.state.doc,
       comments: commentsRef.current,
     };
-    let before = readReview(base, currentEditor);
-    let start = base;
-    let source = next;
-    if (own !== null && !showsEdits(base, before, live, own)) {
-      // Those edits are merged as text before the rest.
-      const merged = mergeMarkdown(base, own, next);
-      if (merged === null) return null;
-      before = readReview(own, currentEditor);
-      start = own;
-      source = merged;
-    }
+    const before = readReview(base, currentEditor);
+    if (own !== null && !showsEdits(base, before, live, own)) return null;
     const file = readReview(source, currentEditor);
 
     const merged = mergeReview(before, live, file, {
@@ -2076,10 +2066,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         review.comments,
       );
       const isSafe = keepsBothSides(
-        { base: start, ours: own, theirs: source, merged: markdown },
+        { base, ours: own, theirs: source, merged: markdown },
         merged.renamed,
         (text) =>
-          text === start
+          text === base
             ? before.content
             : text === source
               ? file.content
@@ -2151,7 +2141,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       nextBox.setSelectionRange(...caret);
     }
 
-    return { source, markdown };
+    return markdown;
   };
   useImperativeHandle(mergerRef, () => ({
     merge: mergeFile,
@@ -2564,6 +2554,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   onCommentRailPresenceChange,
   onDirtyStateChange,
   onUnsavedTextChange,
+  onPendingEdit,
   onLocalContentChange,
   onSaveControllerChange,
   onPauseAutosave,
@@ -2587,6 +2578,9 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   const previousEditorViewModeRef = useRef<EditorViewMode>(editorViewMode);
   const lastAcceptedMarkdownRef = useRef(page.content);
   const localDirtyRef = useRef(false);
+  // The source may contain edits the rich editor cannot represent. Switching
+  // views doesn't make those edits safe to merge.
+  const hasSourceEditsRef = useRef(false);
   const forceResetKeyRef = useRef(forceResetKey);
   const mergerRef = useRef<RichTextMerger | null>(null);
   const [markdown, setMarkdown] = useState(page.content);
@@ -2608,6 +2602,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
 
   const reportDirtyState = useCallback(
     (isDirty: boolean) => {
+      if (!isDirty) hasSourceEditsRef.current = false;
       if (localDirtyRef.current === isDirty) return;
       localDirtyRef.current = isDirty;
       onDirtyStateChange?.(isDirty);
@@ -2737,6 +2732,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         saveTimer.current = null;
       }
 
+      onPendingEdit?.();
       // The embedded demo mirrors edits in a live source pane.
       const pending =
         layout === "embedded-demo" && typeof change === "function"
@@ -2749,7 +2745,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       }
 
       const dirty = pending !== lastAcceptedMarkdownRef.current;
-      reportDirtyState(dirty);
+      reportDirtyState(dirty || !!inFlightSaveRef.current);
       if (!dirty && !inFlightSaveRef.current) {
         // Undone, so there is nothing left to offer next time.
         recovery?.clear();
@@ -2767,6 +2763,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     [
       flushSave,
       layout,
+      onPendingEdit,
       onLocalContentChange,
       onSaveStateChange,
       recovery,
@@ -2775,23 +2772,32 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     ],
   );
 
+  const handleSourceChange = useCallback(
+    (markdown: string, paused = saveBlocked) => {
+      hasSourceEditsRef.current = true;
+      handleMarkdownChange(markdown, paused);
+    },
+    [handleMarkdownChange, saveBlocked],
+  );
+
   const mergeFile = useCallback(
     (content: string) => {
       const base = lastAcceptedMarkdownRef.current;
       const own = getMarkdown();
-      let merged: string | null;
-      if (mergerRef.current) {
+      let merged: string;
+      if (hasSourceEditsRef.current || !mergerRef.current) {
+        // A moved file can come back unchanged. Resume saving in that case.
+        if (own !== base && content !== base) return null;
+        merged = content === base ? own : content;
+      } else {
         const review = mergerRef.current.merge(
           base,
           content,
           own === base ? null : own,
         );
-        if (!review) return null;
-        merged = review.markdown;
-        setRichTextSourceMarkdown(review.source);
-      } else {
-        merged = mergeMarkdown(base, own, content);
-        if (merged === null) return null;
+        if (review === null) return null;
+        merged = review;
+        setRichTextSourceMarkdown(content);
       }
 
       lastAcceptedMarkdownRef.current = content;
@@ -2965,7 +2971,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         hasCommentRailSpace={hasCommentRailSpace}
         interactionMode={interactionMode}
         layout={layout}
-        onMarkdownChange={handleMarkdownChange}
+        onMarkdownChange={handleSourceChange}
       />
     ) : (
       <RichTextEditorSurface
@@ -3009,7 +3015,8 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
             setDrafts([]);
             setRichTextSourceMarkdown(draft.content);
             setRichTextSourceVersion((current) => current + 1);
-            handleMarkdownChange(draft.content, changed);
+            // Recovery drafts don't record which editor wrote them.
+            handleSourceChange(draft.content, changed);
             if (changed) onPauseAutosave?.();
             else void flushSave();
           }}
@@ -3034,6 +3041,7 @@ export function PageCard({
   onCommentRailPresenceChange,
   onDirtyStateChange,
   onUnsavedTextChange,
+  onPendingEdit,
   onLocalContentChange,
   onSaveControllerChange,
   onPauseAutosave,
@@ -3063,6 +3071,7 @@ export function PageCard({
         onCommentRailPresenceChange={onCommentRailPresenceChange}
         onDirtyStateChange={onDirtyStateChange}
         onUnsavedTextChange={onUnsavedTextChange}
+        onPendingEdit={onPendingEdit}
         onLocalContentChange={onLocalContentChange}
         onSaveControllerChange={onSaveControllerChange}
         onPauseAutosave={onPauseAutosave}

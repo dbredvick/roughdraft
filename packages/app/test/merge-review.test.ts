@@ -9,7 +9,6 @@ import {
   getMarkdownChanges,
   getOwnMarkdown,
   keepsBothSides,
-  mergeMarkdown,
   mergeReview,
   updateDocument,
 } from "../src/merge-review";
@@ -213,7 +212,6 @@ describe("merging a changed file into a review", () => {
   });
 
   it.each([
-    ["author", 'by="user"', 'by="Reviewer"'],
     ["text", "Why?", "Why not?"],
     ["status", '"}.', '" status="resolved"}.'],
   ])("keeps either side's change to a comment's %s", (_name, from, to) => {
@@ -223,6 +221,26 @@ describe("merging a changed file into a review", () => {
     const expected = changed.replace("Then rest", "Then celebrate");
     expect(merge(base, changed, edited)).toBe(expected);
     expect(merge(base, edited, changed)).toBe(expected);
+  });
+
+  it.each([
+    ["author", 'by="user"', 'by="Reviewer"'],
+    ["time", "2027-01-01", "2027-01-02"],
+    ["id", 'id="c1"', 'id="c2"'],
+  ])("asks before merging a local change to a comment's %s", (_, from, to) => {
+    const base = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const edited = base.replace("Then rest", "Then celebrate");
+    expect(
+      mergeReview(read(base), read(base.replace(from, to)), read(edited)),
+    ).toBeNull();
+  });
+
+  it("accepts a change of author from the file", () => {
+    const base = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const edited = base.replace("Then rest", "Then celebrate");
+    expect(
+      merge(base, edited, base.replace('by="user"', 'by="Reviewer"')),
+    ).toBe(edited.replace('by="user"', 'by="Reviewer"'));
   });
 
   it("asks when the time of a comment or suggestion was changed", () => {
@@ -451,94 +469,6 @@ describe("copying what the file doesn't have", () => {
     const decided = copy(plan.replace("the team", "everyone"), own);
     expect(decided).toContain("Ship on Friday.");
     expect(decided).toContain("Tell everyone.");
-  });
-});
-
-describe("merging Markdown in the code view", () => {
-  const base = "# Plan\n\nOne\nmore.\n\nTwo.\n";
-
-  it("keeps changes to different paragraphs", () => {
-    expect(
-      mergeMarkdown(
-        base,
-        base.replace("more", "less"),
-        base.replace("Two.", "Two!\n\nThree."),
-      ),
-    ).toBe("# Plan\n\nOne\nless.\n\nTwo!\n\nThree.\n");
-    expect(mergeMarkdown(base, `${base}\nMine.\n`, `${base}\nFile.\n`)).toBe(
-      `${base}\nMine.\n\nFile.\n`,
-    );
-  });
-
-  it.each([
-    ["a leading blank line", "\n\nOpen.", "\nOpen."],
-    ["a blank line inside a fence", "\n\n\nvalue", "\n\nvalue"],
-    ["trailing spaces inside a fence", "field  \n", "field\n"],
-    ["a blank line between paragraphs", "Open.\n\n\n", "Open.\n\n"],
-    ["the final newline", "End.\n", "End."],
-  ])("keeps either side's deletion of %s alongside another edit", (_, from, to) => {
-    const start =
-      "\n\nOpen.\n\n\n```text\nheading field  \n\n\nvalue field\n```\n\nClose the meeting.\n\nEnd.\n";
-    const deletion = start.replace(from, to);
-    const edit = start.replace(
-      "Close the meeting.",
-      "Agent added a checklist.",
-    );
-    const expected = edit.replace(from, to);
-    expect(mergeMarkdown(start, deletion, edit)).toBe(expected);
-    expect(mergeMarkdown(start, edit, deletion)).toBe(expected);
-  });
-
-  it("asks if the other side changes or removes the same separator", () => {
-    const start = "One.\n\n\nTwo.";
-    const own = "One.\n\nTwo.";
-    expect(mergeMarkdown(start, own, "One.\n\n\n\nTwo.")).toBeNull();
-    expect(mergeMarkdown(start, own, "Two.")).toBeNull();
-    expect(mergeMarkdown(start, "Two.", own)).toBeNull();
-    expect(mergeMarkdown("One.\n\n", "One.\n", own)).toBeNull();
-  });
-
-  it("asks when two additions differ or can't be joined as they are", () => {
-    expect(
-      mergeMarkdown(base, `${base}\nMine.  `, `${base}\nFile.`),
-    ).toBeNull();
-    expect(
-      mergeMarkdown(base, `${base}\nMine.  `, `${base}\nMine.`),
-    ).toBeNull();
-  });
-
-  it("asks when both gave a new comment the same id", () => {
-    const own = base.replace("more", comment("more", "Mine", "c1"));
-    const file = base.replace("Two", comment("Two", "The agent's", "c1"));
-    expect(mergeMarkdown(base, own, file)).toBeNull();
-  });
-
-  it("asks when both made the same change and the agent made another", () => {
-    const own = base.replace("more", "less");
-    expect(mergeMarkdown(base, own, own)).toBe(own);
-    expect(mergeMarkdown(base, own, own.replace("Two", "Three"))).toBeNull();
-  });
-
-  it("asks when each side deleted one of two paragraphs that read the same", () => {
-    const start = "# Plan\n\nRepeat.\n\n\nRepeat.\n\nLast.\n";
-    const first = start.replace("Repeat.\n\n\n", "");
-    const second = start.replace("Repeat.\n\nLast", "Last");
-    expect(mergeMarkdown(start, first, second)).toBeNull();
-    expect(mergeMarkdown(start, second, first)).toBeNull();
-    // Nothing but the other edit tells that two were deleted here.
-    const even = "# Plan\n\nRepeat.\n\nRepeat.\n\nLast.\n";
-    const one = even.replace("Repeat.\n\n", "");
-    expect(mergeMarkdown(even, one, one.replace("Last", "End"))).toBeNull();
-  });
-
-  it("asks about the same paragraph, even for different lines of it", () => {
-    expect(
-      mergeMarkdown(
-        base,
-        base.replace("One", "First"),
-        base.replace("more", "less"),
-      ),
-    ).toBeNull();
   });
 });
 

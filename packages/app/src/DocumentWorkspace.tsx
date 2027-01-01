@@ -456,15 +456,20 @@ export function DocumentWorkspace({
   const documentChangeTrackingReadyRef = useRef(false);
   const [unsavedText, setUnsavedText] = useState<UnsavedText | null>(null);
   const [unsavedTextCopied, setUnsavedTextCopied] = useState(false);
+  const copyRevisionRef = useRef(0);
+  const invalidateCopy = useCallback(() => {
+    copyRevisionRef.current++;
+    setUnsavedTextCopied(false);
+  }, []);
   const [viewSwitchBlocked, setViewSwitchBlocked] = useState(false);
   const handleUnsavedTextChange = useCallback(
     (next: UnsavedText | null) => {
       setUnsavedText(next);
-      setUnsavedTextCopied(false);
+      invalidateCopy();
       if (!next) setViewSwitchBlocked(false);
       onUnsavedTextChange?.(next);
     },
-    [onUnsavedTextChange],
+    [invalidateCopy, onUnsavedTextChange],
   );
   // Only for a moment, because what's typed next isn't on the clipboard.
   useEffect(() => {
@@ -653,14 +658,10 @@ export function DocumentWorkspace({
             : documentDiskChangeState
         ];
 
-  return (
-    <div
-      className={cn(
-        "min-h-0 flex-1 overflow-y-auto px-8 pb-8 sm:px-12",
-        conflictNotice ? "pt-52 sm:pt-32" : "pt-10",
-      )}
-    >
-      <RemoteSessionBanner backend={backend} />
+  // Keep the notice outside the scroll area. Its actions can wrap to several
+  // lines on phones and the view switch must stay reachable below them.
+  const statusAndActions = (
+    <>
       {documentPage ? (
         <div
           className={cn(
@@ -675,32 +676,12 @@ export function DocumentWorkspace({
           />
         </div>
       ) : null}
-      <div
-        className={cn(
-          "fixed right-3 z-[60] flex max-w-[min(16rem,calc(100vw-1rem))] flex-col items-end gap-1.5",
-          conflictNotice ? "top-[19rem] sm:top-[8.25rem]" : "top-3",
-        )}
-        data-testid="document-status-stack"
-        data-document-status-stack="true"
-      >
-        <div className="flex max-w-full items-center justify-end gap-1.5">
-          <ReviewHandoffControl
-            documentPath={activeDocumentPath}
-            backend={backend}
-            resetKey={`${activeDocumentPath ?? ""}:${documentPage?.id ?? ""}`}
-            saveState={saveState}
-            documentDiskChangeState={documentDiskChangeState}
-            documentChangedSinceOpen={documentChangedSinceOpen}
-            onCompleteReview={handleCompleteReview}
-          />
-        </div>
-      </div>
       {conflictNotice ? (
         <div
           data-testid="file-conflict-notice"
           role="status"
           aria-label="File conflict"
-          className="fixed top-3 left-1/2 z-50 flex w-[min(calc(100vw-1rem),52rem)] -translate-x-1/2 flex-col gap-2 rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
+          className="z-50 mx-auto mt-3 flex w-[min(calc(100vw-1rem),52rem)] shrink-0 flex-col gap-2 rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
         >
           <div className="flex min-w-0 items-start gap-2.5">
             <AlertTriangle
@@ -750,8 +731,10 @@ export function DocumentWorkspace({
                     : unsavedText?.getText();
                   if (!text) return;
                   try {
+                    const revision = copyRevisionRef.current;
                     await writePlainTextToClipboard(text);
-                    setUnsavedTextCopied(true);
+                    if (revision === copyRevisionRef.current)
+                      setUnsavedTextCopied(true);
                   } catch (error) {
                     console.error("Failed to copy unsaved text:", error);
                   }
@@ -804,6 +787,39 @@ export function DocumentWorkspace({
           </div>
         </div>
       ) : null}
+      <div className="relative h-0">
+        <div
+          className={cn(
+            "absolute right-3 z-[60] flex max-w-[min(16rem,calc(100vw-1rem))] flex-col items-end gap-1.5",
+            conflictNotice ? "top-16 sm:top-3" : "top-3",
+          )}
+          data-testid="document-status-stack"
+          data-document-status-stack="true"
+        >
+          <div className="flex max-w-full items-center justify-end gap-1.5">
+            <ReviewHandoffControl
+              documentPath={activeDocumentPath}
+              backend={backend}
+              resetKey={`${activeDocumentPath ?? ""}:${documentPage?.id ?? ""}`}
+              saveState={saveState}
+              documentDiskChangeState={documentDiskChangeState}
+              documentChangedSinceOpen={documentChangedSinceOpen}
+              onCompleteReview={handleCompleteReview}
+            />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+
+  const documentPane = (
+    <div
+      className={cn(
+        "min-h-0 flex-1 overflow-y-auto px-8 pb-8 sm:px-12",
+        conflictNotice ? "pt-4" : "pt-10",
+      )}
+    >
+      <RemoteSessionBanner backend={backend} />
       <div className="mx-auto min-h-full max-w-[1080px]">
         {documentPage ? (
           <div
@@ -1021,6 +1037,7 @@ export function DocumentWorkspace({
               onCommentRailPresenceChange={setDocumentHasComments}
               onDirtyStateChange={handleDocumentDirtyStateChange}
               onUnsavedTextChange={handleUnsavedTextChange}
+              onPendingEdit={invalidateCopy}
               onLocalContentChange={onDocumentLocalContentChange}
               onSaveControllerChange={handleSaveControllerChange}
               onPauseAutosave={onKeepEditingWithoutAutosave}
@@ -1035,5 +1052,12 @@ export function DocumentWorkspace({
         )}
       </div>
     </div>
+  );
+
+  return (
+    <>
+      {statusAndActions}
+      {documentPane}
+    </>
   );
 }

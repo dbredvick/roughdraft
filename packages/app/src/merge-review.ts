@@ -271,11 +271,30 @@ function mergeComments(
   theirs: ReadonlyMap<string, CriticComment>,
   drafts: ReadonlyMap<string, string>,
 ) {
+  // A changed id looks like removing one comment and adding another. We
+  // can't tell those apart, so leave the decision to the reviewer.
+  if (
+    [...base.keys()].some((id) => !ours.has(id)) &&
+    [...ours.keys()].some((id) => !base.has(id))
+  ) {
+    throw new SamePassageError();
+  }
+
   const merged = new Map<string, CriticComment>();
   for (const id of new Set([...theirs.keys(), ...ours.keys()])) {
     const before = base.get(id);
     const own = ours.get(id);
     const file = theirs.get(id);
+    if (
+      before &&
+      own &&
+      (own.id !== before.id ||
+        own.authorType !== before.authorType ||
+        own.authorId !== before.authorId ||
+        own.createdAt !== before.createdAt)
+    ) {
+      throw new SamePassageError();
+    }
     if (!before) {
       const comment = file ?? own;
       if (comment) merged.set(id, comment);
@@ -284,8 +303,6 @@ function mergeComments(
       const text = hasDraft(own, drafts) ? drafts.get(id) : own.content;
       mergeValue<string | undefined>(before.content, text, file.content);
       const getSource = (comment: CriticComment) => ({
-        authorType: comment.authorType,
-        authorId: comment.authorId ?? null,
         parentCommentId: comment.parentCommentId ?? null,
         scope: comment.scope,
       });
@@ -512,8 +529,6 @@ function isAlike(one: ProseMirrorNode, two: ProseMirrorNode) {
 
 interface SequenceOptions<T> {
   getKey: (item: T) => string;
-  /** Separate two independent insertions at the same position. */
-  beforeNextAddition?: (last: T) => T;
   isTouched?: (item: T) => boolean;
   /** Whether an item can be another one that was edited. */
   isAlike?: (one: T, two: T) => boolean;
@@ -632,18 +647,7 @@ function mergeSequences<T>(
       ownAdded.length === fileAdded.length &&
       ownAdded.every((item, at) => getKey(item) === getKey(fileAdded[at]));
     // What the reviewer adds goes with the text above it.
-    if (isSameAddition) {
-      // Matching keys can still hide different Markdown whitespace.
-      if (ownAdded.some((item, at) => !isSame(item, fileAdded[at]))) {
-        throw new SamePassageError();
-      }
-    } else {
-      merged.push(...ownAdded);
-      if (ownAdded.length && fileAdded.length && options.beforeNextAddition) {
-        const last = merged.length - 1;
-        merged[last] = options.beforeNextAddition(merged[last]);
-      }
-    }
+    if (!isSameAddition) merged.push(...ownAdded);
     merged.push(...fileAdded);
     if (index === base.length) break;
 
@@ -929,75 +933,6 @@ const sameMarks = (one: readonly Mark[], two: readonly Mark[]) =>
 const toPassages = (markdown: string) =>
   markdown.match(/(?:[^\n]*\S[^\n]*(?:\n|$))+(?:[^\S\n]*\n)*|\s+/g) ?? [];
 
-const endsWithBlankLine = (passage: string) => /\n[^\S\n]*\n$/.test(passage);
-const trailingSpace = (passage: string) =>
-  passage.slice(passage.trimEnd().length);
-
-/** The same merge for the code view, where the text is all there is. */
-export function mergeMarkdown(
-  base: string,
-  ours: string,
-  theirs: string,
-): string | null {
-  if (ours === base || ours === theirs) return theirs;
-  if (theirs === base) return ours;
-  // The code view has already made every line ending the same.
-  if (theirs.includes("\r")) return null;
-
-  let passages: string[];
-  try {
-    passages = mergeSequences(
-      toPassages(base),
-      toPassages(ours),
-      toPassages(theirs),
-      {
-        // Align on words, but merge the exact suffix against the original.
-        getKey: (passage) => passage.trimEnd(),
-        beforeNextAddition: (last) =>
-          endsWithBlankLine(last)
-            ? last
-            : last + (last.endsWith("\n") ? "\n" : "\n\n"),
-        merge: (before, own, file) => {
-          const text = mergeValue(
-            before.trimEnd(),
-            own.trimEnd(),
-            file.trimEnd(),
-          );
-          const space = mergeValue(
-            trailingSpace(before),
-            trailingSpace(own),
-            trailingSpace(file),
-          );
-          return text + space;
-        },
-      },
-    );
-  } catch (error) {
-    if (error instanceof SamePassageError) return null;
-    throw error;
-  }
-  // Don't silently restore a separator one side removed at EOF when
-  // the other side needs it for a following paragraph.
-  if (
-    passages.some(
-      (passage, index) =>
-        index < passages.length - 1 &&
-        passage.trim() &&
-        !endsWithBlankLine(passage),
-    )
-  )
-    return null;
-  const merged = passages.join("");
-  if (!hasBothChanges(base, ours, theirs, merged)) return null;
-  // Both can have given a new comment or suggestion the same id.
-  const [ownIds, fileIds] = [countIds(ours), countIds(theirs)];
-  const isRepeated = [...countIds(merged)].some(
-    ([id, count]) =>
-      count > Math.max(ownIds.get(id) ?? 0, fileIds.get(id) ?? 0),
-  );
-  return isRepeated ? null : merged;
-}
-
 /**
  * What has to go from `from` and what has to come in to get `to`. Which of two
  * same words went doesn't matter, as the text is the same either way.
@@ -1249,18 +1184,6 @@ export function keepsBothSides(
       return toExact(saved) === toExact({ ...item, createdAt });
     })
   );
-}
-
-/** How often each id is given to a comment or suggestion, in either form. */
-function countIds(markdown: string) {
-  const counts = new Map<string, number>();
-  for (const [, , inline, reference] of markdown.matchAll(
-    /(<<|\+\+|--|~~)\}\{(?:[^{}]*?\bid="([^"]*)"|#([\w-]+)\})/g,
-  )) {
-    const id = inline ?? reference;
-    counts.set(id, (counts.get(id) ?? 0) + 1);
-  }
-  return counts;
 }
 
 /** Passages, but with a code block in one piece even if it has blank lines. */
