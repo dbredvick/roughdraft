@@ -51,9 +51,11 @@ export interface PassageConflict {
   reattachId?: string;
 }
 
-/** Some conflicts (for example, competing metadata edits) have no passage. */
+type Passage = ProseMirrorNode | string;
+
+/** A matched passage, an ambiguous group, a deletion, or no passage for metadata. */
 class SamePassageError extends Error {
-  constructor(readonly file?: ProseMirrorNode | string | null) {
+  constructor(readonly file?: Passage | Passage[] | null) {
     super();
   }
 }
@@ -135,21 +137,14 @@ export function mergeReview(
     if (!(error instanceof SamePassageError)) throw error;
     const block = error.file;
     if (block === null) return { passage: null };
+    if (Array.isArray(block)) {
+      const passage = block
+        .map((item) => passageText(item, theirs.comments))
+        .join("\n\n");
+      return passage.trim() ? { passage } : null;
+    }
     if (!block || typeof block === "string" || !block.isTextblock) return null;
-    // A substitution's old and new words would otherwise run together.
-    const passage = block.children.some((node) =>
-      node.marks.some((mark) => mark.type.name === "criticChange"),
-    )
-      ? editorStateToCriticBody(
-          { type: "doc", content: [block.toJSON()] },
-          new Map(theirs.comments),
-          true,
-        ).trimEnd()
-      : block
-          .textBetween(0, block.content.size, "\n", (node) =>
-            node.type.name === "hardBreak" ? "\n" : (node.attrs.alt ?? ""),
-          )
-          .replace(noText, "");
+    const passage = passageText(block, theirs.comments);
     if (!passage.trim()) return null;
 
     const draft = movableDraft(base, own, unfinished, block, rename);
@@ -171,6 +166,32 @@ export function mergeReview(
     comments.set(draft.comment.id, draft.comment);
     return finish(tr.doc, comments);
   }
+}
+
+function passageText(
+  block: Passage,
+  comments: ReviewDocument["comments"],
+): string {
+  if (typeof block === "string") return block.trimEnd();
+  if (!block.isTextblock) {
+    return block.children
+      .map((child) => passageText(child, comments))
+      .join("\n");
+  }
+  // A substitution's old and new words would otherwise run together.
+  return block.children.some((node) =>
+    node.marks.some((mark) => mark.type.name === "criticChange"),
+  )
+    ? editorStateToCriticBody(
+        { type: "doc", content: [block.toJSON()] },
+        new Map(comments),
+        true,
+      ).trimEnd()
+    : block
+        .textBetween(0, block.content.size, "\n", (node) =>
+          node.type.name === "hardBreak" ? "\n" : (node.attrs.alt ?? ""),
+        )
+        .replace(noText, "");
 }
 
 /** Taking the file wholesale is safe only if this one draft is all we added. */
@@ -570,10 +591,14 @@ function mergeNodes(
 /** Whether a node can still be the other one, after an edit inside it. */
 function isAlike(one: ProseMirrorNode, two: ProseMirrorNode) {
   if (one.type !== two.type) return false;
-  const words = one.textContent.match(/[\p{L}\p{N}]+/gu) ?? [];
-  const others = two.textContent.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return shareWords(one.textContent, two.textContent);
+}
+
+function shareWords(one: string, two: string) {
+  const words = one.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const others = two.match(/[\p{L}\p{N}]+/gu) ?? [];
   if (words.length === 0 || others.length === 0) {
-    return words.length === others.length;
+    return one === two;
   }
   const counts = new Map<string, number>();
   for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
@@ -590,7 +615,7 @@ interface SequenceOptions<T> {
   getKey: (item: T) => string;
   isTouched?: (item: T) => boolean;
   /** Whether an item can be another one that was edited. */
-  isAlike?: (one: T, two: T) => boolean;
+  isAlike: (one: T, two: T) => boolean;
   merge: (base: T, ours: T, theirs: T) => T;
 }
 
@@ -599,18 +624,18 @@ interface Changes<T> {
   kept: Array<T | undefined>;
   /** Added before the base item at each index, and at the end. */
   added: T[][];
-  /** Whether an item that's gone had others put in its place. */
-  isReplaced: boolean[];
+  /** Keep ambiguous replacements together for the notice. */
+  replacements: Array<T[] | undefined>;
 }
 
-function findChanges<T>(
+function findChanges<T extends Passage>(
   base: T[],
   side: T[],
   { getKey, isAlike }: SequenceOptions<T>,
 ): Changes<T> {
   const kept = new Array<T | undefined>(base.length).fill(undefined);
   const added: T[][] = Array.from({ length: base.length + 1 }, () => []);
-  const isReplaced = new Array<boolean>(base.length).fill(false);
+  const replacements = new Array<T[] | undefined>(base.length);
 
   const addHunk = (from: number, to: number, items: T[]) => {
     let index = from;
@@ -618,17 +643,34 @@ function findChanges<T>(
     const replace = (endIndex: number, endItem: number) => {
       const others = items.slice(itemIndex, endItem);
       added[index].push(...others);
-      isReplaced.fill(others.length > 0, index, endIndex);
+      if (others.length) replacements.fill(others, index, endIndex);
     };
+    // Equal counts can hide an insertion and a deletion. Pair a rewrite
+    // only if neither side has another plausible match in this hunk.
+    const before = base.slice(from, to);
+    // Descend into a single list or table to match its children.
+    if (
+      before.length === 1 &&
+      items.length === 1 &&
+      typeof before[0] !== "string" &&
+      !before[0].isTextblock &&
+      typeof items[0] !== "string" &&
+      before[0].type === items[0].type
+    ) {
+      kept[from] = items[0];
+      return;
+    }
     for (let candidate = from; candidate < to; candidate += 1) {
-      const match = items.findIndex(
-        (item, position) =>
-          position >= itemIndex &&
-          // Nothing else could have become this, as with one cell of a row.
-          ((items.length === to - from && position === candidate - from) ||
-            isAlike?.(base[candidate], item)),
-      );
-      if (match < 0) continue;
+      const original = base[candidate];
+      const match = items.findIndex((item) => isAlike(original, item));
+      if (match < itemIndex) continue;
+      if (
+        items.some((item, i) => i !== match && isAlike(original, item)) ||
+        before.some(
+          (item, i) => from + i !== candidate && isAlike(item, items[match]),
+        )
+      )
+        continue;
       replace(candidate, match);
       kept[candidate] = items[match];
       index = candidate + 1;
@@ -664,10 +706,10 @@ function findChanges<T>(
     }
   }
   closeHunk();
-  return { kept, added, isReplaced };
+  return { kept, added, replacements };
 }
 
-function mergeSequences<T extends string | ProseMirrorNode>(
+function mergeSequences<T extends Passage>(
   base: T[],
   ours: T[],
   theirs: T[],
@@ -703,17 +745,17 @@ function mergeSequences<T extends string | ProseMirrorNode>(
       }
     } else if (ownItem !== undefined) {
       if (getKey(ownItem) !== getKey(item) || isTouched?.(ownItem)) {
-        throw new SamePassageError(file.isReplaced[index] ? undefined : null);
+        throw new SamePassageError(file.replacements[index] ?? null);
       }
     } else if (fileItem !== undefined) {
       if (getKey(fileItem) !== getKey(item))
         throw new SamePassageError(fileItem);
     } else if (
-      own.isReplaced[index] &&
-      file.isReplaced[index] &&
-      !isSameAddition
+      !isSameAddition &&
+      (own.replacements[index] || file.replacements[index])
     ) {
-      throw new SamePassageError();
+      // A replacement also conflicts with a deletion on the other side.
+      throw new SamePassageError(file.replacements[index] ?? null);
     }
   }
   return merged;
@@ -986,6 +1028,7 @@ export function mergeMarkdown(
       {
         // What follows a passage can add a blank line after it.
         getKey: (passage) => passage.trimEnd(),
+        isAlike: shareWords,
         merge: (before, own, file) => {
           const text = mergeValue(
             before.trimEnd(),
@@ -1002,6 +1045,8 @@ export function mergeMarkdown(
   } catch (error) {
     if (!(error instanceof SamePassageError)) throw error;
     if (error.file === null) return { passage: null };
+    if (Array.isArray(error.file))
+      return { passage: error.file.join("").trimEnd() };
     return typeof error.file === "string"
       ? { passage: error.file.trimEnd() }
       : null;

@@ -5,6 +5,7 @@ import {
   type CompleteReviewResult,
   type MarkdownFileChangeEvent,
   MarkdownFileConflictError,
+  MarkdownFileNotFoundError,
   type Page,
   type ReviewWatchStatus,
   type StorageBackend,
@@ -49,6 +50,11 @@ export class ApiBackend implements StorageBackend {
         path: relativePath,
       }),
     );
+    if (res.status === 404) {
+      throw new MarkdownFileNotFoundError(
+        `Markdown file not found: ${relativePath}`,
+      );
+    }
     if (!res.ok) {
       throw new Error(
         `Failed to get markdown file ${relativePath}: ${res.status}`,

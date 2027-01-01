@@ -102,6 +102,43 @@ describe("merging a changed file into a review", () => {
     });
   });
 
+  const launchDraft = {
+    commentDrafts: new Map([["c1", "Can we wait?"]]),
+    suggestionRanges: [],
+  };
+
+  it("matches the rewritten launch date past an insertion and a deletion", () => {
+    const own = read(plan.replace("Friday", comment("Friday", "", "c1")));
+    const file = read(
+      "# Plan\n\nPricing starts at $10.\n\nShip on Monday.\n\nThen rest.\n",
+    );
+    const options = { unfinished: launchDraft };
+    expect(mergeReview(read(plan), own, file, options)).toEqual({
+      passage: "Ship on Monday.",
+      reattachId: "c1",
+    });
+    const moved = mergeReview(read(plan), own, file, {
+      ...options,
+      reattachId: "c1",
+    });
+    expect(moved && "doc" in moved && getAnchorText(moved.doc, "c1")).toBe(
+      "Ship on Monday.",
+    );
+  });
+
+  it.each([
+    "Pricing starts at $10.\n\nSign up today.",
+    "Ship on Monday.\n\nShip on Tuesday.",
+  ])("quotes the group without moving a draft when the match is unclear: %s", (group) => {
+    const own = read(plan.replace("Friday", comment("Friday", "", "c1")));
+    const file = read(`# Plan\n\n${group}\n\nThen rest.\n`);
+    expect(
+      mergeReview(read(plan), own, file, { unfinished: launchDraft }),
+    ).toEqual({
+      passage: group,
+    });
+  });
+
   it("distinguishes a removed passage from a replacement containing a suggestion", () => {
     const own = read(plan.replace("Friday", comment("Friday", "Why?", "c1")));
     const removed = read(plan.replace("Ship on Friday.\n\n", ""));
@@ -319,6 +356,27 @@ describe("merging Markdown in the code view", () => {
     expect(mergeMarkdown(base, own, own.replace("Two", "Three"))).toBe(
       own.replace("Two", "Three"),
     );
+  });
+
+  it("quotes the matching rewrite in a group of edits", () => {
+    const launch = "Ship on Friday.\n\nTell the team.";
+    expect(
+      mergeMarkdown(
+        launch,
+        launch.replace("Friday", "Saturday"),
+        "Pricing starts at $10.\n\nShip on Monday.",
+      ),
+    ).toEqual({ passage: "Ship on Monday." });
+  });
+
+  it("still flags a rewrite when the file deleted the original", () => {
+    expect(
+      mergeMarkdown(
+        base,
+        base.replace("One\nmore.", "Fresh start."),
+        base.replace("One\nmore.\n\n", ""),
+      ),
+    ).toEqual({ passage: null });
   });
 
   it("shows the whole file passage when different lines of it changed", () => {

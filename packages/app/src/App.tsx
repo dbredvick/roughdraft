@@ -62,6 +62,7 @@ import { RoughdraftFormatDemo } from "./RoughdraftFormatDemo";
 import {
   type CompleteReviewOptions,
   MarkdownFileConflictError,
+  MarkdownFileNotFoundError,
   type Page,
   type StorageBackend,
 } from "./storage";
@@ -1536,6 +1537,9 @@ export function App() {
   const documentSaveStateRef = useRef<DocumentSaveState>("saved");
   const documentDraftContentRef = useRef<string | null>(null);
   const latestSaveRef = useRef<Promise<void>>(Promise.resolve());
+  // Watcher reads and Keep can finish out of order while the editor stays
+  // on the same version. Only the latest read may act on the conflict.
+  const latestChange = useRef(0);
   const savedVersionsRef = useRef(new Set<string>());
   const saveControllerRef = useRef<DocumentSaveController | null>(null);
 
@@ -1860,6 +1864,42 @@ export function App() {
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [documentDiskChangeState]);
 
+  const markDeleted = useCallback(() => {
+    setPassageConflict(null);
+    setDocumentDiskChangeState("deleted");
+  }, []);
+
+  const handleReattachComment = async () => {
+    if (!backend || !activeDocumentPath || !passageConflict?.reattachId)
+      return false;
+
+    const change = ++latestChange.current;
+    const save = latestSaveRef.current;
+    const stillCurrent = () =>
+      change === latestChange.current &&
+      documentPageRef.current === documentPage &&
+      latestSaveRef.current === save;
+    let current: Page;
+    try {
+      current = await backend.getMarkdownFile(activeDocumentPath);
+    } catch (error) {
+      if (!stillCurrent()) return false;
+      if (!(error instanceof MarkdownFileNotFoundError)) throw error;
+      markDeleted();
+      return false;
+    }
+    if (!stillCurrent()) return false;
+
+    // Consent only covers the version shown. A newer file goes through the
+    // normal merge, which can refresh the quote but cannot move the draft.
+    const { file, reattachId } = passageConflict;
+    if (current.version !== file.version || current.content !== file.content) {
+      mergeDocumentPage(current);
+      return false;
+    }
+    return mergeDocumentPage(current, reattachId) !== null;
+  };
+
   const handleReloadDocumentFromDisk = useCallback(async () => {
     const currentBackend = backendRef.current;
     const currentPath = activeDocumentPathRef.current;
@@ -1926,9 +1966,6 @@ export function App() {
     }
 
     let disposed = false;
-    // Two reads can finish out of order while a conflict keeps the open
-    // document unchanged. Only the latest may supply the preview and action.
-    let latestChange = 0;
     // A conflict is already about this file having changed, and has more to say.
     const markChanged = () =>
       setDocumentDiskChangeState((current) =>
@@ -1941,14 +1978,14 @@ export function App() {
         !currentBackend ||
         !currentPath ||
         disposed ||
-        change !== latestChange
+        change !== latestChange.current
       )
         return;
 
       const openDocument = documentPageRef.current;
       const latestSave = latestSaveRef.current;
       const nextDocument = await currentBackend.getMarkdownFile(currentPath);
-      if (disposed || change !== latestChange) return;
+      if (disposed || change !== latestChange.current) return;
       // Something newer may have been saved or loaded in the meantime, or is
       // still on its way to the file.
       if (
@@ -1992,10 +2029,9 @@ export function App() {
           return;
         }
 
-        const change = ++latestChange;
+        const change = ++latestChange.current;
         if (!event.exists) {
-          setPassageConflict(null);
-          setDocumentDiskChangeState("deleted");
+          markDeleted();
           return;
         }
 
@@ -2011,16 +2047,25 @@ export function App() {
         try {
           await reload(change);
         } catch (error) {
-          console.error("Failed to reload changed markdown file:", error);
+          if (disposed || change !== latestChange.current) return;
+          if (error instanceof MarkdownFileNotFoundError) markDeleted();
+          else console.error("Failed to reload changed markdown file:", error);
         }
       },
     );
 
     return () => {
       disposed = true;
+      latestChange.current += 1;
       stopWatching();
     };
-  }, [activeDocumentPath, applyDocumentPage, backend, mergeDocumentPage]);
+  }, [
+    activeDocumentPath,
+    applyDocumentPage,
+    backend,
+    markDeleted,
+    mergeDocumentPage,
+  ]);
 
   const handleDocumentEditorViewModeChange = useCallback(
     (nextMode: DocumentEditorViewMode) => {
@@ -2116,13 +2161,7 @@ export function App() {
         documentDiskChangeState={documentDiskChangeState}
         conflictPassage={passageConflict?.passage}
         onReattachComment={
-          passageConflict?.reattachId
-            ? () =>
-                mergeDocumentPage(
-                  passageConflict.file,
-                  passageConflict.reattachId,
-                ) !== null
-            : undefined
+          passageConflict?.reattachId ? handleReattachComment : undefined
         }
         documentForceResetKey={documentForceResetKey}
         onReloadDocumentFromDisk={handleReloadDocumentFromDisk}
