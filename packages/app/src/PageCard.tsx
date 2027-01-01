@@ -62,6 +62,7 @@ import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import {
   getOwnMarkdown,
+  keepsBothSides,
   mergeMarkdown,
   type MergedReview,
   mergeReview,
@@ -2038,12 +2039,14 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       comments: commentsRef.current,
     };
     let before = readReview(base, currentEditor);
+    let start = base;
     let source = next;
     if (own !== null && !showsEdits(base, before, live, own)) {
       // Those edits are merged as text before the rest.
       const merged = mergeMarkdown(base, own, next);
       if (merged === null) return null;
       before = readReview(own, currentEditor);
+      start = own;
       source = merged;
     }
     const file = readReview(source, currentEditor);
@@ -2064,13 +2067,33 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     tr.setMeta("addToHistory", false).setMeta("preventUpdate", true);
 
     const rename = (id: string) => merged.renamed.get(id) ?? id;
+    const openIds = [...commentDrafts.keys()].map(rename);
+    let markdown = source;
+    if (own !== null) {
+      const review = withoutUnsubmitted(merged, (id) => openIds.includes(id));
+      markdown = createSourcePreservingSerializer(source, file.content)(
+        review.doc.toJSON(),
+        review.comments,
+      );
+      const isSafe = keepsBothSides(
+        { base: start, ours: own, theirs: source, merged: markdown },
+        merged.renamed,
+        (text) =>
+          text === start
+            ? before.content
+            : text === source
+              ? file.content
+              : readMarkdown(text),
+      );
+      if (!isSafe) return null;
+    }
+
     const renameOrNull = (id: string | null) => id && rename(id);
     const box = document.activeElement;
     const caret =
       box instanceof HTMLTextAreaElement
         ? ([box.selectionStart, box.selectionEnd] as const)
         : null;
-    const openIds = [...commentDrafts.keys()].map(rename);
     const focusedId =
       caret && selectedCommentId && commentDrafts.has(selectedCommentId)
         ? rename(selectedCommentId)
@@ -2128,15 +2151,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       nextBox.setSelectionRange(...caret);
     }
 
-    if (own === null) return { source, markdown: source };
-    const review = withoutUnsubmitted(merged, (id) => openIds.includes(id));
-    return {
-      source,
-      markdown: createSourcePreservingSerializer(source, file.content)(
-        review.doc.toJSON(),
-        review.comments,
-      ),
-    };
+    return { source, markdown };
   };
   useImperativeHandle(mergerRef, () => ({
     merge: mergeFile,

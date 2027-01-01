@@ -305,6 +305,61 @@ test.describe("stale writes", () => {
     }
   });
 
+  for (const { path, isMuted } of [
+    { path: "when the file changes", isMuted: false },
+    { path: "when a save is turned away", isMuted: true },
+  ]) {
+    test(`asks when each side deletes one of two same paragraphs, ${path}`, async ({
+      page,
+    }) => {
+      if (isMuted) await muteLiveEvents(page);
+      const start = "# Plan\n\nRepeat.\n\n\nRepeat.\n\nLast.\n";
+      const filePath = writeProjectFile(projectDir, "repeat.md", start);
+      await openMarkdownFile(page, filePath, "code");
+      await expect(codeEditor(page)).toContainText("Last.");
+      const byAgent = start.replace("Repeat.\n\nLast", "Last");
+      await codeEditor(page).click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText(start.replace("Repeat.\n\n\n", ""));
+      fs.writeFileSync(filePath, byAgent);
+
+      await expect(fileConflictNotice(page)).toBeVisible();
+      expect(readProjectFile(projectDir, "repeat.md")).toBe(byAgent);
+      await expect(codeEditor(page)).toContainText("Repeat.");
+    });
+
+    test(`keeps a comment's new author after switching views, ${path}`, async ({
+      page,
+    }) => {
+      if (isMuted) await muteLiveEvents(page);
+      const plan = (author: string, last: string) =>
+        `# Plan\n\nShip {==Friday==}{>>Please confirm.<<}{id="c1" by="${author}" at="2027-01-01T00:00:00.000Z"}.\n\n${last}\n`;
+      const filePath = writeProjectFile(
+        projectDir,
+        "author.md",
+        plan("Drew", "Then rest."),
+      );
+      await openMarkdownFile(page, filePath, "code");
+      await expect(codeEditor(page)).toContainText("Then rest.");
+      await codeEditor(page).click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText(plan("Reviewer", "Then rest."));
+      await page.getByTestId("document-editor-view-toggle").click();
+      // Autosave can come first, and the agent edits what it finds.
+      fs.writeFileSync(
+        filePath,
+        readProjectFile(projectDir, "author.md").replace("rest", "celebrate"),
+      );
+
+      await expect
+        .poll(() => readProjectFile(projectDir, "author.md"))
+        .toBe(plan("Reviewer", "Then celebrate."));
+      await expect(richTextEditor(page)).toContainText("Then celebrate.");
+      await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+      await expect(fileConflictNotice(page)).toHaveCount(0);
+    });
+  }
+
   test("copies an edit only the code view shows along with a half-written comment", async ({
     page,
     context,

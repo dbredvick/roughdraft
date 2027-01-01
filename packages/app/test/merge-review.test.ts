@@ -8,6 +8,7 @@ import { createEditorExtensions } from "../src/editor-extensions";
 import {
   getMarkdownChanges,
   getOwnMarkdown,
+  keepsBothSides,
   mergeMarkdown,
   mergeReview,
   updateDocument,
@@ -37,10 +38,16 @@ function merge(
   updateDocument(tr, merged.doc);
   expect(tr.doc.toJSON()).toEqual(merged.doc.toJSON());
 
-  return createSourcePreservingSerializer(
+  const markdown = createSourcePreservingSerializer(
     theirs,
     criticMarkdownToEditorState(theirs),
   )(merged.doc.toJSON(), merged.comments);
+  return keepsBothSides(
+    { base, ours, theirs, merged: markdown },
+    merged.renamed,
+  )
+    ? markdown
+    : null;
 }
 
 /** The text a comment or suggestion is on, after the file was read again. */
@@ -199,10 +206,35 @@ describe("merging a changed file into a review", () => {
     const merged = merge(
       base,
       own,
-      `{==Ship==}{>>When?<<}${meta("c1", ' resolved="Done"')} it.\n`,
+      `{==Ship==}{>>When?<<}${meta("c1", ' status="resolved" resolved="Done"')} it.\n`,
     );
     expect(merged).toContain("Not yet!");
     expect(merged).not.toContain("resolved");
+  });
+
+  it.each([
+    ["author", 'by="user"', 'by="Reviewer"'],
+    ["text", "Why?", "Why not?"],
+    ["status", '"}.', '" status="resolved"}.'],
+  ])("keeps either side's change to a comment's %s", (_name, from, to) => {
+    const base = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const changed = base.replace(from, to);
+    const edited = base.replace("Then rest", "Then celebrate");
+    const expected = changed.replace("Then rest", "Then celebrate");
+    expect(merge(base, changed, edited)).toBe(expected);
+    expect(merge(base, edited, changed)).toBe(expected);
+  });
+
+  it("asks when the time of a comment or suggestion was changed", () => {
+    for (const item of [
+      comment("Friday", "Why?", "c1"),
+      `{~~Friday~>Monday~~}${meta("s1")}`,
+    ]) {
+      const base = plan.replace("Friday", item);
+      const changed = base.replace("2027-01-01", "2027-01-02");
+      const edited = base.replace("Then rest", "Then celebrate");
+      expect(merge(base, changed, edited)).toBeNull();
+    }
   });
 
   it("keeps paragraphs that both added in the same place", () => {
@@ -466,10 +498,10 @@ describe("merging Markdown in the code view", () => {
     expect(mergeMarkdown("One.\n\n", "One.\n", own)).toBeNull();
   });
 
-  it("preserves spaces when separating simultaneous additions", () => {
-    expect(mergeMarkdown(base, `${base}\nMine.  `, `${base}\nFile.`)).toBe(
-      `${base}\nMine.  \n\nFile.`,
-    );
+  it("asks when two additions differ or can't be joined as they are", () => {
+    expect(
+      mergeMarkdown(base, `${base}\nMine.  `, `${base}\nFile.`),
+    ).toBeNull();
     expect(
       mergeMarkdown(base, `${base}\nMine.  `, `${base}\nMine.`),
     ).toBeNull();
@@ -479,9 +511,24 @@ describe("merging Markdown in the code view", () => {
     const own = base.replace("more", comment("more", "Mine", "c1"));
     const file = base.replace("Two", comment("Two", "The agent's", "c1"));
     expect(mergeMarkdown(base, own, file)).toBeNull();
-    expect(mergeMarkdown(base, own, own.replace("Two", "Three"))).toBe(
-      own.replace("Two", "Three"),
-    );
+  });
+
+  it("asks when both made the same change and the agent made another", () => {
+    const own = base.replace("more", "less");
+    expect(mergeMarkdown(base, own, own)).toBe(own);
+    expect(mergeMarkdown(base, own, own.replace("Two", "Three"))).toBeNull();
+  });
+
+  it("asks when each side deleted one of two paragraphs that read the same", () => {
+    const start = "# Plan\n\nRepeat.\n\n\nRepeat.\n\nLast.\n";
+    const first = start.replace("Repeat.\n\n\n", "");
+    const second = start.replace("Repeat.\n\nLast", "Last");
+    expect(mergeMarkdown(start, first, second)).toBeNull();
+    expect(mergeMarkdown(start, second, first)).toBeNull();
+    // Nothing but the other edit tells that two were deleted here.
+    const even = "# Plan\n\nRepeat.\n\nRepeat.\n\nLast.\n";
+    const one = even.replace("Repeat.\n\n", "");
+    expect(mergeMarkdown(even, one, one.replace("Last", "End"))).toBeNull();
   });
 
   it("asks about the same paragraph, even for different lines of it", () => {
@@ -492,5 +539,62 @@ describe("merging Markdown in the code view", () => {
         base.replace("more", "less"),
       ),
     ).toBeNull();
+  });
+});
+
+describe("checking a merge against both versions", () => {
+  const base = "# Plan\n\nRepeat.\n\nRepeat.\n\n- One\n- Two\n\nLast words.\n";
+  const texts = (merged: string) => ({
+    base,
+    ours: base.replace("One", "Uno"),
+    theirs: base.replace("Last", "Final"),
+    merged,
+  });
+  const both = base.replace("One", "Uno").replace("Last", "Final");
+
+  it("accepts a merge with each change in its place", () => {
+    expect(keepsBothSides(texts(both))).toBe(true);
+  });
+
+  it.each([
+    ["the reviewer's change", base.replace("Last", "Final")],
+    ["the agent's change", base.replace("One", "Uno")],
+    ["a paragraph nobody removed", both.replace("Repeat.\n\n", "")],
+    ["a blank line", both.replace("Two\n\n", "Two\n")],
+    ["the final newline", both.trimEnd()],
+    ["the order", both.replace("- Uno\n- Two", "- Two\n- Uno")],
+  ])("turns down a merge that loses %s", (_name, merged) => {
+    expect(keepsBothSides(texts(merged))).toBe(false);
+  });
+
+  it("turns down a merge that loses one of two comments with the same id", () => {
+    const ours = base
+      .replace("Plan", comment("Plan", "First?", "c1"))
+      .replace("One", comment("One", "Second?", "c1"));
+    const theirs = base.replace("Last", "Final");
+    const merged = ours.replace("Last", "Final");
+    expect(keepsBothSides({ base, ours, theirs, merged })).toBe(true);
+    const without = merged.replace("{>>First?<<}", "");
+    expect(keepsBothSides({ base, ours, theirs, merged: without })).toBe(false);
+  });
+
+  it("turns down a merge that loses what a comment or its details say", () => {
+    const reply = `{>>Soon.<<}${meta("c2", ' re="c1"')}`;
+    const start = `Ship ${comment("it", "Why?", "c1")}.\n\nRest.\n`;
+    const ours = start.replace("}.", `}${reply}.`);
+    const theirs = start.replace("Rest", "Sleep");
+    const merged = ours.replace("Rest", "Sleep");
+    const isKept = (text: string) =>
+      keepsBothSides({ base: start, ours, theirs, merged: text });
+    expect(isKept(merged)).toBe(true);
+    for (const [from, to] of [
+      [reply, ""],
+      ["Soon.", "Later."],
+      [' re="c1"', ""],
+      ["2027-01-01", "2027-01-02"],
+      ['by="user"', 'by="AI"'],
+    ]) {
+      expect(isKept(merged.replace(from, to)), from).toBe(false);
+    }
   });
 });
