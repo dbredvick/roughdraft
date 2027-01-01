@@ -524,12 +524,14 @@ export function DocumentWorkspace({
   );
   const ActiveDocumentInteractionModeIcon =
     activeDocumentInteractionMode?.Icon ?? PencilLine;
+  // A save the conflict turned away leaves "error", not "unsaved".
+  const hasUnsavedEdits = saveState !== "saved";
   const conflictNotice =
     documentDiskChangeState === "clean"
       ? null
       : conflictNoticeCopy[
           // A comment saved since the file changed is an edit reloading loses.
-          documentDiskChangeState === "changed" && saveState === "unsaved"
+          documentDiskChangeState === "changed" && hasUnsavedEdits
             ? "conflict"
             : documentDiskChangeState
         ];
@@ -599,7 +601,9 @@ export function DocumentWorkspace({
               </div>
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
                 {unsavedText
-                  ? `Reloading uses the newer version and discards ${saveState === "unsaved" ? "your edits and " : ""}the ${unsavedText.kind} you’re writing, so copy it first.`
+                  ? hasUnsavedEdits
+                    ? `Reloading uses the newer version and discards your edits and the ${unsavedText.kind} you’re writing. Copy the ${unsavedText.kind} first.`
+                    : `Reloading uses the newer version and discards the ${unsavedText.kind} you’re writing, so copy it first.`
                   : conflictNotice.body}
               </div>
             </div>
@@ -638,7 +642,9 @@ export function DocumentWorkspace({
                   ) : (
                     <Copy className="size-3.5" />
                   )}
-                  {unsavedTextCopied ? "Copied" : "Copy your text"}
+                  {unsavedTextCopied
+                    ? "Copied"
+                    : `Copy your ${unsavedText.kind}`}
                 </Button>
               </>
             ) : null}

@@ -215,7 +215,9 @@ test.describe("stale writes", () => {
       await expect(notice.getByRole("button").first()).toHaveText(
         "Back to your comment",
       );
-      await notice.getByTestId("file-conflict-action-copy").click();
+      const copy = notice.getByTestId("file-conflict-action-copy");
+      await expect(copy).toHaveText("Copy your comment");
+      await copy.click();
       await expect(notice).toContainText("Copied");
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
         "Not before Monday.",
@@ -233,6 +235,43 @@ test.describe("stale writes", () => {
       await expect(richTextEditor(page)).toContainText("Tuesday");
     });
   }
+
+  test("says a reload also discards edits that couldn't be saved", async ({
+    page,
+  }) => {
+    await muteLiveEvents(page);
+    await page.setViewportSize({ width: 768, height: 844 });
+    const filePath = writeProjectFile(
+      projectDir,
+      "edits.md",
+      "# Plan\n\nShip it on Friday.\n",
+    );
+    await openMarkdownFile(page, filePath);
+    await expect(richTextEditor(page)).toContainText("Friday");
+    fs.writeFileSync(filePath, "# Plan\n\nShip it on Tuesday.\n");
+    await richTextEditor(page).getByText("Ship it").click();
+    await page.keyboard.type("soon");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName(
+      "Save conflict",
+    );
+
+    const { x, y } = await selectRichText(page, "Plan");
+    await page.mouse.click(x, y, { button: "right" });
+    await page
+      .getByTestId("editor-context-menu-action-suggest-replacement")
+      .click();
+    await page
+      .getByTestId("document-comment-fallback")
+      .getByRole("textbox")
+      .fill("Launch plan");
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText(
+      "discards your edits and the suggestion you’re writing. Copy the suggestion first.",
+    );
+    await expect(notice.getByTestId("file-conflict-action-copy")).toHaveText(
+      "Copy your suggestion",
+    );
+  });
 
   test("leaves the reviewer's choice alone when the event stream reconnects", async ({
     page,
