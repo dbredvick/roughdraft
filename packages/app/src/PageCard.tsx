@@ -61,7 +61,6 @@ import { getScrollParent, keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import {
-  getOwnEdits,
   getOwnMarkdown,
   mergeMarkdown,
   type MergedReview,
@@ -138,8 +137,6 @@ interface RichTextMerger {
     next: string,
     own: string | null,
   ) => { source: string; markdown: string } | null;
-  /** The edits in `own`, or nothing if the document doesn't show them all. */
-  getOwnEdits: (base: string, own: string) => string;
   /** What's still in a box. */
   getUnsavedText: () => string;
 }
@@ -346,15 +343,15 @@ function getPreferredCriticChangeId(
 }
 
 function findMarkedRange(
-  editor: Editor | null,
+  doc: ProseMirrorNode | undefined,
   isMatch: (mark: ProseMirrorMark) => boolean,
 ) {
-  if (!editor) return null;
+  if (!doc) return null;
 
   let from: number | null = null;
   let to: number | null = null;
 
-  editor.state.doc.descendants((node, pos) => {
+  doc.descendants((node, pos) => {
     if (!isReviewable(node) || !node.marks.some(isMatch)) return;
 
     from ??= pos;
@@ -366,9 +363,9 @@ function findMarkedRange(
   return { from, to };
 }
 
-function findCommentRange(editor: Editor | null, commentId: string) {
+function findCommentRange(doc: ProseMirrorNode, commentId: string) {
   return findMarkedRange(
-    editor,
+    doc,
     (mark) =>
       mark.type.name === "commentRef" &&
       Array.isArray(mark.attrs.commentIds) &&
@@ -588,7 +585,7 @@ function getDocumentCriticChangeRailItems(
 
 function getCriticChangeRange(editor: Editor | null, changeId: string) {
   return findMarkedRange(
-    editor,
+    editor?.state.doc,
     (mark) =>
       mark.type.name === "criticChange" &&
       getSuggestionId(mark.attrs as CriticChangeAttrs) === changeId,
@@ -1348,7 +1345,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         commentIds.includes(id),
       )?.changeId;
       revealAnchor(id);
-      range = findCommentRange(currentEditor, id);
+      range = findCommentRange(currentEditor.state.doc, id);
       if (range) {
         // The dock shows the threads under the cursor. Moving it with a
         // command would also give the editor focus, a frame after the box.
@@ -1967,7 +1964,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       return;
     }
 
-    const range = findCommentRange(currentEditor, commentId);
+    const range = findCommentRange(currentEditor.state.doc, commentId);
     if (range) {
       currentEditor.commands.focus(undefined, { scrollIntoView: false });
       currentEditor.view.dispatch(
@@ -2069,9 +2066,17 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         : null;
     const openIds = [...commentDrafts.keys()].map(rename);
     const focusedId =
-      caret && merged.renamed.size > 0
-        ? openIds.find((id) => id === renameOrNull(selectedCommentId))
-        : undefined;
+      caret && selectedCommentId && commentDrafts.has(selectedCommentId)
+        ? rename(selectedCommentId)
+        : null;
+    // The phone dock follows the editor selection. Replacing a whole block
+    // can map that selection past the comment, even though its anchor survived.
+    const focusedRange = focusedId && findCommentRange(tr.doc, focusedId);
+    if (focusedRange) {
+      tr.setSelection(
+        TextSelection.create(tr.doc, focusedRange.from, focusedRange.to),
+      );
+    }
     const update = () => {
       mergedFileRef.current = { source, content: file.content };
       currentEditor.view.dispatch(tr);
@@ -2096,17 +2101,19 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     };
     // Text added above what the reviewer is reading would push it away.
     const scrollParent = getScrollParent(currentEditor.view.dom);
+    const anchor = selectedCommentId
+      ? findCommentRange(currentEditor.state.doc, selectedCommentId)?.from
+      : undefined;
     const place = getReadingPosition(
       currentEditor,
-      draftSuggestion?.ranges[0].from ??
-        (selectedCommentId
-          ? findCommentRange(currentEditor, selectedCommentId)?.from
-          : undefined),
+      draftSuggestion?.ranges[0].from ?? anchor,
     );
     flushSync(update);
     if (scrollParent && place) {
       const { top } = currentEditor.view.coordsAtPos(
-        tr.mapping.map(place.position),
+        focusedRange && place.position === anchor
+          ? focusedRange.from
+          : tr.mapping.map(place.position),
       );
       scrollParent.scrollTop += top - place.top;
     }
@@ -2127,22 +2134,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   };
   useImperativeHandle(mergerRef, () => ({
     merge: mergeFile,
-    getOwnEdits: (base, own) => {
-      const currentEditor = editorRef.current;
-      if (!currentEditor) return "";
-      const before = readReview(base, currentEditor);
-      const live = {
-        doc: currentEditor.state.doc,
-        comments: commentsRef.current,
-      };
-      return showsEdits(base, before, live, own)
-        ? getOwnEdits(
-            { ...before, markdown: base },
-            live,
-            createSourcePreservingSerializer(base, before.content),
-          )
-        : "";
-    },
     getUnsavedText: () => unsavedTextRef.current.text,
   }));
 
@@ -2205,7 +2196,8 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         };
       if (suggestionId)
         return getCriticChangeRange(currentEditor, suggestionId);
-      if (commentId) return findCommentRange(currentEditor, commentId);
+      if (commentId)
+        return findCommentRange(currentEditor.state.doc, commentId);
       return null;
     },
     [draftId, suggestionId, commentId],
@@ -2791,12 +2783,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   const getUnsavedEdits = useCallback(() => {
     const base = lastAcceptedMarkdownRef.current;
     const own = getMarkdown();
-    // Something can be all but invisible, like a comment that was deleted.
-    const edits =
-      mergerRef.current?.getOwnEdits(base, own) ||
-      getOwnMarkdown(base, own) ||
-      own;
-    return [edits, mergerRef.current?.getUnsavedText()]
+    return [getOwnMarkdown(base, own), mergerRef.current?.getUnsavedText()]
       .filter(Boolean)
       .join("\n\n");
   }, [getMarkdown]);

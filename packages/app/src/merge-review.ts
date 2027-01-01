@@ -1,4 +1,4 @@
-import type { JSONContent } from "@tiptap/core";
+import { getSchema } from "@tiptap/core";
 import {
   Fragment,
   type Mark,
@@ -7,16 +7,17 @@ import {
 import type { Transaction } from "@tiptap/pm/state";
 import { diffArrays } from "diff";
 import { nextId } from "../../rfm/src/ids";
-import { type CriticComment, getCommentDescendantIds } from "./critic-markup";
-import type { CriticChangeAttrs } from "./editor-extensions";
 import {
-  getDocumentCriticChanges,
-  getSuggestionId,
-  getUsedIds,
-} from "./suggestion-parts";
-
-/** Stands in for text where a comment or an empty paragraph has none. */
-const noText = /\u2060/g;
+  type CriticComment,
+  criticMarkdownToEditorState,
+  getCommentDescendantIds,
+} from "./critic-markup";
+import { createSourcePreservingSerializer } from "./source-preserving-markdown";
+import {
+  createEditorExtensions,
+  type CriticChangeAttrs,
+} from "./editor-extensions";
+import { getDocumentCriticChanges, getUsedIds } from "./suggestion-parts";
 
 /**
  * Takes in a file that changed on disk while the reviewer has comments or edits
@@ -208,6 +209,16 @@ function mapMarks(
   );
 }
 
+function filterCommentIds(doc: ProseMirrorNode, keep: (id: string) => boolean) {
+  return mapMarks(doc, (mark) => {
+    if (mark.type.name !== "commentRef") return mark;
+    const commentIds = (mark.attrs.commentIds as string[]).filter(keep);
+    return commentIds.length
+      ? mark.type.create({ ...mark.attrs, commentIds })
+      : null;
+  });
+}
+
 /** The review without the new comments whose box is still open. */
 export function withoutUnsubmitted(
   review: Pick<MergedReview, "doc" | "comments">,
@@ -217,15 +228,7 @@ export function withoutUnsubmitted(
     isOpen(id) && !review.comments.get(id)?.content;
   if (![...review.comments.keys()].some(isUnsubmitted)) return review;
   return {
-    doc: mapMarks(review.doc, (mark) => {
-      if (mark.type.name !== "commentRef") return mark;
-      const commentIds = (mark.attrs.commentIds as string[]).filter(
-        (id) => !isUnsubmitted(id),
-      );
-      return commentIds.length > 0
-        ? mark.type.create({ ...mark.attrs, commentIds })
-        : null;
-    }),
+    doc: filterCommentIds(review.doc, (id) => !isUnsubmitted(id)),
     comments: new Map(
       [...review.comments].filter(([id]) => !isUnsubmitted(id)),
     ),
@@ -932,75 +935,6 @@ function countIds(markdown: string) {
   return counts;
 }
 
-/**
- * What the reviewer wrote that the file doesn't have, for copying: the passages
- * that are different with their new suggestions accepted, as Markdown, and then
- * the text of their comments. Whatever neither of those covers is different in
- * the Markdown too, so nothing can be left out without a trace.
- */
-export function getOwnEdits(
-  base: ReviewDocument & { markdown: string },
-  ours: ReviewDocument,
-  serialize: (doc: JSONContent, comments: Map<string, CriticComment>) => string,
-): string {
-  const baseIds = getAllIds(base);
-  // One that only takes text out stays, as nothing else would show it.
-  const acceptedIds = new Set(
-    getDocumentCriticChanges(ours.doc)
-      .filter(
-        ({ changeId, kind }) => !baseIds.has(changeId) && kind !== "deletion",
-      )
-      .map(getSuggestionId),
-  );
-  const isAccepted = ({ type, attrs }: Mark) =>
-    type.name === "criticChange" &&
-    !baseIds.has(attrs.changeId) &&
-    acceptedIds.has(getSuggestionId(attrs as CriticChangeAttrs));
-  const withoutNew = (mark: Mark) => {
-    if (isAccepted(mark)) return null;
-    if (mark.type.name !== "commentRef") return mark;
-    const commentIds = (mark.attrs.commentIds as string[]).filter((id) =>
-      baseIds.has(id),
-    );
-    return commentIds.length > 0
-      ? mark.type.create({ ...mark.attrs, commentIds })
-      : null;
-  };
-  const isGone = (node: ProseMirrorNode) =>
-    node.marks.some(
-      (mark) =>
-        isAccepted(mark) &&
-        (mark.attrs.kind === "deletion" ||
-          mark.attrs.kind === "substitution-old"),
-    ) ||
-    (node.isText &&
-      !node.text?.replace(noText, "") &&
-      node.marks.some((mark) => !withoutNew(mark)));
-  const withoutGone = (node: ProseMirrorNode): ProseMirrorNode =>
-    node.isLeaf
-      ? node
-      : node.copy(
-          Fragment.fromArray(
-            node.children.filter((child) => !isGone(child)).map(withoutGone),
-          ),
-        );
-
-  const comments = new Map<string, CriticComment>();
-  const texts: string[] = [];
-  for (const [id, comment] of ours.comments) {
-    const before = base.comments.get(id);
-    if (before) comments.set(id, { ...comment, content: before.content });
-    if (comment.content !== before?.content) texts.push(comment.content);
-  }
-  const markdown = serialize(
-    mapMarks(withoutGone(ours.doc), withoutNew).toJSON(),
-    comments,
-  );
-  return [getOwnMarkdown(base.markdown, markdown), ...texts]
-    .filter((text) => text.trim())
-    .join("\n\n");
-}
-
 /** Passages, but with a code block in one piece even if it has blank lines. */
 function toCopiedPassages(markdown: string) {
   const passages: string[] = [];
@@ -1018,19 +952,116 @@ function toCopiedPassages(markdown: string) {
   return passages;
 }
 
-/** The same for the code view: the passages that aren't in the file. */
-export function getOwnMarkdown(base: string, ours: string): string {
-  const passages = toCopiedPassages(ours);
-  let position = 0;
-  const own: string[] = [];
-  for (const change of diffArrays(
-    toCopiedPassages(base).map((passage) => passage.trimEnd()),
-    passages.map((passage) => passage.trimEnd()),
-  )) {
-    if (change.removed) continue;
-    const end = position + change.value.length;
-    if (change.added) own.push(...passages.slice(position, end));
-    position = end;
+interface MarkdownChange {
+  /** Both positions refer to the starting file. */
+  offset: number;
+  line: number;
+  before: string;
+  after: string;
+}
+
+/** Keep separators as tokens so adding a paragraph at EOF doesn't replace the
+ * preceding one. Nothing is normalized, including the final line ending. */
+function copyTokens(markdown: string) {
+  return toCopiedPassages(markdown).flatMap((passage) => {
+    const body = passage.replace(/(?:\r?\n)+$/, "");
+    const breaks = passage.slice(body.length).match(/\r?\n/g) ?? [];
+    return body ? [body, ...breaks] : breaks;
+  });
+}
+
+export function getMarkdownChanges(
+  base: string,
+  ours: string,
+): MarkdownChange[] {
+  const changes: MarkdownChange[] = [];
+  let offset = 0;
+  let line = 1;
+  let open: MarkdownChange | undefined;
+  for (const part of diffArrays(copyTokens(base), copyTokens(ours))) {
+    const text = part.value.join("");
+    if (part.added || part.removed) {
+      if (!open) {
+        open = { offset, line, before: "", after: "" };
+        changes.push(open);
+      }
+      if (part.removed) open.before += text;
+      else open.after += text;
+    } else {
+      open = undefined;
+    }
+    if (!part.added) {
+      offset += text.length;
+      line += text.split("\n").length - 1;
+    }
   }
-  return own.join("").trim();
+  return changes;
+}
+
+/** Plain comment text is useful on its own. Only take that shortcut when
+ * adding the comments to the original accounts for the entire pending save. */
+function commentsOnly(base: string, ours: string): string | null {
+  if (!ours.includes("{>>") && !ours.includes("comments:")) return null;
+  const before = criticMarkdownToEditorState(base);
+  const after = criticMarkdownToEditorState(ours);
+  const texts: string[] = [];
+  for (const [id, comment] of after.comments) {
+    if (comment.content !== before.comments.get(id)?.content)
+      texts.push(comment.content);
+  }
+  if (!texts.length) return null;
+  for (const [id, comment] of before.comments) {
+    const next = after.comments.get(id);
+    if (!next || !isSame(comment, { ...next, content: comment.content }))
+      return null;
+  }
+
+  const schema = getSchema(createEditorExtensions(""));
+  const withoutAdded = filterCommentIds(schema.nodeFromJSON(after.doc), (id) =>
+    before.comments.has(id),
+  );
+  if (!withoutAdded.eq(schema.nodeFromJSON(before.doc))) return null;
+  // Check the source in both directions. A serializer may normalize a list
+  // marker while adding a comment to that same item.
+  const add = createSourcePreservingSerializer(base, before);
+  const undo = createSourcePreservingSerializer(ours, after);
+  if (
+    add(after.doc, after.comments) !== ours ||
+    undo(before.doc, before.comments) !== base
+  )
+    return null;
+  return texts.join("\n\n");
+}
+
+function formatChange({ line, before, after }: MarkdownChange) {
+  // A final paragraph can take its preceding blank line with it. Label
+  // the line with the words, and quote differences made of whitespace.
+  const leading = before.match(/^(?:\r?\n)+/)?.[0] ?? "";
+  const start = before.trim() ? line + leading.split("\n").length - 1 : line;
+  const whitespace = before.trim() === after.trim();
+  const show = (text: string) =>
+    whitespace || !text.trim() ? JSON.stringify(text) : text;
+  if (!after) return `Deleted (line ${start})\n${show(before)}`;
+  if (!before) {
+    const at = /^\r?\n/.test(after) ? "after line" : "line";
+    return `Added (${at} ${line})\n${show(after)}`;
+  }
+  return `Before (line ${start})\n${show(before)}\n\nAfter\n${show(after)}`;
+}
+
+export function getOwnMarkdown(base: string, ours: string): string {
+  if (base === ours) return "";
+  try {
+    const comments = commentsOnly(base, ours);
+    if (comments) return comments;
+  } catch {
+    // A partial edit in code view needn't parse to be copied.
+  }
+  let copy = "";
+  for (const change of getMarkdownChanges(base, ours)) {
+    if (copy && !copy.endsWith("\n\n"))
+      copy += copy.endsWith("\n") ? "\n" : "\n\n";
+    copy += formatChange(change);
+  }
+  return copy;
 }

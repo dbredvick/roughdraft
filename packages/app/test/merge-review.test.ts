@@ -1,10 +1,13 @@
+import fs from "node:fs";
+import path from "node:path";
 import { getSchema } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { criticMarkdownToEditorState } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
 import {
-  getOwnEdits,
+  getMarkdownChanges,
+  getOwnMarkdown,
   mergeMarkdown,
   mergeReview,
   updateDocument,
@@ -248,15 +251,62 @@ describe("merging a changed file into a review", () => {
 describe("copying what the file doesn't have", () => {
   const plan =
     "# Plan\n\nRead [the notes](https://old.test).\n\n![Chart](old.png)\n\n## Rollout\n\n```js\nship();\n\nrest();\n```\n\nShip on Friday.\n\nTell the team.\n";
-  const copy = (own: string, base = plan) =>
-    getOwnEdits(
-      { ...read(base), markdown: base },
-      read(own),
-      createSourcePreservingSerializer(base, criticMarkdownToEditorState(base)),
+  const copy = (own: string, base = plan) => getOwnMarkdown(base, own);
+
+  it("rebuilds the exact draft from the changes to each repository Markdown file", () => {
+    const root = path.resolve(import.meta.dirname, "../../..");
+    const files = fs.globSync(
+      ["*.md", "docs/**/*.md", "packages/**/*.md", ".codex/skills/**/*.md"],
+      {
+        cwd: root,
+        exclude: (name) =>
+          /^(node_modules|dist|test-results)$/.test(path.basename(name)),
+      },
     );
+    expect(files).toContain("README.md");
+    const edits = {
+      delete: (text: string) => text.replace(/^[\s\S]*?\n\n/, ""),
+      move: (text: string) =>
+        text.replace(/^([\s\S]*?)\n\n([\s\S]*)$/, "$2\n\n$1"),
+      join: (text: string) => text.replace("\n\n", " "),
+      split: (text: string) => text.replace(/(\S) (\S)/, "$1\n\n$2"),
+      replace: (text: string) => text.replace(/\S+(\s*)$/, "Monday.$1"),
+    };
+    const together = (text: string) =>
+      Object.values(edits).reduce((draft, edit) => edit(draft), text);
+    for (const file of files) {
+      const base = fs.readFileSync(path.join(root, file), "utf8");
+      for (const [name, edit] of Object.entries({ ...edits, together })) {
+        const draft = edit(base);
+        const changes = getMarkdownChanges(base, draft);
+        let rebuilt = base;
+        for (const { offset, before, after } of changes.reverse()) {
+          const end = offset + before.length;
+          expect(rebuilt.slice(offset, end), `${file} (${name})`).toBe(before);
+          rebuilt = rebuilt.slice(0, offset) + after + rebuilt.slice(end);
+        }
+        expect(rebuilt, `${file} (${name})`).toBe(draft);
+      }
+    }
+  });
+
+  it("distinguishes additions, deletions and changes to repeated passages", () => {
+    expect(copy("New.\n\nSame.\n", "Same.\n")).toBe("Added (line 1)\nNew.\n\n");
+    expect(copy("", "Gone.\n")).toBe("Deleted (line 1)\nGone.\n");
+    expect(copy("One.\n", "One.\n\nGone.\n")).toContain("Deleted (line 3)");
+    expect(copy("Same.\n\nNow.\n", "Same.\n\nSame.\n")).toBe(
+      "Before (line 3)\nSame.\n\nAfter\nNow.",
+    );
+    expect(copy("Same.\r\n", "Same.\n")).toContain('"\\r\\n"');
+  });
 
   it.each([
-    ["a link's address", "https://old.test", "https://new.test", null],
+    [
+      "a link's address",
+      "https://old.test",
+      "https://new.test",
+      "Read [the notes](https://new.test).",
+    ],
     ["an image's address", "old.png", "new.png", "![Chart](new.png)"],
     ["a heading's level", "## Rollout", "### Rollout", "### Rollout"],
     [
@@ -266,16 +316,20 @@ describe("copying what the file doesn't have", () => {
       "```ts\nship();\n\nrest();\n```",
     ],
     ["bold", "Friday", "**Friday**", "Ship on **Friday**."],
-  ])("copies %s, alone and beside other edits", (_name, from, to, line) => {
-    const expected = line ?? "Read [the notes](https://new.test).";
+  ])("copies %s, alone and beside other edits", (_name, from, to, expected) => {
     const own = plan.replace(from, to);
-    expect(copy(own)).toBe(expected);
-    expect(copy(own.replace("the team", "everyone"))).toBe(
-      `${expected}\n\nTell everyone.`,
+    const before = expected.replace(to, from);
+    const alone = copy(own);
+    expect(alone).toContain(before);
+    expect(alone).toContain(expected);
+    const edited = copy(own.replace("the team", "everyone"));
+    expect(edited).toContain(alone);
+    expect(edited).toContain("Tell everyone.");
+    const commented = copy(
+      own.replace("team", comment("team", "All of it?", "c1")),
     );
-    expect(copy(own.replace("team", comment("team", "All of it?", "c1")))).toBe(
-      `${expected}\n\nAll of it?`,
-    );
+    expect(commented).toContain(alone);
+    expect(commented).toContain("All of it?");
   });
 
   it("copies a new comment or reply as its text", () => {
@@ -288,27 +342,38 @@ describe("copying what the file doesn't have", () => {
     expect(copy(own.replace("All of it?", "Who?"), own)).toBe("Who?");
   });
 
-  it("copies suggestions as the text they lead to", () => {
+  it("keeps a source-only edit alongside a submitted comment", () => {
+    const base = "- One\n\nShip Friday.\n";
+    const draft = `* One\n\nShip ${comment("Friday", "Why?", "c1")}.\n`;
+    const copied = copy(draft, base);
+    expect(copied).toContain("- One");
+    expect(copied).toContain("* One");
+    expect(copied).toContain("Why?");
+  });
+
+  it("keeps the original words and the full suggested edits", () => {
     const own = plan
       .replace("team", `{~~team~>**whole** company~~}${meta("s1")}`)
       .replace(
         "Friday.",
         `Friday.{++ Or [later](https://new.test).++}${meta("s2")}`,
       );
-    expect(copy(own)).toBe(
-      "Ship on Friday. Or [later](https://new.test).\n\nTell the **whole** company.",
-    );
+    const copied = copy(own);
+    expect(copied).toContain("Ship on Friday.");
+    expect(copied).toContain("Tell the team.");
+    expect(copied).toContain("{++ Or [later](https://new.test).++}");
+    expect(copied).toContain("{~~team~>**whole** company~~}");
   });
 
   it("shows what's struck out, and what was decided about it", () => {
     const own = plan
       .replace(" on Friday", `{-- on Friday--}${meta("s1")}`)
       .replace("team", comment("team", "All of it?", "c1"));
-    expect(copy(own)).toContain("{--on Friday--}");
+    expect(copy(own)).toContain("{-- on Friday--}");
     expect(copy(own)).toContain("All of it?");
-    expect(copy(plan.replace("the team", "everyone"), own)).toBe(
-      "Ship on Friday.\n\nTell everyone.",
-    );
+    const decided = copy(plan.replace("the team", "everyone"), own);
+    expect(decided).toContain("Ship on Friday.");
+    expect(decided).toContain("Tell everyone.");
   });
 });
 
