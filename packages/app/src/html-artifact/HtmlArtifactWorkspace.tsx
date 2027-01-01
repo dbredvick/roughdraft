@@ -17,9 +17,11 @@ import {
   buildReviewHandoffCopyMessage,
   ReviewHandoffControl,
   ReviewNotReadyError,
+  unfinishedTextError,
   writePlainTextToClipboard,
 } from "../ReviewHandoffControl";
 import type { CompleteReviewOptions, StorageBackend } from "../storage";
+import type { UnfinishedText } from "../unsaved-text";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactFrame, type CommentDraft } from "./ArtifactFrame";
 import { ArtifactRoundChanges } from "./ArtifactRoundChanges";
@@ -164,18 +166,20 @@ export function HtmlArtifactWorkspace({
   const [draftBody, setDraftBody] = useState("");
   const draftBodyRef = useRef("");
   draftBodyRef.current = draftBody;
-  // Threads with a reply that's being written.
-  const replyDraftsRef = useRef(new Set<string>());
+  const [replyDrafts, setReplyDrafts] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   const handleReplyDraftChange = useCallback(
-    (threadId: string, hasText: boolean) => {
-      if (hasText) replyDraftsRef.current.add(threadId);
-      else replyDraftsRef.current.delete(threadId);
-    },
+    (threadId: string, text: string | null) =>
+      setReplyDrafts((current) => {
+        const next = new Map(current);
+        if (text === null) next.delete(threadId);
+        else next.set(threadId, text);
+        return next;
+      }),
     [],
   );
-  const hasUnsavedTextRef = useRef((): boolean => false);
-  hasUnsavedTextRef.current = () =>
-    replyDraftsRef.current.size > 0 || (!!draft && !!draftBody.trim());
+  const [replyFocusKey, setReplyFocusKey] = useState(0);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
   // The page's id-carrying parts as the frame sees them now, compared with
@@ -670,7 +674,10 @@ export function HtmlArtifactWorkspace({
         if (pendingSelection && !draft) commentOnSelection();
         else setCommenting((current) => !current);
       } else if (event.key === "Escape") {
-        if (draft) setDraft(null);
+        // As when the artifact sends it: what was typed is kept.
+        if (draft && draftBodyRef.current.trim())
+          setDraftNudge((count) => count + 1);
+        else if (draft) setDraft(null);
         else setCommenting(false);
       }
     };
@@ -681,7 +688,7 @@ export function HtmlArtifactWorkspace({
   const handleSelectThread = useCallback((threadId: string) => {
     setSelectedThreadId(threadId);
     setHighlightedPartId(null);
-    setDraft(null);
+    if (!draftBodyRef.current.trim()) setDraft(null);
     postToFrame(frameRef.current, { type: "reveal", id: threadId });
   }, []);
 
@@ -693,6 +700,48 @@ export function HtmlArtifactWorkspace({
     },
     [handleSelectThread, isWide],
   );
+
+  // A reply to a thread that's gone has nowhere to go.
+  const unsentReplies = threads.filter((thread) =>
+    replyDrafts.get(thread.id)?.trim(),
+  );
+  const unsentReply =
+    unsentReplies.find((thread) => thread.id === selectedThreadId) ??
+    unsentReplies[0];
+  const isWritingComment = !!draft && !!draftBody.trim();
+  const unsavedText: UnfinishedText | null = isWritingComment
+    ? {
+        kind: "comment",
+        reveal: () => {
+          setRailSheetOpen(false);
+          setDraftNudge((count) => count + 1);
+          postToFrame(frameRef.current, {
+            type: "reveal",
+            id: DRAFT_TRACKING_ID,
+          });
+        },
+      }
+    : unsentReply
+      ? {
+          kind: "reply",
+          reveal: () => {
+            handleSelectPin(unsentReply.id);
+            setReplyFocusKey((count) => count + 1);
+          },
+        }
+      : null;
+  const unsavedTextRef = useRef(unsavedText);
+  unsavedTextRef.current = unsavedText;
+  const hasUnsavedText = unsavedText !== null;
+  useEffect(() => {
+    if (!hasUnsavedText) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedText]);
 
   // The page as the reviewer sees it right now, straight from the frame.
   const requestSnapshot = useCallback((): Promise<ArtifactSnapshot | null> => {
@@ -716,11 +765,8 @@ export function HtmlArtifactWorkspace({
   const handleCompleteReview = useCallback(
     async (options?: CompleteReviewOptions) => {
       if (!backend.completeReview) return { delivered: false };
-      if (hasUnsavedTextRef.current()) {
-        throw new ReviewNotReadyError(
-          "You’re still writing a comment. Finish or discard it, then send your review.",
-        );
-      }
+      if (unsavedTextRef.current)
+        throw unfinishedTextError(unsavedTextRef.current);
       const shownVersion = snapshotRef.current?.version;
       // Ending the round saves what the page looked like, so the next round
       // can show what the agent changed.
@@ -774,9 +820,21 @@ export function HtmlArtifactWorkspace({
       selectedThreadId={selectedThreadId}
       onSelectThread={handleSelectThread}
       onHoverThread={setHoveredThreadId}
+      replyDrafts={replyDrafts}
       onReplyDraftChange={handleReplyDraftChange}
+      replyFocusKey={replyFocusKey}
       onReply={(threadId, body) =>
-        runAction(() => client.reply(threadId, body))
+        runAction(async () => {
+          const result = await client.reply(threadId, body);
+          // Anything typed while it was being sent is still to send.
+          setReplyDrafts((current) => {
+            if (current.get(threadId)?.trim() !== body) return current;
+            const next = new Map(current);
+            next.delete(threadId);
+            return next;
+          });
+          return result;
+        })
       }
       onSetResolved={(threadId, resolved) =>
         runAction(() => client.setResolved(threadId, resolved))

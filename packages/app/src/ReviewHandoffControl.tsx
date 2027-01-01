@@ -15,6 +15,7 @@ import type {
   CompleteReviewResult,
   StorageBackend,
 } from "./storage";
+import type { UnfinishedText } from "./unsaved-text";
 
 // The Done Reviewing control: the split button that tells a watching agent the
 // reviewer is finished, with an optional overall comment, and the status
@@ -59,7 +60,22 @@ const reviewCompleteTitles = [
 type ReviewCompleteTitle = (typeof reviewCompleteTitles)[number];
 
 /** Something the reviewer has to do before their review can go. */
-export class ReviewNotReadyError extends Error {}
+export class ReviewNotReadyError extends Error {
+  constructor(
+    message: string,
+    /** What they still have to finish, if that's the reason. */
+    readonly unfinishedText?: UnfinishedText,
+  ) {
+    super(message);
+  }
+}
+
+export function unfinishedTextError(unfinishedText: UnfinishedText) {
+  return new ReviewNotReadyError(
+    `You’re still writing a ${unfinishedText.kind}. Finish or discard it, then send your review.`,
+    unfinishedText,
+  );
+}
 
 export function buildReviewHandoffCopyMessage(documentPath: string) {
   return `I am done reviewing this file: ${documentPath}`;
@@ -175,7 +191,9 @@ export function ReviewHandoffControl({
   const [overallComment, setOverallComment] = useState("");
   const [commentSaved, setCommentSaved] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
-  const [notReady, setNotReady] = useState(false);
+  const [notReady, setNotReady] = useState<ReviewNotReadyError | null>(null);
+  // Going back to a box puts the cursor there, so closing mustn't take it.
+  const wentToTextRef = useRef(false);
   const sawNoWatcherAfterNotifiedRef = useRef(false);
   const handoffCountRef = useRef(0);
 
@@ -261,6 +279,7 @@ export function ReviewHandoffControl({
       }
 
       setReviewHandoffState("notifying");
+      wentToTextRef.current = false;
       try {
         const result = await onCompleteReview(options);
         handoffCountRef.current += 1;
@@ -280,7 +299,7 @@ export function ReviewHandoffControl({
       } catch (error) {
         const isNotReady = error instanceof ReviewNotReadyError;
         if (!isNotReady) console.error("Failed to complete review:", error);
-        setNotReady(isNotReady);
+        setNotReady(isNotReady ? error : null);
         setHandoffError(error instanceof Error ? error.message : null);
         setReviewHandoffState("error");
         setReviewHandoffPopoverOpen(true);
@@ -368,6 +387,7 @@ export function ReviewHandoffControl({
       open={reviewHandoffPopoverOpen}
       onOpenChange={(open) => {
         setReviewHandoffPopoverOpen(open);
+        if (open) wentToTextRef.current = false;
         // Closing the message is enough to try again.
         if (!open && reviewHandoffState === "error") {
           setReviewHandoffState("idle");
@@ -437,6 +457,7 @@ export function ReviewHandoffControl({
       </div>
       <PopoverContent
         className={showsRobots ? "pt-0" : undefined}
+        finalFocus={() => !wentToTextRef.current}
         aria-label={
           reviewHandoffState === "idle"
             ? "Review handoff comment"
@@ -527,9 +548,14 @@ export function ReviewHandoffControl({
                         onClick={() => {
                           setReviewHandoffPopoverOpen(false);
                           setReviewHandoffState("idle");
+                          if (!notReady?.unfinishedText) return;
+                          wentToTextRef.current = true;
+                          notReady.unfinishedText.reveal();
                         }}
                       >
-                        Back to review
+                        {notReady?.unfinishedText
+                          ? `Back to your ${notReady.unfinishedText.kind}`
+                          : "Back to review"}
                       </Button>
                     ) : null}
                   </>

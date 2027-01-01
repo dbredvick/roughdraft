@@ -131,16 +131,15 @@ export function WholeDocumentLabel({ className }: { className?: string }) {
   );
 }
 
-/** Whether any of these comments has text in its box that isn't saved. */
-export function hasUnsavedCommentText(
+/** The comments with text in their box that isn't saved. */
+export function getUnsavedComments(
   comments: Iterable<CriticComment>,
   commentDrafts: ReadonlyMap<string, string>,
 ) {
-  for (const { id, content } of comments) {
+  return [...comments].filter(({ id, content }) => {
     const text = commentDrafts.get(id);
-    if (text?.trim() && text !== content) return true;
-  }
-  return false;
+    return !!text?.trim() && text !== content;
+  });
 }
 
 export function CommentEditorList({

@@ -11,7 +11,13 @@ import {
   Trash2,
   User,
 } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
@@ -43,8 +49,13 @@ interface ArtifactCommentRailProps {
   selectedThreadId: string | null;
   onSelectThread: (threadId: string) => void;
   onHoverThread: (threadId: string | null) => void;
-  /** Whether a thread holds a reply that hasn't been sent. */
-  onReplyDraftChange: (threadId: string, hasText: boolean) => void;
+  /** Replies being written, by thread. Kept by the workspace, because the rail
+   * goes away with its sheet and with the window's width. */
+  replyDrafts: ReadonlyMap<string, string>;
+  /** Null when it's no longer being written. */
+  onReplyDraftChange: (threadId: string, text: string | null) => void;
+  /** Bumped to put the cursor in the selected thread's reply. */
+  replyFocusKey: number;
   onReply: (threadId: string, body: string) => Promise<void>;
   onSetResolved: (threadId: string, resolved: boolean) => Promise<void>;
   onDelete: (threadId: string) => Promise<void>;
@@ -72,7 +83,9 @@ export function ArtifactCommentRail({
   selectedThreadId,
   onSelectThread,
   onHoverThread,
+  replyDrafts,
   onReplyDraftChange,
+  replyFocusKey,
   onReply,
   onSetResolved,
   onDelete,
@@ -86,7 +99,7 @@ export function ArtifactCommentRail({
   currentParts,
   readOnly,
 }: ArtifactCommentRailProps) {
-  const [showResolved, setShowResolved] = useState(false);
+  const [resolvedOpen, setResolvedOpen] = useState(false);
   const roundThreads = threads.filter((thread) => roundStatuses.has(thread.id));
   const otherOpen = threads.filter(
     (thread) => thread.status === "open" && !roundStatuses.has(thread.id),
@@ -94,6 +107,9 @@ export function ArtifactCommentRail({
   const otherResolved = threads.filter(
     (thread) => thread.status === "resolved" && !roundStatuses.has(thread.id),
   );
+  // Folding a half-written reply away would look like losing it.
+  const showResolved =
+    resolvedOpen || otherResolved.some((thread) => replyDrafts.has(thread.id));
   const previous = new Map(lastReview?.parts?.map((part) => [part.id, part]));
   const current = new Map(currentParts?.map((part) => [part.id, part]));
   const moved = new Set(partChanges?.moved.map((part) => part.id));
@@ -171,7 +187,9 @@ export function ArtifactCommentRail({
         selected={thread.id === selectedThreadId}
         onSelect={() => onSelectThread(thread.id)}
         onHover={(hovering) => onHoverThread(hovering ? thread.id : null)}
-        onReplyDraftChange={onReplyDraftChange}
+        replyDraft={replyDrafts.get(thread.id)}
+        onReplyChange={(text) => onReplyDraftChange(thread.id, text)}
+        focusKey={thread.id === selectedThreadId ? replyFocusKey : 0}
         onReply={(body) => onReply(thread.id, body)}
         onSetResolved={(resolved) => onSetResolved(thread.id, resolved)}
         onDelete={() => onDelete(thread.id)}
@@ -214,7 +232,7 @@ export function ArtifactCommentRail({
             data-testid="html-artifact-resolved-toggle"
             aria-expanded={showResolved}
             className="flex items-center gap-1 px-1 text-[0.75rem] font-medium text-stone-400 hover:text-stone-600 dark:text-slate-500 dark:hover:text-slate-300"
-            onClick={() => setShowResolved((current) => !current)}
+            onClick={() => setResolvedOpen(!showResolved)}
           >
             <ChevronRight
               className={cn(
@@ -253,7 +271,9 @@ function ThreadCard({
   selected,
   onSelect,
   onHover,
-  onReplyDraftChange,
+  replyDraft,
+  onReplyChange,
+  focusKey,
   onReply,
   onSetResolved,
   onDelete,
@@ -279,20 +299,29 @@ function ThreadCard({
   selected: boolean;
   onSelect: () => void;
   onHover: (hovering: boolean) => void;
-  onReplyDraftChange: (threadId: string, hasText: boolean) => void;
+  /** Undefined unless a reply is being written. */
+  replyDraft: string | undefined;
+  onReplyChange: (text: string | null) => void;
+  /** Puts the cursor in the reply when it changes to anything but 0. */
+  focusKey: number;
   onReply: (body: string) => Promise<void>;
   onSetResolved: (resolved: boolean) => Promise<void>;
   onDelete: () => Promise<void>;
 }) {
-  const [reply, setReply] = useState("");
   const [busy, setBusy] = useState(false);
   const resolved = thread.status === "resolved";
 
+  const reply = replyDraft ?? "";
   const hasReplyText = !!reply.trim();
-  useEffect(() => {
-    onReplyDraftChange(thread.id, hasReplyText);
-    return () => onReplyDraftChange(thread.id, false);
-  }, [hasReplyText, onReplyDraftChange, thread.id]);
+  // Also while it's empty for a moment, so the box stays put for a new start.
+  const isReplying = replyDraft !== undefined;
+  const replyRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const input = replyRef.current;
+    if (!focusKey || !input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, [focusKey]);
 
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -311,7 +340,6 @@ function ThreadCard({
       const body = reply.trim();
       if (!body) return;
       await onReply(body);
-      setReply("");
     });
 
   const handleReplyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -456,17 +484,21 @@ function ThreadCard({
           ) : null}
         </div>
       ) : null}
-      {selected && !readOnly ? (
+      {(selected || isReplying) && !readOnly ? (
         <div className="mt-2.5" onClick={(event) => event.stopPropagation()}>
-          {resolved ? null : (
+          {resolved && !isReplying ? null : (
             <Textarea
+              ref={replyRef}
               data-testid={`html-artifact-thread-${thread.id}-reply-input`}
               value={reply}
               rows={1}
               maxLength={4000}
               placeholder="Reply"
               className="min-h-10 resize-none px-2.5 py-2 text-[13px] leading-5 shadow-none md:text-[13px]"
-              onChange={(event) => setReply(event.currentTarget.value)}
+              onChange={(event) => onReplyChange(event.currentTarget.value)}
+              onBlur={() => {
+                if (!hasReplyText) onReplyChange(null);
+              }}
               onKeyDown={handleReplyKeyDown}
             />
           )}
@@ -508,6 +540,18 @@ function ThreadCard({
                 </Button>
               </>
             )}
+            {hasReplyText ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid={`html-artifact-thread-${thread.id}-reply-discard`}
+                disabled={busy}
+                onClick={() => onReplyChange(null)}
+              >
+                Discard
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="ghost"

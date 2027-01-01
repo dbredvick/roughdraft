@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { CommentEditorList, hasUnsavedCommentText } from "./CommentEditorList";
+import { CommentEditorList, getUnsavedComments } from "./CommentEditorList";
 import { type CriticComment, flattenCommentThreads } from "./critic-markup";
 import {
   buildCommentThreadRailItems,
@@ -363,10 +363,8 @@ export function DocumentReviewRail({
             // Folding a half-written comment would look like losing it.
             const isExpanded =
               isSelected ||
-              hasUnsavedCommentText(
-                layout.thread.visibleComments,
-                commentDrafts,
-              );
+              getUnsavedComments(layout.thread.visibleComments, commentDrafts)
+                .length > 0;
             const primaryCommentId =
               getPreferredCommentId(
                 layout.thread.commentIds,

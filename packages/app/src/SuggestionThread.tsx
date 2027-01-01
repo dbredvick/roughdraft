@@ -333,7 +333,9 @@ export function DraftSuggestionEditor({
   // In the same step as the click that started it, so the first letters typed
   // don't land in the document. A copy that isn't on screen can't take focus.
   useLayoutEffect(() => {
-    textareaRef.current?.focus({ preventScroll: true });
+    const textarea = textareaRef.current;
+    textarea?.focus({ preventScroll: true });
+    textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
   }, []);
 
   return (

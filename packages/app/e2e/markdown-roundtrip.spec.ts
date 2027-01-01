@@ -42,6 +42,49 @@ test.describe("markdown round-trips", () => {
     removeMarkdownProject(projectDir);
   });
 
+  for (const kind of ["comment", "reply", "suggestion"]) {
+    test(`asks for a half-written ${kind} to be finished before showing the source @smoke`, async ({
+      page,
+    }) => {
+      const filePath = writeProjectFile(
+        projectDir,
+        `switch-${kind}.md`,
+        "# Plan\n\n{==Ship it==}{>>Too soon?<<}{#c1} on Friday.\n",
+      );
+      await openMarkdownFile(page, filePath);
+      const rail = page.getByTestId("document-review-rail");
+      if (kind === "reply") {
+        await richTextEditor(page).getByText("Ship it").click();
+        await rail.getByTestId("comment-rail-c1-action-reply").click();
+      } else {
+        const { x, y } = await selectRichText(page, "Friday");
+        await page.mouse.click(x, y, { button: "right" });
+        await page
+          .getByTestId(
+            `editor-context-menu-action-${kind === "comment" ? "add-comment" : "suggest-replacement"}`,
+          )
+          .click();
+      }
+      const box = rail.getByRole("textbox");
+      await box.fill("Monday");
+
+      const toggle = page.getByTestId("document-editor-view-toggle");
+      await toggle.click();
+      const notice = page.getByTestId("view-switch-blocked");
+      await expect(notice).toContainText(`Finish your ${kind} first`);
+      await expect(codeEditor(page)).toHaveCount(0);
+      await page.getByTestId("view-switch-blocked-back").click();
+      await expect(notice).toHaveCount(0);
+      await expect(box).toBeFocused();
+      await expect(box).toHaveValue("Monday");
+
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await expect(box).toHaveCount(0);
+      await toggle.click();
+      await expect(codeEditor(page)).toContainText("Monday");
+    });
+  }
+
   test("toggles rich text and code mode without rewriting literal CriticMarkup @smoke", async ({
     page,
   }) => {

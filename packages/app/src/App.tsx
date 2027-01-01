@@ -65,6 +65,7 @@ import {
   type StorageBackend,
 } from "./storage";
 import { UpdateNotice } from "./UpdateNotice";
+import type { UnsavedText } from "./unsaved-text";
 import { fetchUpdateStatus, type UpdateStatus } from "./update-status";
 
 export type DocumentDiskChangeState =
@@ -1764,9 +1765,12 @@ export function App() {
     documentDirtyRef.current = isDirty;
   }, []);
 
-  const handleUnsavedTextChange = useCallback((hasUnsavedText: boolean) => {
-    hasUnsavedTextRef.current = hasUnsavedText;
-  }, []);
+  const handleUnsavedTextChange = useCallback(
+    (unsavedText: UnsavedText | null) => {
+      hasUnsavedTextRef.current = unsavedText !== null;
+    },
+    [],
+  );
 
   const handleDocumentSaveStateChange = useCallback(
     (state: DocumentSaveState) => {

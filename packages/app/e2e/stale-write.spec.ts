@@ -13,6 +13,7 @@ import {
   readProjectFile,
   removeMarkdownProject,
   richTextEditor,
+  selectRichText,
   writeProjectFile,
 } from "./helpers";
 
@@ -185,6 +186,51 @@ test.describe("stale writes", () => {
       await expect
         .poll(() => readProjectFile(projectDir, name))
         .toContain("Not before Monday.");
+    });
+  }
+
+  for (const width of [1280, 390]) {
+    test(`offers a half-written comment back before reloading at ${width}px`, async ({
+      page,
+      context,
+    }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await page.setViewportSize({ width, height: 844 });
+      const name = `reload-${width}.md`;
+      const plan = (day: string) => `# Plan\n\nShip it on ${day}.\n`;
+      const filePath = writeProjectFile(projectDir, name, plan("Friday"));
+      await openMarkdownFile(page, filePath);
+      await selectRichText(page, "Friday");
+      await page.getByTestId("selection-menu-action-comment").click();
+      const box = page
+        .getByTestId(
+          width === 390 ? "document-comment-fallback" : "document-review-rail",
+        )
+        .getByRole("textbox");
+      await box.fill("Not before Monday.");
+
+      fs.writeFileSync(filePath, plan("Tuesday"));
+      const notice = fileConflictNotice(page);
+      await expect(notice).toContainText("the comment you’re writing");
+      await expect(notice.getByRole("button").first()).toHaveText(
+        "Back to your comment",
+      );
+      await notice.getByTestId("file-conflict-action-copy").click();
+      await expect(notice).toContainText("Copied");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        "Not before Monday.",
+      );
+      await notice.getByTestId("file-conflict-action-back").click();
+      await expect(box).toBeFocused();
+      await expect(box).toBeInViewport({ ratio: 1 });
+      await expect(box).toHaveValue("Not before Monday.");
+
+      const reload = notice.getByTestId("file-conflict-action-reload");
+      await expect(reload).toHaveText("Discard and reload");
+      await reload.click();
+      await expect(notice).toHaveCount(0);
+      await expect(box).toHaveCount(0);
+      await expect(richTextEditor(page)).toContainText("Tuesday");
     });
   }
 

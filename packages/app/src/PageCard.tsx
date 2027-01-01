@@ -7,9 +7,10 @@ import { TextSelection } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { CommentDock } from "./CommentDock";
-import { CommentEditorList, hasUnsavedCommentText } from "./CommentEditorList";
+import { CommentEditorList, getUnsavedComments } from "./CommentEditorList";
 import {
   type CommentInCode,
   findCommentsInCode,
@@ -47,7 +48,7 @@ import {
   selectsText,
   touchesCode,
 } from "./editor-extensions";
-import { keepInPlace } from "./lib/keep-in-place";
+import { getScrollParent, keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
@@ -84,6 +85,7 @@ import {
   getUsedIds,
 } from "./suggestion-parts";
 import { useCommentAnchorLayout } from "./useCommentAnchorLayout";
+import type { UnsavedText } from "./unsaved-text";
 import { useReviewLayoutShiftAnimation } from "./useReviewLayoutShiftAnimation";
 
 export type DocumentSaveState = "saved" | "unsaved" | "saving" | "error";
@@ -116,7 +118,7 @@ interface PageCardProps {
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
   onDirtyStateChange?: (isDirty: boolean) => void;
   /** Whether a comment or suggestion box holds text that isn't saved. */
-  onUnsavedTextChange?: (hasUnsavedText: boolean) => void;
+  onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
   onPauseAutosave?: () => void;
@@ -139,7 +141,7 @@ interface PageCardEditorSurfaceProps {
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
   onDirtyStateChange?: (isDirty: boolean) => void;
   /** Whether a comment or suggestion box holds text that isn't saved. */
-  onUnsavedTextChange?: (hasUnsavedText: boolean) => void;
+  onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
   onLocalContentChange?: (markdown: string) => void;
   onSaveControllerChange?: (controller: DocumentSaveController | null) => void;
   onPauseAutosave?: () => void;
@@ -159,7 +161,7 @@ interface RichTextEditorSurfaceProps {
   backend: StorageBackend;
   onEditorReady?: (editor: Editor | null) => void;
   onCommentRailPresenceChange?: (hasCommentRailSpace: boolean) => void;
-  onUnsavedTextChange?: (hasUnsavedText: boolean) => void;
+  onUnsavedTextChange?: (unsavedText: UnsavedText | null) => void;
   commentsInCode: CommentInCode[];
   showCommentsInCode: boolean;
   onMoveCommentOutOfCode: (commentId: string) => void;
@@ -545,6 +547,25 @@ function getCriticChangeRange(editor: Editor | null, changeId: string) {
       mark.type.name === "criticChange" &&
       getSuggestionId(mark.attrs as CriticChangeAttrs) === changeId,
   );
+}
+
+/** Scrolls to this text, unless the reader can see it past the focused box. */
+function scrollIntoReach(
+  editor: Editor,
+  { from, to }: { from: number; to: number },
+) {
+  const scrollParent = getScrollParent(editor.view.dom);
+  if (!scrollParent) return;
+  const { top, bottom } = scrollParent.getBoundingClientRect();
+  const textTop = editor.view.coordsAtPos(from).top;
+  const textBottom = editor.view.coordsAtPos(to, -1).bottom;
+  const box = document.activeElement?.getBoundingClientRect();
+  // The dock's box is over the page, where the rail's is next to it.
+  const isOverText =
+    box && box.left < editor.view.dom.getBoundingClientRect().right;
+  const clearTo = isOverText ? box.top : bottom;
+  if (textTop >= top && textBottom <= clearTo) return;
+  scrollParent.scrollTop += textTop - top - (bottom - top) / 3;
 }
 
 /**
@@ -1209,15 +1230,87 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     });
   }, [comments]);
 
-  const hasUnsavedText =
-    !!draftSuggestion?.text.trim() ||
-    hasUnsavedCommentText(comments.values(), commentDrafts);
-  const hasUnsavedTextRef = useRef(hasUnsavedText);
-  hasUnsavedTextRef.current = hasUnsavedText;
+  const revealAnchor = useCallback((id: string) => {
+    const currentEditor = editorRef.current;
+    const anchor =
+      findCommentAnchorElement(currentEditor, id) ??
+      findCriticChangeElement(currentEditor, id);
+    if (anchor) revealInDetails(anchor);
+  }, []);
+
+  const unsavedSuggestion = draftSuggestion?.text.trim()
+    ? draftSuggestion.text
+    : null;
+  const unsavedComments = getUnsavedComments(comments.values(), commentDrafts);
+  // The one the reviewer was last in, if there are several.
+  const unsavedComment =
+    unsavedComments.find(({ id }) => id === selectedCommentId) ??
+    unsavedComments[0];
+  const unsavedKind = unsavedSuggestion
+    ? "suggestion"
+    : unsavedComment
+      ? unsavedComment.parentCommentId
+        ? "reply"
+        : "comment"
+      : null;
+  const revealUnsavedText = () => {
+    const currentEditor = editorRef.current;
+    if (!currentEditor) return;
+
+    let range: { from: number; to: number } | null = null;
+    flushSync(() => {
+      if (draftSuggestion && unsavedSuggestion) {
+        range = draftSuggestion.ranges[0];
+        // Starting its box again puts the cursor in it.
+        setDraftSuggestion({ ...draftSuggestion, startedAt: Date.now() });
+        return;
+      }
+      if (!unsavedComment) return;
+
+      const { id } = unsavedComment;
+      const suggestionId = criticChanges.find(({ commentIds }) =>
+        commentIds.includes(id),
+      )?.changeId;
+      revealAnchor(id);
+      range = findCommentRange(currentEditor, id);
+      if (range) {
+        // The dock shows the threads under the cursor. Moving it with a
+        // command would also give the editor focus, a frame after the box.
+        currentEditor.view.dispatch(
+          currentEditor.state.tr.setSelection(
+            TextSelection.create(currentEditor.state.doc, range.from, range.to),
+          ),
+        );
+      }
+      setSelectedCommentId(id);
+      setSelectedChangeId(suggestionId ?? null);
+      setDockedChangeId(suggestionId ?? null);
+      setCommentDockDismissed(false);
+      setPendingFocusCommentId(id);
+    });
+    if (range) scrollIntoReach(currentEditor, range);
+  };
+  const unsavedTextRef = useRef({ reveal: revealUnsavedText, text: "" });
+  unsavedTextRef.current = {
+    reveal: revealUnsavedText,
+    text: [
+      unsavedSuggestion,
+      ...unsavedComments.map(({ id }) => commentDrafts.get(id)),
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  };
+  const hasUnsavedTextRef = useRef(false);
+  hasUnsavedTextRef.current = unsavedKind !== null;
   useEffect(() => {
-    onUnsavedTextChange?.(hasUnsavedText);
-    return () => onUnsavedTextChange?.(false);
-  }, [hasUnsavedText, onUnsavedTextChange]);
+    if (!unsavedKind) return;
+    onUnsavedTextChange?.({
+      kind: unsavedKind,
+      reveal: () => unsavedTextRef.current.reveal(),
+      getText: () => unsavedTextRef.current.text,
+    });
+    return () => onUnsavedTextChange?.(null);
+  }, [unsavedKind, onUnsavedTextChange]);
 
   useEffect(() => {
     setSelectedCommentId((current) =>
@@ -1825,14 +1918,6 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
         TextSelection.create(currentEditor.state.doc, range.from, range.to),
       ),
     );
-  }, []);
-
-  const revealAnchor = useCallback((id: string) => {
-    const currentEditor = editorRef.current;
-    const anchor =
-      findCommentAnchorElement(currentEditor, id) ??
-      findCriticChangeElement(currentEditor, id);
-    if (anchor) revealInDetails(anchor);
   }, []);
 
   const documentShellRef =

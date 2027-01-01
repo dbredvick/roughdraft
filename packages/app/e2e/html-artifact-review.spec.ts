@@ -1294,6 +1294,127 @@ test.describe("HTML artifact review", () => {
     expect(readReview(projectDir, artifact).threads).toHaveLength(1);
   });
 
+  test("keeps a half-written reply when the comments close or move @smoke", async ({
+    page,
+  }) => {
+    const artifact = "keep-reply.html";
+    await page.setViewportSize({ width: 390, height: 844 });
+    const artifactPath = writeProjectFile(
+      projectDir,
+      artifact,
+      '<!doctype html><p id="cap">Five cards</p>',
+    );
+    await openArtifact(page, artifactPath);
+    await page.getByTestId("html-artifact-comment-toggle").click();
+    await artifactFrame(page).getByText("Five cards").click();
+    await page.getByTestId("html-artifact-composer-input").fill("Why five?");
+    await page.getByTestId("html-artifact-composer-submit").click();
+
+    const sheet = page.getByTestId("html-artifact-rail-sheet");
+    const reply = page.getByTestId("html-artifact-thread-c1-reply-input");
+    await page.getByTestId("html-artifact-pin-c1").click();
+    await reply.fill("Four is plenty.");
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+
+    // Closing the sheet doesn't let the review go without the reply.
+    await page.getByTestId("review-handoff-button").click();
+    await expect(page.getByTestId("review-handoff-status")).toContainText(
+      "You’re still writing a reply",
+    );
+    await page.getByTestId("review-handoff-back").click();
+    await expect(sheet).toBeVisible();
+    await expect(reply).toBeFocused();
+    await expect(reply).toHaveValue("Four is plenty.");
+
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await expect(sheet).toHaveCount(0);
+    await expect(reply).toHaveValue("Four is plenty.");
+    await page.getByTestId("review-handoff-button").click();
+    await page.getByTestId("review-handoff-back").click();
+    await expect(reply).toBeFocused();
+    await page.keyboard.type(" Or three.");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(reply).toHaveValue("Four is plenty. Or three.");
+    await page.getByTestId("html-artifact-thread-c1-reply-submit").click();
+    await expect(page.getByTestId("html-artifact-thread-c1")).toContainText(
+      "Four is plenty. Or three.",
+    );
+    await expect(reply).toHaveValue("");
+
+    // The agent can settle the thread while an answer is being written.
+    await reply.fill("Never mind.");
+    updateHtmlReview(artifactPath, (review) =>
+      setHtmlReviewThreadStatus(review, {
+        targetId: "c1",
+        resolved: true,
+        by: "Agent",
+      }),
+    );
+    await expect(
+      page.getByTestId("html-artifact-thread-c1-reopen"),
+    ).toBeVisible();
+    await expect(reply).toHaveValue("Never mind.");
+    await reply.fill("");
+    await expect(reply).toBeFocused();
+    await reply.fill("Why not?");
+    await page.getByTestId("html-artifact-thread-c1-reply-discard").click();
+    await expect(reply).toHaveCount(0);
+    await page.getByTestId("html-artifact-resolved-toggle").click();
+    await page.getByTestId("html-artifact-thread-c1").click();
+    await page.getByTestId("html-artifact-thread-c1-reopen").click();
+    await expect(reply).toHaveValue("");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("review-handoff-button").click();
+    await expect(page.getByTestId("html-artifact-waiting")).toBeVisible();
+    expect(readReview(projectDir, artifact).threads[0].replies).toHaveLength(1);
+  });
+
+  for (const width of [1280, 390]) {
+    test(`takes the reviewer back to a half-written comment at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await openArtifact(
+        page,
+        writeProjectFile(
+          projectDir,
+          `back-${width}.html`,
+          '<!doctype html><p id="cap">Five cards</p><div style="height:3000px"></div><p id="end">The end</p>',
+        ),
+      );
+      const frame = artifactFrame(page);
+      const input = page.getByTestId("html-artifact-composer-input");
+      await page.getByTestId("html-artifact-comment-toggle").click();
+      await frame.getByText("The end").click();
+      await input.fill("Is it?");
+      await page.getByTestId("html-artifact-composer-submit").click();
+      await expect(page.getByTestId("html-artifact-pin-c1")).toBeVisible();
+      await frame.getByText("Five cards").click();
+      await input.fill("Why five?");
+
+      // Looking at another thread leaves the comment where it was.
+      if (width === 390) {
+        await page.getByTestId("html-artifact-rail-open").click();
+      }
+      await page.getByTestId("html-artifact-thread-c1").click();
+      await expect(frame.getByText("The end")).toBeInViewport();
+      if (width === 390) await page.keyboard.press("Escape");
+
+      await page.getByTestId("review-handoff-button").click();
+      await page.getByTestId("review-handoff-back").click();
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue("Why five?");
+      await expect(frame.getByText("Five cards")).toBeInViewport();
+
+      const warning = page.waitForEvent("dialog");
+      await page.close({ runBeforeUnload: true });
+      expect((await warning).type()).toBe("beforeunload");
+      await (await warning).dismiss();
+      await expect(input).toHaveValue("Why five?");
+    });
+  }
+
   test("sends only a draft the reviewer has been shown @smoke", async ({
     page,
   }) => {
