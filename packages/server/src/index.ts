@@ -132,6 +132,7 @@ interface RemoteSession {
   originPath: string;
   content: string;
   version: string;
+  baseVersion?: string;
   saveClient: Response | null;
   viewers: Set<Response>;
   disconnectedAt: number | null;
@@ -167,12 +168,14 @@ function remoteSessionView(session: RemoteSession): {
   originPath: string;
   content: string;
   version: string;
+  baseVersion?: string;
 } {
   return {
     id: session.id,
     originPath: session.originPath,
     content: session.content,
     version: session.version,
+    baseVersion: session.baseVersion,
   };
 }
 
@@ -432,6 +435,19 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
   const openRequestClients = new Set<OpenRequestClient>();
   const reviewEvents = new ReviewEventQueue();
   const remoteSessions = new Map<string, RemoteSession>();
+  // A watcher event can race a second write. Attribute only the exact version
+  // returned by a checked PUT, including on a subsequent 409.
+  const checkedWrites = new Map<
+    string,
+    { version: string; baseVersion: string }
+  >();
+  function currentMarkdownPage(relativePath: string, absolutePath: string) {
+    const page = markdownPageFromFile(relativePath, absolutePath);
+    const write = checkedWrites.get(absolutePath);
+    return write?.version === page.version
+      ? { ...page, baseVersion: write.baseVersion }
+      : page;
+  }
 
   function isAuthorizedRemoteDocumentRequest(req: Request): boolean {
     if (!remoteDocumentToken) return true;
@@ -621,7 +637,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       return;
     }
 
-    res.json(markdownPageFromFile(relativePath, absolutePath));
+    res.json(currentMarkdownPage(relativePath, absolutePath));
   });
 
   app.get("/api/markdown-file/events", (req, res) => {
@@ -950,14 +966,23 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       if (expectedVersion && expectedVersion !== currentVersion) {
         res.status(409).json({
           error: "Markdown file changed on disk",
-          current: markdownPageFromFile(relativePath, absolutePath),
+          current: currentMarkdownPage(relativePath, absolutePath),
         });
         return;
       }
 
       assertUtf8(absolutePath, fs.readFileSync(absolutePath));
       fs.writeFileSync(absolutePath, content);
-      res.json(markdownPageFromFile(relativePath, absolutePath));
+      const saved = markdownPageFromFile(relativePath, absolutePath);
+      if (expectedVersion && saved.content === content) {
+        checkedWrites.set(absolutePath, {
+          version: saved.version,
+          baseVersion: expectedVersion,
+        });
+      } else {
+        checkedWrites.delete(absolutePath);
+      }
+      res.json(saved);
     });
   });
 
@@ -1208,6 +1233,7 @@ export function createApp(options: CreateAppOptions = {}): CreateAppResult {
       return;
     }
 
+    session.baseVersion = payload.expectedVersion;
     session.content = content;
     session.version = remoteSessionVersion(content);
 

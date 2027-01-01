@@ -79,9 +79,7 @@ test.describe("stale writes", () => {
     removeMarkdownProject(projectDir);
   });
 
-  test("keeps a saved comment across a stale edit but honors its later deletion", async ({
-    page,
-  }) => {
+  async function saveFridayComment(page: Page) {
     const original = "# Plan\n\nShip it on Friday.\n\nThen rest.\n";
     const filePath = writeProjectFile(projectDir, "plan.md", original);
     const read = () => readProjectFile(projectDir, "plan.md");
@@ -96,20 +94,163 @@ test.describe("stale writes", () => {
     await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
     const saved = read();
 
-    // An agent edited a different paragraph in the copy it read before the save.
+    const comment = rail.getByText("Not before Monday.");
+    return { filePath, read, original, saved, comment };
+  }
+
+  for (const interveningWrite of [false, true]) {
+    const when = interveningWrite
+      ? " after another writer kept the comment"
+      : "";
+    test(`asks before accepting missing feedback from an old copy${when}`, async ({
+      page,
+    }) => {
+      const { filePath, read, original, saved, comment } =
+        await saveFridayComment(page);
+      if (interveningWrite) {
+        fs.writeFileSync(filePath, saved.replace("# Plan", "# Revised plan"));
+        await expect(richTextEditor(page)).toContainText("Revised plan");
+        await expect(comment).toBeVisible();
+      }
+
+      const edited = original.replace("Then rest.", "Then celebrate.");
+      fs.writeFileSync(filePath, edited);
+      const notice = fileConflictNotice(page);
+      await expect(notice).toContainText("Saved feedback is missing");
+      await expect(comment).toBeVisible();
+      await expect(richTextEditor(page)).toContainText("Then celebrate.");
+      await expect(notice).toContainText("older copy");
+      expect(read()).toBe(edited);
+
+      await notice.getByRole("button", { name: "Restore feedback" }).click();
+      await expect
+        .poll(read)
+        .toBe(saved.replace("Then rest.", "Then celebrate."));
+      await expect(comment).toBeVisible();
+      await expect(richTextEditor(page)).toContainText("Then celebrate.");
+      await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    });
+  }
+
+  test("asks before accepting missing feedback when an agent removed it and edited prose", async ({
+    page,
+  }) => {
+    const { filePath, read, original, comment } = await saveFridayComment(page);
+    // Reading the current copy and deliberately removing feedback produces
+    // exactly the same file as editing the copy from before the save.
+    const edited = read()
+      .replace(/\{==Friday==\}\{>>Not before Monday\.<<\}\{[^}]+\}/, "Friday")
+      .replace("Then rest.", "Then celebrate.");
+    expect(edited).toBe(original.replace("Then rest.", "Then celebrate."));
+    fs.writeFileSync(filePath, edited);
+
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText("Saved feedback is missing");
+    await expect(comment).toBeVisible();
+    expect(read()).toBe(edited);
+    await notice.getByTestId("file-conflict-action-reload").click();
+    await expect(comment).toHaveCount(0);
+    await expect(richTextEditor(page)).toContainText("Then celebrate.");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    expect(read()).toBe(edited);
+
+    fs.writeFileSync(
+      filePath,
+      edited.replace("Then celebrate.", "Then sleep."),
+    );
+    await expect(richTextEditor(page)).toContainText("Then sleep.");
+    await expect(notice).toHaveCount(0);
+    await expect(comment).toHaveCount(0);
+  });
+
+  test("accepts a removal from a writer who read the saved revision", async ({
+    page,
+    request,
+  }) => {
+    const { read, original, comment } = await saveFridayComment(page);
+    const url = `/api/markdown-file?${new URLSearchParams({ projectPath: projectDir, path: "plan.md" })}`;
+    const { version } = await (await request.get(url)).json();
+    const edited = original.replace("Then rest.", "Then celebrate.");
+    const response = await request.put(url, {
+      data: { content: edited, expectedVersion: version },
+    });
+    expect(response.status()).toBe(200);
+    await expect(richTextEditor(page)).toContainText("Then celebrate.");
+    await expect(comment).toHaveCount(0);
+    await expect(fileConflictNotice(page)).toHaveCount(0);
+    expect(read()).toBe(edited);
+  });
+
+  test("checks the preview revision again before restoring feedback", async ({
+    page,
+  }) => {
+    const { filePath, original, saved, read } = await saveFridayComment(page);
     const edited = original.replace("Then rest.", "Then celebrate.");
     fs.writeFileSync(filePath, edited);
-    await expect(richTextEditor(page)).toContainText("Then celebrate.");
-    await expect
-      .poll(read)
-      .toBe(saved.replace("Then rest.", "Then celebrate."));
-    const comment = rail.getByText("Not before Monday.");
-    await expect(comment).toBeVisible();
-    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    const restore = fileConflictNotice(page).getByTestId(
+      "file-conflict-action-restore",
+    );
+    await expect(restore).toBeVisible();
 
-    // Removing only the comment from that result must stick.
+    // A further edit lands after the click but before the save reaches disk.
+    const latest = edited.replace("Then celebrate.", "Call the team.");
+    await page.route(
+      "**/api/markdown-file?**",
+      async (route) => {
+        if (route.request().method() !== "PUT") return route.continue();
+        fs.writeFileSync(filePath, latest);
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await restore.click();
+    await expect(richTextEditor(page)).toContainText("Call the team.");
+    expect(read()).toBe(latest);
+    await restore.click();
+    await expect.poll(read).toBe(saved.replace("Then rest.", "Call the team."));
+    await expect(fileConflictNotice(page)).toHaveCount(0);
+  });
+
+  test("saves edits made while feedback is being restored", async ({
+    page,
+  }) => {
+    const { filePath, original, read } = await saveFridayComment(page);
+    fs.writeFileSync(filePath, original);
+    const restore = fileConflictNotice(page).getByTestId(
+      "file-conflict-action-restore",
+    );
+    await expect(restore).toBeVisible();
+    const save = await holdNextSaveAnswer(page);
+    await restore.click();
+    await save.written;
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("ning");
+    save.release();
+    await expect.poll(read).toContain("{++ning++}");
+    expect(read()).toContain("Not before Monday.");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+  });
+
+  test("keeps feedback available for copying when its passage is gone", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const { filePath, saved, comment, read } = await saveFridayComment(page);
+    const edited = "# Plan\n\nThen rest.\n";
     fs.writeFileSync(filePath, edited);
-    await expect(comment).toHaveCount(0);
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText("couldn’t place your feedback");
+    await expect(comment).toBeVisible();
+    await expect(
+      notice.getByTestId("file-conflict-action-restore"),
+    ).toHaveCount(0);
+    await notice.getByTestId("file-conflict-action-copy").click();
+    await expect(notice).toContainText("Copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      saved,
+    );
     expect(read()).toBe(edited);
   });
 

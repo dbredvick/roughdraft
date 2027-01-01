@@ -1,57 +1,95 @@
+import type { JSONContent } from "@tiptap/core";
 import { extractRoughdraftReviewIndex } from "../../rfm/src/index";
-import { markdownToCleanRichHtml } from "./critic-markup";
+import { criticMarkdownToEditorState } from "./critic-markup";
+import { createSourcePreservingSerializer } from "./source-preserving-markdown";
+import type { Page } from "./storage";
 
-/** Identify the review independently of its position in the file. */
-function feedback(content: string) {
-  const { items } = extractRoughdraftReviewIndex(content);
-  const ids = new Set(items.map(({ id }) => id));
-  const key = JSON.stringify(
-    items.map(
-      ({ offset, endOffset, line, column, anchorLine, ...item }) => item,
-    ),
+function feedbackIds(content: string) {
+  return new Set(
+    extractRoughdraftReviewIndex(content).items.map(({ id }) => id),
   );
-  return { ids, key };
 }
 
-/**
- * The watcher doesn't know which copy a writer read. Keep the copy before
- * each addition to the review. Taking an outside version or removing
- * feedback here starts a new history.
- */
+/** Only feedback added by this page needs protection from an older copy. */
 export class SavedReview {
-  private before = new Map<string, string>();
-  private saved?: { content: string; review: ReturnType<typeof feedback> };
-
-  clear() {
-    this.before.clear();
-    this.saved = undefined;
-  }
+  private ids = new Set<string>();
 
   record(previous: string, content: string) {
     if (content === previous) return;
-    const prior = this.saved?.review ?? feedback(previous);
-    const next = feedback(content);
-    if ([...prior.ids].some((id) => !next.ids.has(id))) {
-      this.before.clear();
-    } else if (next.ids.size > prior.ids.size) {
-      this.before.set(prior.key, previous);
-    }
-    this.saved = { content, review: next };
+    const before = feedbackIds(previous);
+    const after = feedbackIds(content);
+    for (const id of after) if (!before.has(id)) this.ids.add(id);
+    this.retain(after);
   }
 
-  staleBase(incoming: string) {
-    if (!this.saved || !this.before.size) return;
-    const base = this.before.get(feedback(incoming).key);
-    if (base === undefined || base === incoming) return;
+  /** Called after accepting a file, never while previewing a possible removal. */
+  accept(content: string) {
+    if (this.ids.size) this.retain(feedbackIds(content));
+  }
 
-    // A removal alone is intentional. Require an independent edit to the
-    // document, and never replay ordinary edits made here as part of a review.
-    const original = markdownToCleanRichHtml(base);
+  private retain(ids: Set<string>) {
+    for (const id of this.ids) if (!ids.has(id)) this.ids.delete(id);
+  }
+
+  previewBase(current: Page, incoming: Page) {
+    if (!this.ids.size) return;
+    const next = feedbackIds(incoming.content);
+    const missing = new Set([...this.ids].filter((id) => !next.has(id)));
+    if (!missing.size) return;
+
+    // A checked write can remove feedback the writer saw. During a pending
+    // choice, the disk version may itself already be missing that feedback.
+    const present = feedbackIds(current.content);
     if (
-      original === markdownToCleanRichHtml(incoming) ||
-      original !== markdownToCleanRichHtml(this.saved.content)
+      incoming.baseVersion &&
+      incoming.baseVersion === current.version &&
+      [...missing].every((id) => present.has(id))
     )
       return;
-    return base;
+
+    // Start from today's prose, even after another writer has edited it.
+    // The existing three-way merge then sees only these items as additions.
+    if (![...missing].some((id) => present.has(id))) return current.content;
+    const state = criticMarkdownToEditorState(current.content);
+    const comments = new Map(state.comments);
+    for (const id of missing) comments.delete(id);
+    return createSourcePreservingSerializer(current.content, state)(
+      withoutFeedback(state.doc, missing),
+      comments,
+    );
   }
+}
+
+/** Remove comment marks and reject only the missing suggestions. */
+function withoutFeedback(node: JSONContent, missing: Set<string>): JSONContent {
+  if (node.content) {
+    return {
+      ...node,
+      content: node.content.flatMap((child) => {
+        const change = child.marks?.find(
+          (mark) => mark.type === "criticChange",
+        )?.attrs;
+        if (
+          change &&
+          missing.has(change.changeId) &&
+          (change.kind === "addition" || change.kind === "substitution-new")
+        )
+          return [];
+        return withoutFeedback(child, missing);
+      }),
+    };
+  }
+  if (!node.marks) return node;
+  const marks = node.marks.flatMap((mark) => {
+    if (mark.type === "criticChange" && missing.has(mark.attrs?.changeId))
+      return [];
+    if (mark.type !== "commentRef") return mark;
+    const commentIds = (mark.attrs?.commentIds as string[]).filter(
+      (id) => !missing.has(id),
+    );
+    return commentIds.length
+      ? { ...mark, attrs: { ...mark.attrs, commentIds } }
+      : [];
+  });
+  return { ...node, marks };
 }

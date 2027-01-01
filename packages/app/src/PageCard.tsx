@@ -116,11 +116,11 @@ export type ManualSaveResult =
 
 export interface DocumentSaveController {
   getMarkdown: () => string;
-  flushSave: () => Promise<ManualSaveResult>;
+  flushSave: (intent?: "restore") => Promise<ManualSaveResult>;
   /**
    * Takes in a newer version of the file and keeps what's unsaved here. Returns
    * the document with both, or null if both changed the same passage.
-   * Pass an earlier base when the file predates a saved review.
+   * Pass a base without the missing feedback to preview a restore with autosave paused.
    */
   mergeFile: (content: string, base?: string) => string | null;
   /** What the reviewer wrote that isn't in the file, for copying. */
@@ -2622,8 +2622,11 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   }, []);
 
   const performSave = useCallback(
-    async (nextMarkdown: string): Promise<ManualSaveResult> => {
-      if (blockedRef.current) {
+    async (
+      nextMarkdown: string,
+      intent?: "restore",
+    ): Promise<ManualSaveResult> => {
+      if (blockedRef.current && intent !== "restore") {
         onSaveStateChange(
           nextMarkdown === lastAcceptedMarkdownRef.current
             ? "saved"
@@ -2677,42 +2680,45 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     return nextMarkdown;
   }, [onLocalContentChange, reportDirtyState]);
 
-  const flushSave = useCallback(async (): Promise<ManualSaveResult> => {
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
-
-    // Serialize only the latest edit, after any previous write has supplied
-    // the version for this one. Shortcuts and autosave share the same queue.
-    while (inFlightSaveRef.current) {
-      const previous = inFlightSaveRef.current;
-      const result = await previous.result;
-      if (result.status === "blocked") return result;
-      // A conflict stops the queue before React can publish saveBlocked.
-      // Otherwise a newer draft still gets its own attempt.
-      if (
-        result.status === "error" &&
-        (result.error instanceof MarkdownFileConflictError ||
-          pendingMarkdownRef.current === previous.markdown)
-      ) {
-        return result;
+  const flushSave = useCallback(
+    async (intent?: "restore"): Promise<ManualSaveResult> => {
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = null;
       }
-    }
 
-    const nextMarkdown = getMarkdown();
-    if (nextMarkdown === lastAcceptedMarkdownRef.current) {
-      recovery?.clear();
-      onSaveStateChange("saved");
-      return { status: "saved" };
-    }
+      // Serialize only the latest edit, after any previous write has supplied
+      // the version for this one. Shortcuts and autosave share the same queue.
+      while (inFlightSaveRef.current) {
+        const previous = inFlightSaveRef.current;
+        const result = await previous.result;
+        if (result.status === "blocked") return result;
+        // A conflict stops the queue before React can publish saveBlocked.
+        // Otherwise a newer draft still gets its own attempt.
+        if (
+          result.status === "error" &&
+          (result.error instanceof MarkdownFileConflictError ||
+            pendingMarkdownRef.current === previous.markdown)
+        ) {
+          return result;
+        }
+      }
 
-    const result = performSave(nextMarkdown).finally(() => {
-      inFlightSaveRef.current = null;
-    });
-    inFlightSaveRef.current = { markdown: nextMarkdown, result };
-    return result;
-  }, [getMarkdown, onSaveStateChange, performSave, recovery]);
+      const nextMarkdown = getMarkdown();
+      if (nextMarkdown === lastAcceptedMarkdownRef.current) {
+        recovery?.clear();
+        onSaveStateChange("saved");
+        return { status: "saved" };
+      }
+
+      const result = performSave(nextMarkdown, intent).finally(() => {
+        inFlightSaveRef.current = null;
+      });
+      inFlightSaveRef.current = { markdown: nextMarkdown, result };
+      return result;
+    },
+    [getMarkdown, onSaveStateChange, performSave, recovery],
+  );
 
   const handleMarkdownChange = useCallback(
     (change: string | (() => string), paused = saveBlocked) => {
@@ -2760,7 +2766,8 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   );
 
   const mergeFile = useCallback(
-    (content: string, base = lastAcceptedMarkdownRef.current) => {
+    (content: string, previewBase?: string) => {
+      const base = previewBase ?? lastAcceptedMarkdownRef.current;
       const own = getMarkdown();
       let merged: string | null;
       if (mergerRef.current) {
@@ -2778,7 +2785,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       }
 
       lastAcceptedMarkdownRef.current = content;
-      handleMarkdownChange(merged, false);
+      handleMarkdownChange(merged, previewBase !== undefined);
       return merged;
     },
     [getMarkdown, handleMarkdownChange],
@@ -2868,7 +2875,12 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   ]);
 
   useEffect(() => {
-    if (!saveBlocked || !saveTimer.current) return;
+    if (!saveBlocked) {
+      // Edits made while a restore was saving had no autosave timer.
+      if (localDirtyRef.current && !saveTimer.current) void flushSave();
+      return;
+    }
+    if (!saveTimer.current) return;
     clearTimeout(saveTimer.current);
     saveTimer.current = null;
     onSaveStateChange(
@@ -2876,7 +2888,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         ? "saved"
         : "unsaved",
     );
-  }, [onSaveStateChange, saveBlocked]);
+  }, [flushSave, onSaveStateChange, saveBlocked]);
 
   useEffect(() => {
     const previousEditorViewMode = previousEditorViewModeRef.current;

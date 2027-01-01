@@ -91,6 +91,14 @@ const conflictNoticeCopy: Record<
     title: "Save conflict",
     body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Autosave is paused until you choose which to keep.",
   },
+  "missing-feedback": {
+    title: "Saved feedback is missing",
+    body: "Someone may have saved an older copy or removed feedback on purpose. Autosave is paused. Restore keeps the file changes and your edits.",
+  },
+  "feedback-conflict": {
+    title: "Saved feedback is missing",
+    body: "Someone may have saved an older copy or removed feedback on purpose. The text changed, so Roughdraft couldn’t place your feedback. Autosave is paused.",
+  },
   paused: {
     title: "Autosave paused",
     body: "Keep editing locally, then reload from disk to discard your draft or overwrite the disk file when you are ready.",
@@ -230,7 +238,11 @@ function getSaveStatusViewModel(
   saveState: DocumentSaveState,
   diskChangeState: DiskChangeState,
 ) {
-  if (diskChangeState === "conflict") {
+  if (
+    diskChangeState === "conflict" ||
+    diskChangeState === "feedback-conflict" ||
+    diskChangeState === "missing-feedback"
+  ) {
     return {
       label: "Save conflict",
       ariaLabel: "Save conflict",
@@ -596,6 +608,10 @@ export function DocumentWorkspace({
   const unsavedLabel = hasUnsavedEdits
     ? "changes"
     : (unsavedText?.kind ?? "changes");
+  const preview = documentDiskChangeState === "missing-feedback";
+  const copyDraft = documentDiskChangeState === "feedback-conflict";
+  const feedbackMissing = preview || copyDraft;
+  const restoring = preview && saveState === "saving";
   const isFileGone = documentDiskChangeState === "deleted";
   const unsavedWork = [
     hasUnsavedEdits && "your edits",
@@ -614,15 +630,23 @@ export function DocumentWorkspace({
             : documentDiskChangeState
         ];
 
+  const saveStatus = (
+    <DocumentSaveStatusIndicator
+      saveState={saveState}
+      diskChangeState={documentDiskChangeState}
+    />
+  );
+
   return (
     <div
       className={cn(
         "min-h-0 flex-1 overflow-y-auto px-8 pb-8 sm:px-12",
         conflictNotice ? "pt-52 sm:pt-32" : "pt-10",
+        feedbackMissing && "pt-60 sm:pt-56 [overflow-anchor:none]",
       )}
     >
       <RemoteSessionBanner backend={backend} />
-      {documentPage ? (
+      {documentPage && !feedbackMissing ? (
         <div
           className={cn(
             "fixed top-3 left-3 z-[60]",
@@ -630,10 +654,7 @@ export function DocumentWorkspace({
           )}
           data-testid="document-save-status-corner"
         >
-          <DocumentSaveStatusIndicator
-            saveState={saveState}
-            diskChangeState={documentDiskChangeState}
-          />
+          {saveStatus}
         </div>
       ) : null}
       <div
@@ -664,18 +685,28 @@ export function DocumentWorkspace({
           className="fixed top-3 left-1/2 z-50 flex w-[min(calc(100vw-1rem),52rem)] -translate-x-1/2 flex-col gap-2 rounded-[8px] border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950 px-3 py-3 text-amber-950 dark:text-amber-100 shadow-[0_14px_40px_rgba(120,53,15,0.18)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.4)] sm:px-4"
         >
           <div className="flex min-w-0 items-start gap-2.5">
-            <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
-              aria-hidden="true"
-            />
+            {feedbackMissing ? (
+              <span className="-m-1 flex">{saveStatus}</span>
+            ) : (
+              <AlertTriangle
+                className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
+                aria-hidden="true"
+              />
+            )}
             <div className="min-w-0">
               <div className="text-sm font-semibold leading-5">
                 {conflictNotice.title}
               </div>
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
+                {feedbackMissing || !unsavedText || isFileGone
+                  ? conflictNotice.body
+                  : null}
                 {unsavedText && !isFileGone
-                  ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
-                  : conflictNotice.body}
+                  ? ` Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
+                  : null}
+                {preview && saveState === "error"
+                  ? " Your draft hasn’t been saved. Try restoring again."
+                  : null}
                 {unsavedWork && isFileGone
                   ? ` Copy ${unsavedWork} so you don’t lose ${unsavedPronoun}.`
                   : null}
@@ -696,19 +727,42 @@ export function DocumentWorkspace({
                 Back to your {unsavedText.kind}
               </Button>
             ) : null}
-            {unsavedText || hasUnsavedEdits ? (
+            {preview && hasUnsavedEdits ? (
+              <Button
+                type="button"
+                data-testid="file-conflict-action-restore"
+                variant="ghost"
+                size="sm"
+                className={conflictLeadActionClass}
+                disabled={restoring}
+                onClick={() =>
+                  void saveControllerRef.current?.flushSave("restore")
+                }
+              >
+                <Check className="size-3.5" />
+                {restoring ? "Saving…" : "Restore feedback"}
+              </Button>
+            ) : null}
+            {unsavedText || hasUnsavedEdits || copyDraft ? (
               <Button
                 type="button"
                 data-testid="file-conflict-action-copy"
                 variant="ghost"
                 size="sm"
                 className={
-                  unsavedText ? conflictActionClass : conflictLeadActionClass
+                  unsavedText || preview
+                    ? conflictActionClass
+                    : conflictLeadActionClass
                 }
                 onClick={async () => {
-                  const text = hasUnsavedEdits
-                    ? saveControllerRef.current?.getUnsavedEdits()
-                    : unsavedText?.getText();
+                  const controller = saveControllerRef.current;
+                  const text = copyDraft
+                    ? [controller?.getMarkdown(), unsavedText?.getText()]
+                        .filter(Boolean)
+                        .join("\n\n")
+                    : hasUnsavedEdits
+                      ? controller?.getUnsavedEdits()
+                      : unsavedText?.getText();
                   if (!text) return;
                   try {
                     await writePlainTextToClipboard(text);
@@ -723,7 +777,11 @@ export function DocumentWorkspace({
                 ) : (
                   <Copy className="size-3.5" />
                 )}
-                {unsavedTextCopied ? "Copied" : `Copy your ${unsavedLabel}`}
+                {unsavedTextCopied
+                  ? "Copied"
+                  : copyDraft
+                    ? "Copy draft"
+                    : `Copy your ${unsavedLabel}`}
               </Button>
             ) : null}
             {isFileGone ? null : (
@@ -734,12 +792,19 @@ export function DocumentWorkspace({
                   variant="ghost"
                   size="sm"
                   className={conflictActionClass}
+                  disabled={restoring}
                   onClick={() => void onReloadDocumentFromDisk()}
                 >
                   <RefreshCcw className="size-3.5" />
-                  {unsavedText ? "Discard and reload" : "Reload from disk"}
+                  {unsavedText
+                    ? "Discard and reload"
+                    : feedbackMissing
+                      ? "Use disk version"
+                      : "Reload from disk"}
                 </Button>
-                {documentDiskChangeState !== "paused" && !unsavedText ? (
+                {documentDiskChangeState !== "paused" &&
+                !unsavedText &&
+                !feedbackMissing ? (
                   <Button
                     type="button"
                     data-testid="file-conflict-action-keep-editing"
@@ -752,14 +817,16 @@ export function DocumentWorkspace({
                     Keep editing with autosave paused
                   </Button>
                 ) : null}
-                <OverwriteFileAction
-                  filename={documentFilenameLabel}
-                  unsavedKind={unsavedText?.kind}
-                  onOverwrite={() => {
-                    saveControllerRef.current?.getMarkdown();
-                    void onOverwriteDocumentOnDisk();
-                  }}
-                />
+                {preview ? null : (
+                  <OverwriteFileAction
+                    filename={documentFilenameLabel}
+                    unsavedKind={unsavedText?.kind}
+                    onOverwrite={() => {
+                      saveControllerRef.current?.getMarkdown();
+                      void onOverwriteDocumentOnDisk();
+                    }}
+                  />
+                )}
               </>
             )}
           </div>

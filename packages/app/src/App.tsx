@@ -58,6 +58,7 @@ import { openLiveEvents } from "./live-events";
 import type { DocumentSaveController, DocumentSaveState } from "./PageCard";
 import { PreviewBackend } from "./preview-backend";
 import { RoughdraftFormatDemo } from "./RoughdraftFormatDemo";
+import type { DiskChangeState } from "./ReviewHandoffControl";
 import { SavedReview } from "./saved-review";
 import {
   type CompleteReviewOptions,
@@ -69,12 +70,7 @@ import { UpdateNotice } from "./UpdateNotice";
 import type { UnsavedText } from "./unsaved-text";
 import { fetchUpdateStatus, type UpdateStatus } from "./update-status";
 
-export type DocumentDiskChangeState =
-  | "clean"
-  | "changed"
-  | "conflict"
-  | "paused"
-  | "deleted";
+export type DocumentDiskChangeState = DiskChangeState;
 
 export function shouldWarnBeforeUnload({
   activeDocumentPath,
@@ -1544,11 +1540,14 @@ export function App() {
   documentSaveStateRef.current = documentSaveState;
 
   const applyDocumentPage = useCallback(
-    (nextDocument: Page, previous?: Page) => {
-      if (previous) {
-        savedReviewRef.current.record(previous.content, nextDocument.content);
-      } else {
-        savedReviewRef.current.clear();
+    (nextDocument: Page, source: "save" | "file" | "preview" = "file") => {
+      if (source === "save" && documentPageRef.current) {
+        savedReviewRef.current.record(
+          documentPageRef.current.content,
+          nextDocument.content,
+        );
+      } else if (source === "file") {
+        savedReviewRef.current.accept(nextDocument.content);
       }
       // Done Reviewing saves and then hands off without a render in between. The
       // second save has to see the version the first one produced.
@@ -1565,6 +1564,7 @@ export function App() {
   const loadDocument = useCallback(
     async (nextBackend: StorageBackend, relativePath: string) => {
       const nextDocument = await nextBackend.getMarkdownFile(relativePath);
+      savedReviewRef.current = new SavedReview();
       applyDocumentPage(nextDocument);
       setActiveDocumentPath(relativePath);
       documentDirtyRef.current = false;
@@ -1723,25 +1723,27 @@ export function App() {
     requestedPathState.rawPath,
   ]);
 
-  /**
-   * Opens a newer version of the file with the reviewer's unsaved work in it.
-   * Returns the Markdown of both, or null if they changed the same passage.
-   */
+  /** A preview needs a decision even if the editor has no unsaved edits. */
   const mergeDocumentPage = useCallback(
     (nextDocument: Page) => {
-      const controller = saveControllerRef.current;
-      if (!controller) return null;
-      const base = savedReviewRef.current.staleBase(nextDocument.content);
-      let merged = controller.mergeFile(nextDocument.content, base);
-      if (merged === null && base !== undefined) {
-        // If the passage itself changed, the author may have acted on the
-        // feedback. Let the normal merge handle that and any unsaved work.
-        merged = controller.mergeFile(nextDocument.content);
+      const current = documentPageRef.current;
+      const base = current
+        ? savedReviewRef.current.previewBase(current, nextDocument)
+        : undefined;
+      const merged =
+        saveControllerRef.current?.mergeFile(nextDocument.content, base) ??
+        null;
+      if (base !== undefined) {
+        if (merged !== null) applyDocumentPage(nextDocument, "preview");
+        setDocumentDiskChangeState(
+          merged === null ? "feedback-conflict" : "missing-feedback",
+        );
+        return "pending" as const;
       }
       if (merged === null) return null;
       applyDocumentPage(nextDocument);
       setDocumentDiskChangeState("clean");
-      return merged;
+      return { content: merged };
     },
     [applyDocumentPage],
   );
@@ -1780,7 +1782,8 @@ export function App() {
               setDocumentDiskChangeState("conflict");
               throw error;
             }
-            content = merged;
+            if (merged === "pending") throw error;
+            content = merged.content;
             currentDocument = current;
           }
         }
@@ -1797,7 +1800,7 @@ export function App() {
         // It reports whether the acknowledged version is still current.
         applyDocumentPage(
           savedDocument ?? { ...currentDocument, content, title },
-          overwrite ? undefined : currentDocument,
+          "save",
         );
         setDocumentDiskChangeState("clean");
         return content;

@@ -25,6 +25,8 @@ export type DiskChangeState =
   | "clean"
   | "changed"
   | "conflict"
+  | "missing-feedback"
+  | "feedback-conflict"
   | "paused"
   | "deleted";
 type ReviewHandoffState =
