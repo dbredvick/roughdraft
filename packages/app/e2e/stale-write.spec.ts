@@ -116,7 +116,9 @@ test.describe("stale writes", () => {
       const edited = original.replace("Then rest.", "Then celebrate.");
       fs.writeFileSync(filePath, edited);
       const notice = fileConflictNotice(page);
-      await expect(notice).toContainText("Saved feedback is missing");
+      await expect(notice).toContainText(
+        "The updated file is missing a comment or suggestion you saved",
+      );
       await expect(comment).toBeVisible();
       await expect(richTextEditor(page)).toContainText("Then celebrate.");
       await expect(notice).toContainText("older copy");
@@ -145,7 +147,9 @@ test.describe("stale writes", () => {
     fs.writeFileSync(filePath, edited);
 
     const notice = fileConflictNotice(page);
-    await expect(notice).toContainText("Saved feedback is missing");
+    await expect(notice).toContainText(
+      "“Use disk version” discards that feedback and any unsaved edits",
+    );
     await expect(comment).toBeVisible();
     expect(read()).toBe(edited);
     await notice.getByTestId("file-conflict-action-reload").click();
@@ -179,6 +183,21 @@ test.describe("stale writes", () => {
     await expect(comment).toHaveCount(0);
     await expect(fileConflictNotice(page)).toHaveCount(0);
     expect(read()).toBe(edited);
+  });
+
+  test("reports an unsaved draft when autosave first detects missing feedback", async ({
+    page,
+  }) => {
+    await muteLiveEvents(page);
+    const { filePath, original } = await saveFridayComment(page);
+    fs.writeFileSync(filePath, original);
+    await richTextEditor(page).getByRole("heading").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("ning");
+
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText("Your draft hasn’t been saved.");
+    await expect(notice).not.toContainText("Try restoring again");
   });
 
   test("checks the preview revision again before restoring feedback", async ({
@@ -241,7 +260,10 @@ test.describe("stale writes", () => {
     const edited = "# Plan\n\nThen rest.\n";
     fs.writeFileSync(filePath, edited);
     const notice = fileConflictNotice(page);
-    await expect(notice).toContainText("couldn’t place your feedback");
+    await expect(notice).toContainText("couldn’t merge your draft");
+    await expect(notice).toContainText(
+      "“Use disk version” discards that feedback and any unsaved edits",
+    );
     await expect(comment).toBeVisible();
     await expect(
       notice.getByTestId("file-conflict-action-restore"),
