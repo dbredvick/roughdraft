@@ -304,7 +304,9 @@ function serializeChangeMetadata(change: CriticChangeAttrs): string {
 const withoutYamlMarker = (endmatter: string) =>
   endmatter.replace(/^---[ \t]*(?:\r\n|\n)/, "");
 
-function parseReviewEndmatter(endmatter?: string | null): ParsedEndmatter {
+export function parseReviewEndmatter(
+  endmatter?: string | null,
+): ParsedEndmatter {
   if (!endmatter) {
     return { comments: new Map(), suggestions: new Map() };
   }
@@ -1834,7 +1836,7 @@ export function criticMarkdownToEditorState(
   return { doc, comments, frontmatter, endmatter, blocks, reread };
 }
 
-function collectCriticChangesFromDoc(
+export function collectCriticChangesFromDoc(
   doc: JSONContent,
 ): Map<string, CriticChangeAttrs> {
   const changes = new Map<string, CriticChangeAttrs>();

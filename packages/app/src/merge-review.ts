@@ -1,3 +1,4 @@
+import { getSchema } from "@tiptap/core";
 import {
   Fragment,
   type Mark,
@@ -6,12 +7,24 @@ import {
 import type { Transaction } from "@tiptap/pm/state";
 import { diffArrays } from "diff";
 import { nextId } from "../../rfm/src/ids";
-import { type CriticComment, getCommentDescendantIds } from "./critic-markup";
-import type { CriticChangeAttrs } from "./editor-extensions";
+import { findCommentsInCode } from "../../rfm/src/index";
+import {
+  attributeMetadataBlock,
+  type CriticComment,
+  collectCriticChangesFromDoc,
+  criticMarkdownToEditorState,
+  getCommentDescendantIds,
+  isResolved,
+  parseReviewEndmatter,
+  withResolved,
+} from "./critic-markup";
+import { splitYamlDocumentMetadata } from "./markdown";
+import { createSourcePreservingSerializer } from "./source-preserving-markdown";
+import {
+  createEditorExtensions,
+  type CriticChangeAttrs,
+} from "./editor-extensions";
 import { getDocumentCriticChanges, getUsedIds } from "./suggestion-parts";
-
-/** Stands in for text where a comment or an empty paragraph has none. */
-const noText = /\u2060/g;
 
 /**
  * Takes in a file that changed on disk while the reviewer has comments or edits
@@ -203,6 +216,16 @@ function mapMarks(
   );
 }
 
+function filterCommentIds(doc: ProseMirrorNode, keep: (id: string) => boolean) {
+  return mapMarks(doc, (mark) => {
+    if (mark.type.name !== "commentRef") return mark;
+    const commentIds = (mark.attrs.commentIds as string[]).filter(keep);
+    return commentIds.length
+      ? mark.type.create({ ...mark.attrs, commentIds })
+      : null;
+  });
+}
+
 /** The review without the new comments whose box is still open. */
 export function withoutUnsubmitted(
   review: Pick<MergedReview, "doc" | "comments">,
@@ -212,15 +235,7 @@ export function withoutUnsubmitted(
     isOpen(id) && !review.comments.get(id)?.content;
   if (![...review.comments.keys()].some(isUnsubmitted)) return review;
   return {
-    doc: mapMarks(review.doc, (mark) => {
-      if (mark.type.name !== "commentRef") return mark;
-      const commentIds = (mark.attrs.commentIds as string[]).filter(
-        (id) => !isUnsubmitted(id),
-      );
-      return commentIds.length > 0
-        ? mark.type.create({ ...mark.attrs, commentIds })
-        : null;
-    }),
+    doc: filterCommentIds(review.doc, (id) => !isUnsubmitted(id)),
     comments: new Map(
       [...review.comments].filter(([id]) => !isUnsubmitted(id)),
     ),
@@ -257,11 +272,30 @@ function mergeComments(
   theirs: ReadonlyMap<string, CriticComment>,
   drafts: ReadonlyMap<string, string>,
 ) {
+  // A changed id looks like removing one comment and adding another. We
+  // can't tell those apart, so leave the decision to the reviewer.
+  if (
+    [...base.keys()].some((id) => !ours.has(id)) &&
+    [...ours.keys()].some((id) => !base.has(id))
+  ) {
+    throw new SamePassageError();
+  }
+
   const merged = new Map<string, CriticComment>();
   for (const id of new Set([...theirs.keys(), ...ours.keys()])) {
     const before = base.get(id);
     const own = ours.get(id);
     const file = theirs.get(id);
+    if (
+      before &&
+      own &&
+      (own.id !== before.id ||
+        own.authorType !== before.authorType ||
+        own.authorId !== before.authorId ||
+        own.createdAt !== before.createdAt)
+    ) {
+      throw new SamePassageError();
+    }
     if (!before) {
       const comment = file ?? own;
       if (comment) merged.set(id, comment);
@@ -269,8 +303,13 @@ function mergeComments(
       // Text that's still in its box counts as a change to the comment.
       const text = hasDraft(own, drafts) ? drafts.get(id) : own.content;
       mergeValue<string | undefined>(before.content, text, file.content);
+      const getSource = (comment: CriticComment) => ({
+        parentCommentId: comment.parentCommentId ?? null,
+        scope: comment.scope,
+      });
       merged.set(id, {
         ...file,
+        ...mergeValue(getSource(before), getSource(own), getSource(file)),
         content: mergeValue(before.content, own.content, file.content),
         extraMetadata: mergeValue(
           before.extraMetadata ?? null,
@@ -299,18 +338,17 @@ function mergeComments(
  * Opens the thread of a new reply if the agent resolved it in the meantime.
  * Otherwise nobody would look at the reply.
  */
-export function reopenThread(
-  replyId: string,
-  comments: Map<string, CriticComment>,
-) {
+export function reopenThread<
+  T extends Pick<CriticComment, "parentCommentId" | "extraMetadata">,
+>(replyId: string, comments: Map<string, T>) {
   const seen = new Set<string>();
   let id = comments.get(replyId)?.parentCommentId;
   while (id && !seen.has(id)) {
     seen.add(id);
     const comment = comments.get(id);
     if (!comment) return;
-    if (comment.extraMetadata && "resolved" in comment.extraMetadata) {
-      const { resolved: _, ...extraMetadata } = comment.extraMetadata;
+    if (isResolved(comment.extraMetadata)) {
+      const extraMetadata = withResolved(comment.extraMetadata, false);
       comments.set(id, { ...comment, extraMetadata });
     }
     id = comment.parentCommentId;
@@ -507,16 +545,37 @@ interface Changes<T> {
   isReplaced: boolean[];
 }
 
+/**
+ * Also finds out which items can't be told apart. Of two paragraphs that read
+ * the same, either can be the one that was deleted, and comparing from the end
+ * picks the other one.
+ */
 function findChanges<T>(
   base: T[],
   side: T[],
+  options: SequenceOptions<T>,
+): Changes<T> & { isUnsure: boolean[] } {
+  const { kept, ...changes } = compareItems(base, side, options, false);
+  const fromEnd = compareItems(base, side, options, true).kept;
+  return {
+    ...changes,
+    kept: kept.map((at) => (at === undefined ? undefined : side[at])),
+    isUnsure: kept.map((at, index) => at !== fromEnd[index]),
+  };
+}
+
+function compareItems<T>(
+  base: T[],
+  side: T[],
   { getKey, isAlike }: SequenceOptions<T>,
-): Changes<T> {
-  const kept = new Array<T | undefined>(base.length).fill(undefined);
+  fromEnd: boolean,
+): Omit<Changes<T>, "kept"> & { kept: Array<number | undefined> } {
+  const kept = new Array<number | undefined>(base.length).fill(undefined);
   const added: T[][] = Array.from({ length: base.length + 1 }, () => []);
   const isReplaced = new Array<boolean>(base.length).fill(false);
 
-  const addHunk = (from: number, to: number, items: T[]) => {
+  const addHunk = (from: number, to: number, start: number, end: number) => {
+    const items = side.slice(start, end);
     let index = from;
     let itemIndex = 0;
     const replace = (endIndex: number, endItem: number) => {
@@ -534,7 +593,7 @@ function findChanges<T>(
       );
       if (match < 0) continue;
       replace(candidate, match);
-      kept[candidate] = items[match];
+      kept[candidate] = start + match;
       index = candidate + 1;
       itemIndex = match + 1;
     }
@@ -543,29 +602,29 @@ function findChanges<T>(
 
   let index = 0;
   let position = 0;
-  let hunk: { from: number; items: T[] } | null = null;
+  let hunk: { from: number; start: number } | null = null;
   const closeHunk = () => {
-    if (hunk) addHunk(hunk.from, index, hunk.items);
+    if (hunk) addHunk(hunk.from, index, hunk.start, position);
     hunk = null;
   };
-  for (const change of diffArrays(base.map(getKey), side.map(getKey))) {
+  const keys = [base.map(getKey), side.map(getKey)];
+  const parts = fromEnd
+    ? diffArrays(keys[0].reverse(), keys[1].reverse()).reverse()
+    : diffArrays(keys[0], keys[1]);
+  for (const change of parts) {
     const count = change.value.length;
     if (!change.added && !change.removed) {
       closeHunk();
       for (let offset = 0; offset < count; offset += 1) {
-        kept[index + offset] = side[position + offset];
+        kept[index + offset] = position + offset;
       }
       index += count;
       position += count;
       continue;
     }
-    hunk ??= { from: index, items: [] };
-    if (change.added) {
-      hunk.items.push(...side.slice(position, position + count));
-      position += count;
-    } else {
-      index += count;
-    }
+    hunk ??= { from: index, start: position };
+    if (change.added) position += count;
+    else index += count;
   }
   closeHunk();
   return { kept, added, isReplaced };
@@ -596,14 +655,27 @@ function mergeSequences<T>(
     const item = base[index];
     const ownItem = own.kept[index];
     const fileItem = file.kept[index];
+    const isChanged = ({ kept, added }: Changes<T>) =>
+      kept[index] === undefined ||
+      !isSame(kept[index], item) ||
+      added[index].length > 0 ||
+      added[index + 1].length > 0;
+    const ownChanged =
+      isChanged(own) || (ownItem !== undefined && isTouched?.(ownItem));
+    if (
+      (own.isUnsure[index] && isChanged(file)) ||
+      (file.isUnsure[index] && ownChanged)
+    ) {
+      throw new SamePassageError();
+    }
     if (ownItem !== undefined && fileItem !== undefined) {
       merged.push(merge(item, ownItem, fileItem));
     } else if (ownItem !== undefined) {
-      if (getKey(ownItem) !== getKey(item) || isTouched?.(ownItem)) {
+      if (!isSame(ownItem, item) || isTouched?.(ownItem)) {
         throw new SamePassageError();
       }
     } else if (fileItem !== undefined) {
-      if (getKey(fileItem) !== getKey(item)) throw new SamePassageError();
+      if (!isSame(fileItem, item)) throw new SamePassageError();
     } else if (
       own.isReplaced[index] &&
       file.isReplaced[index] &&
@@ -862,144 +934,469 @@ const sameMarks = (one: readonly Mark[], two: readonly Mark[]) =>
 const toPassages = (markdown: string) =>
   markdown.match(/(?:[^\n]*\S[^\n]*(?:\n|$))+(?:[^\S\n]*\n)*|\s+/g) ?? [];
 
-/** The same merge for the code view, where the text is all there is. */
-export function mergeMarkdown(
+/**
+ * What has to go from `from` and what has to come in to get `to`. Which of two
+ * same words went doesn't matter, as the text is the same either way.
+ */
+function listChanges(from: string[], to: string[]) {
+  const changes: string[] = [];
+  for (const { added, removed, value } of diffArrays(from, to)) {
+    if (added || removed) {
+      changes.push(...value.map((text) => (added ? "+" : "-") + text));
+    }
+  }
+  return changes.sort().join("\0");
+}
+
+/**
+ * Whether the merge differs from the file by what the reviewer changed, and
+ * from the reviewer's version by what the file changed. It doesn't rely on how
+ * the merge was made, so it also notices a change that the merge overlooked.
+ */
+function hasBothChanges(
   base: string,
   ours: string,
   theirs: string,
-): string | null {
-  if (ours === base || ours === theirs) return theirs;
-  if (theirs === base) return ours;
-  // The code view has already made every line ending the same.
-  if (theirs.includes("\r")) return null;
-
-  let passages: string[];
-  try {
-    passages = mergeSequences(
-      toPassages(base),
-      toPassages(ours),
-      toPassages(theirs),
-      {
-        // What follows a passage can add a blank line after it.
-        getKey: (passage) => passage.trimEnd(),
-        merge: (before, own, file) => {
-          const text = mergeValue(
-            before.trimEnd(),
-            own.trimEnd(),
-            file.trimEnd(),
-          );
-          const space = [own, file]
-            .map((passage) => passage.slice(passage.trimEnd().length))
-            .reduce((one, two) => (two.length > one.length ? two : one));
-          return text + space;
-        },
-      },
+  merged: string,
+) {
+  // By word, an edit can look different next to another one on its line. By
+  // line, there can't be two edits on one.
+  return [/[^\n]*\n|[^\n]+$/g, /\n|[^\S\n]+|[\p{L}\p{N}]+|./gu].some((unit) => {
+    const split = (text: string) => text.match(unit) ?? [];
+    const [before, own, file, result] = [base, ours, theirs, merged].map(split);
+    return (
+      listChanges(file, result) === listChanges(before, own) &&
+      listChanges(own, result) === listChanges(before, file)
     );
+  });
+}
+
+const feedbackMetadata = String.raw`(?:${attributeMetadataBlock.source}|\{@[\s\S]+?@\}|\{#[A-Za-z][\w-]*\})`;
+const placedComment = new RegExp(
+  String.raw`\{>>[\s\S]*?<<\}(${feedbackMetadata})?`,
+  "g",
+);
+const placedSuggestion = new RegExp(
+  String.raw`(\+\+|--|~~)\}(${feedbackMetadata})`,
+  "g",
+);
+
+/**
+ * A file's text, and apart from that what its comments and suggestions say. The
+ * same comment can be in the text of one version and in the YAML of another.
+ */
+function readFeedback(
+  markdown: string,
+  { doc, comments, frontmatter, endmatter }: FileContent,
+  rename = (id: string) => id,
+) {
+  const items = new Map<string, FeedbackItem>();
+  const ids = new Set(comments.keys());
+  const add = (
+    { id, ...item }: Omit<CriticComment, "createdAt"> & { createdAt: string },
+    kind: string,
+  ) => {
+    ids.add(id);
+    const { with: partner, ...details } = item.extraMetadata ?? {};
+    if (partner) details.with = rename(partner);
+    items.set(rename(id), {
+      kind,
+      content: item.content,
+      author: [item.authorType, item.authorId ?? null],
+      // One without a time gets the time it's read.
+      createdAt: markdown.includes(item.createdAt) ? item.createdAt : null,
+      parentCommentId: item.parentCommentId && rename(item.parentCommentId),
+      scope: item.scope ?? null,
+      extraMetadata: Object.keys(details).length > 0 ? details : null,
+    });
+  };
+  for (const comment of comments.values()) {
+    // Not written yet, so it isn't saved either.
+    if (comment.content.trim()) add(comment, "comment");
+    else ids.add(comment.id);
+  }
+  for (const { changeId: id, kind, ...change } of collectCriticChangesFromDoc(
+    doc,
+  ).values()) {
+    add({ id, content: "", ...change }, kind);
+  }
+
+  const getKnownId = (metadata?: string) => {
+    const match = metadata?.match(/^\{#([\w-]+)|\bid(?:="|:\s*)([\w-]+)/);
+    const id = match?.[1] ?? match?.[2];
+    return id !== undefined && ids.has(id) ? id : null;
+  };
+  const isKnown = (metadata?: string) => getKnownId(metadata) !== null;
+  // Only one of two comments with the same id is in `comments`.
+  const placedIds = new Set<string>();
+  const isFirst = (metadata?: string) => {
+    const id = getKnownId(metadata);
+    if (!id || placedIds.has(id)) return false;
+    placedIds.add(id);
+    return true;
+  };
+  const { body } = splitYamlDocumentMetadata(markdown);
+  let text = body
+    .replaceAll("\r\n", "\n")
+    .replace(placedComment, (raw, metadata) => (isFirst(metadata) ? "\0" : raw))
+    .replace(/==\}((?:\{#[\w-]+\})+)/g, (raw, references) =>
+      isKnown(references) ? "==}\0" : raw,
+    )
+    .replace(placedSuggestion, (raw, marker, metadata) =>
+      isKnown(metadata) ? `${marker}}` : raw,
+    );
+  for (let previous = ""; previous !== text; ) {
+    previous = text;
+    text = text.replace(
+      /\{==((?:(?!\{==|==\})[\s\S])*)==\}(?=\0)/g,
+      (_raw, highlighted) => highlighted,
+    );
+  }
+
+  // What else is in the YAML, such as details that aren't text.
+  const other: string[] = [];
+  const { data = {} } = parseReviewEndmatter(endmatter);
+  for (const [name, value] of Object.entries(data)) {
+    const isFeedback = name === "comments" || name === "suggestions";
+    if (!isFeedback || !value || typeof value !== "object") {
+      other.push(`${name}: ${JSON.stringify(value)}\n`);
+      continue;
+    }
+    for (const [id, entry] of Object.entries(value)) {
+      if (!ids.has(id) || !entry || typeof entry !== "object") {
+        other.push(`${rename(id)}: ${JSON.stringify(entry)}\n`);
+        continue;
+      }
+      for (const [key, detail] of Object.entries(entry)) {
+        if (typeof detail === "string" || key === "occurrence") continue;
+        other.push(`${rename(id)}.${key}: ${JSON.stringify(detail)}\n`);
+      }
+    }
+  }
+  return {
+    items,
+    text: [frontmatter ?? "", text.replaceAll("\0", ""), ...other].join(""),
+  };
+}
+
+type FileContent = ReturnType<typeof criticMarkdownToEditorState>;
+
+interface FeedbackItem
+  extends Omit<
+    CriticComment,
+    "id" | "createdAt" | "authorType" | "authorId" | "scope"
+  > {
+  kind: string;
+  author: unknown[];
+  createdAt: string | null;
+  scope: string | null;
+}
+
+/** Each side's changes to what the comments and suggestions say. */
+function mergeFeedback(
+  base: ReadonlyMap<string, FeedbackItem>,
+  ours: ReadonlyMap<string, FeedbackItem>,
+  theirs: ReadonlyMap<string, FeedbackItem>,
+) {
+  const merged = new Map<string, FeedbackItem>();
+  for (const id of new Set([
+    ...base.keys(),
+    ...ours.keys(),
+    ...theirs.keys(),
+  ])) {
+    const [before, own, file] = [base, ours, theirs].map((side) =>
+      side.get(id),
+    );
+    if (before && own && file) {
+      const item = Object.fromEntries(
+        (Object.keys(file) as Array<keyof FeedbackItem>).map((key) => [
+          key,
+          mergeExactly(before[key], own[key], file[key]),
+        ]),
+      ) as unknown as FeedbackItem;
+      merged.set(id, item);
+    } else {
+      const item = mergeExactly(before, own, file);
+      if (item) merged.set(id, item);
+    }
+  }
+  return merged;
+}
+
+const toExact = (value: unknown) =>
+  JSON.stringify(value, (_key, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort())
+      : item,
+  );
+
+/** Like `mergeValue`, but the time that something was written counts as well. */
+function mergeExactly<T>(base: T, ours: T, theirs: T): T {
+  const [before, own, file] = [base, ours, theirs].map(toExact);
+  if (own === before || own === file) return theirs;
+  if (file === before) return ours;
+  throw new SamePassageError();
+}
+
+/**
+ * The last check on a merge, just before it's used: whether the Markdown that
+ * would be saved has everything that the reviewer and the agent each changed.
+ * If not, the reviewer is asked. That costs a click, and a lost edit is worse.
+ */
+export function keepsBothSides(
+  {
+    base,
+    ours,
+    theirs,
+    merged,
+  }: { base: string; ours: string; theirs: string; merged: string },
+  renamed: ReadonlyMap<string, string> = new Map(),
+  /** Reading a long file takes a while, so pass on what's been read. */
+  read: (markdown: string) => FileContent = criticMarkdownToEditorState,
+): boolean {
+  const before = readFeedback(base, read(base));
+  const own = readFeedback(ours, read(ours), (id) => renamed.get(id) ?? id);
+  const file = readFeedback(theirs, read(theirs));
+  const result = readFeedback(merged, read(merged));
+  if (!hasBothChanges(before.text, own.text, file.text, result.text)) {
+    return false;
+  }
+
+  let expected: Map<string, FeedbackItem>;
+  try {
+    expected = mergeFeedback(before.items, own.items, file.items);
   } catch (error) {
-    if (error instanceof SamePassageError) return null;
+    if (error instanceof SamePassageError) return false;
     throw error;
   }
-  const merged = passages
-    .map((passage, index) =>
-      index === passages.length - 1 || /\n[^\S\n]*\n$/.test(passage)
-        ? passage
-        : `${passage.trimEnd()}\n\n`,
-    )
-    .join("");
-  // Both can have given a new comment or suggestion the same id.
-  const [ownIds, fileIds] = [countIds(ours), countIds(theirs)];
-  const isRepeated = [...countIds(merged)].some(
-    ([id, count]) =>
-      count > Math.max(ownIds.get(id) ?? 0, fileIds.get(id) ?? 0),
-  );
-  return isRepeated ? null : merged;
-}
-
-/** How often each id is given to a comment or suggestion, in either form. */
-function countIds(markdown: string) {
-  const counts = new Map<string, number>();
-  for (const [, , inline, reference] of markdown.matchAll(
-    /(<<|\+\+|--|~~)\}\{(?:[^{}]*?\bid="([^"]*)"|#([\w-]+)\})/g,
-  )) {
-    const id = inline ?? reference;
-    counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const id of own.items.keys()) {
+    if (!before.items.has(id)) reopenThread(id, expected);
   }
-  return counts;
+  return (
+    expected.size === result.items.size &&
+    [...expected].every(([id, item]) => {
+      const saved = result.items.get(id);
+      // Saving gives a time to a comment that had none.
+      const hadNoTime = before.items.get(id)?.createdAt === null;
+      const createdAt =
+        item.createdAt === null || hadNoTime
+          ? saved?.createdAt
+          : item.createdAt;
+      return toExact(saved) === toExact({ ...item, createdAt });
+    })
+  );
 }
 
-/** What the reviewer wrote that the file doesn't have, for copying. */
-export function getOwnText(base: ReviewDocument, ours: ReviewDocument): string {
-  const baseIds = new Set(
-    getDocumentCriticChanges(base.doc).map(({ changeId }) => changeId),
-  );
-  const isAddition = ({ type, attrs }: Mark) =>
-    type.name === "criticChange" &&
-    (attrs.kind === "addition" || attrs.kind === "substitution-new");
-  const readBlocks = (doc: ProseMirrorNode) => {
-    const blocks: Array<{ text: string; added: string }> = [];
-    doc.descendants((node) => {
-      if (!node.isTextblock) return;
-      let text = "";
-      let added = "";
-      let lastId = "";
-      for (const child of node.children) {
-        const content =
-          child.type.name === "hardBreak" ? "\n" : child.textContent;
-        const change = child.marks.find(isAddition);
-        if (!change) {
-          text += content;
-        } else if (!baseIds.has(change.attrs.changeId)) {
-          if (added && lastId !== change.attrs.changeId) added += "\n";
-          lastId = change.attrs.changeId;
-          added += content;
-        }
-      }
-      blocks.push({
-        text: text.replace(noText, ""),
-        added: added.replace(noText, ""),
-      });
-      return false;
-    });
-    return blocks;
+/** Code view has no live rich editor. Preview the saved feedback against the
+ * incoming source, with the same final Markdown check as the rich editor. */
+export function previewSavedFeedback(
+  base: string,
+  ours: string,
+  theirs: string,
+) {
+  const schema = getSchema(createEditorExtensions(""));
+  const read = (markdown: string) => {
+    const content = criticMarkdownToEditorState(markdown);
+    return {
+      content,
+      doc: schema.nodeFromJSON(content.doc),
+      comments: content.comments,
+    };
   };
-
-  const before = readBlocks(base.doc);
-  const blocks = readBlocks(ours.doc);
-  const parts: string[] = [];
-  let position = 0;
-  for (const change of diffArrays(
-    before.map(({ text }) => text),
-    blocks.map(({ text }) => text),
-  )) {
-    if (change.removed) continue;
-    for (const block of blocks.slice(
-      position,
-      position + change.value.length,
-    )) {
-      if (change.added) parts.push(block.text);
-      parts.push(block.added);
-    }
-    position += change.value.length;
-  }
-  for (const { id, content } of ours.comments.values()) {
-    if (content !== base.comments.get(id)?.content) parts.push(content);
-  }
-  return parts.filter((part) => part.trim()).join("\n\n");
+  const file = read(theirs);
+  const review = mergeReview(read(base), read(ours), file, {
+    reservedIds: findCommentsInCode(theirs).flatMap(({ ids }) => ids),
+  });
+  if (!review) return null;
+  const merged = createSourcePreservingSerializer(theirs, file.content)(
+    review.doc.toJSON(),
+    review.comments,
+  );
+  return keepsBothSides({ base, ours, theirs, merged }, review.renamed)
+    ? merged
+    : null;
 }
 
-/** The same for the code view: the passages that aren't in the file. */
-export function getOwnMarkdown(base: string, ours: string): string {
-  const passages = toPassages(ours);
-  let position = 0;
-  const own: string[] = [];
-  for (const change of diffArrays(
-    toPassages(base).map((passage) => passage.trimEnd()),
-    passages.map((passage) => passage.trimEnd()),
-  )) {
-    if (change.removed) continue;
-    const end = position + change.value.length;
-    if (change.added) own.push(...passages.slice(position, end));
-    position = end;
+/** Passages, but with a code block in one piece even if it has blank lines. */
+function toCopiedPassages(markdown: string) {
+  const passages: string[] = [];
+  let fence = "";
+  for (const passage of toPassages(markdown)) {
+    if (fence) passages.push(passages.pop() + passage);
+    else passages.push(passage);
+    for (const [, marker, info] of passage.matchAll(
+      /^(?:[\s>]|[-*+] |\d+[.)] )*(`{3,}|~{3,})(.*)$/gm,
+    )) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && !info.trim()) fence = "";
+    }
   }
-  return own.join("").trim();
+  return passages;
+}
+
+interface MarkdownChange {
+  /** Both positions refer to the starting file. */
+  offset: number;
+  line: number;
+  before: string;
+  after: string;
+}
+
+/** Keep separators as tokens so adding a paragraph at EOF doesn't replace the
+ * preceding one. Nothing is normalized, including the final line ending. */
+function copyTokens(markdown: string) {
+  return toCopiedPassages(markdown).flatMap((passage) => {
+    const body = passage.replace(/(?:\r?\n)+$/, "");
+    const breaks = passage.slice(body.length).match(/\r?\n/g) ?? [];
+    return body ? [body, ...breaks] : breaks;
+  });
+}
+
+export function getMarkdownChanges(
+  base: string,
+  ours: string,
+): MarkdownChange[] {
+  const runs: MarkdownChange[][] = [];
+  let run: MarkdownChange[] | undefined;
+  let offset = 0;
+  let line = 1;
+  let open: MarkdownChange | undefined;
+  for (const part of diffArrays(copyTokens(base), copyTokens(ours))) {
+    const text = part.value.join("");
+    if (part.added || part.removed) {
+      if (!open) {
+        open = { offset, line, before: "", after: "" };
+        if (!run) {
+          run = [];
+          runs.push(run);
+        }
+        run.push(open);
+      }
+      if (part.removed) open.before += text;
+      else open.after += text;
+    } else {
+      open = undefined;
+      if (text.trim()) run = undefined;
+    }
+    if (!part.added) {
+      offset += text.length;
+      line += text.split("\n").length - 1;
+    }
+  }
+  // A matching blank line doesn't tell us which paragraph was replaced
+  // when its neighbor was inserted or deleted. Quote that whole run.
+  return runs.flatMap((run) => {
+    if (run.length === 1 || run.every(({ before, after }) => before && after))
+      return run;
+    const first = run[0];
+    for (const change of run.slice(1)) {
+      const gap = base.slice(first.offset + first.before.length, change.offset);
+      first.before += gap + change.before;
+      first.after += gap + change.after;
+    }
+    // Keep the shared paragraph break outside the quoted replacement.
+    while (first.before.endsWith("\n")) {
+      const ending = first.before.endsWith("\r\n") ? "\r\n" : "\n";
+      if (!first.after.endsWith(ending)) break;
+      first.before = first.before.slice(0, -ending.length);
+      first.after = first.after.slice(0, -ending.length);
+    }
+    return [first];
+  });
+}
+
+/** Plain comment text is useful on its own. Only take that shortcut when
+ * adding the comments to the original accounts for the entire pending save. */
+function commentsOnly(base: string, ours: string): string | null {
+  if (!ours.includes("{>>") && !ours.includes("comments:")) return null;
+  const before = criticMarkdownToEditorState(base);
+  const after = criticMarkdownToEditorState(ours);
+  const texts: string[] = [];
+  for (const [id, comment] of after.comments) {
+    if (comment.content !== before.comments.get(id)?.content)
+      texts.push(comment.content);
+  }
+  if (!texts.length) return null;
+  for (const [id, comment] of before.comments) {
+    const next = after.comments.get(id);
+    if (!next || !isSame(comment, { ...next, content: comment.content }))
+      return null;
+  }
+
+  const schema = getSchema(createEditorExtensions(""));
+  const withoutAdded = filterCommentIds(schema.nodeFromJSON(after.doc), (id) =>
+    before.comments.has(id),
+  );
+  if (!withoutAdded.eq(schema.nodeFromJSON(before.doc))) return null;
+  // Check the source in both directions. A serializer may normalize a list
+  // marker while adding a comment to that same item.
+  const add = createSourcePreservingSerializer(base, before);
+  const undo = createSourcePreservingSerializer(ours, after);
+  if (
+    add(after.doc, after.comments) !== ours ||
+    undo(before.doc, before.comments) !== base
+  )
+    return null;
+  return texts.join("\n\n");
+}
+
+/** Quote a neighbor so an addition can still be placed if lines moved on disk. */
+function additionLocation(lines: string[], line: number, atLineStart: boolean) {
+  let index = line - 1;
+  if (atLineStart) {
+    while (index < lines.length && !lines[index].trim()) index++;
+  }
+  const before = atLineStart && index < lines.length;
+  if (!before) {
+    // A final newline starts an empty line in the split, not another passage.
+    index = line - 1;
+    while (index >= 0 && !lines[index].trim()) index--;
+    if (index < 0)
+      return line === 1 ? "at the start of the file" : "at the end of the file";
+  }
+  const text = lines[index].trim();
+  const quote = text.length > 140 ? `${text.slice(0, 140)}…` : text;
+  return `${before ? "before" : "after"} “${quote}” (original line ${index + 1})`;
+}
+
+function formatChange(
+  { line, offset, before, after }: MarkdownChange,
+  base: string,
+  lines: string[],
+) {
+  // A final paragraph can take its preceding blank line with it. Label
+  // the line with the words, and quote differences made of whitespace.
+  const leading = before.match(/^(?:\r?\n)+/)?.[0] ?? "";
+  const start = before.trim() ? line + leading.split("\n").length - 1 : line;
+  const whitespace = before.trim() === after.trim();
+  const show = (text: string) =>
+    whitespace || !text.trim() ? JSON.stringify(text) : text;
+  if (!after) return `Deleted (original line ${start})\n${show(before)}`;
+  if (!before) {
+    const at = additionLocation(
+      lines,
+      line,
+      offset === 0 || base[offset - 1] === "\n",
+    );
+    return `Added ${at}\n${show(after)}`;
+  }
+  return `Before (original line ${start})\n${show(before)}\n\nAfter\n${show(after)}`;
+}
+
+export function getOwnMarkdown(base: string, ours: string): string {
+  if (base === ours) return "";
+  try {
+    const comments = commentsOnly(base, ours);
+    if (comments) return comments;
+  } catch {
+    // A partial edit in code view needn't parse to be copied.
+  }
+  let copy = "";
+  const lines = base.split("\n");
+  for (const change of getMarkdownChanges(base, ours)) {
+    if (copy && !copy.endsWith("\n\n"))
+      copy += copy.endsWith("\n") ? "\n" : "\n\n";
+    copy += formatChange(change, base, lines);
+  }
+  return copy;
 }

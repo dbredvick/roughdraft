@@ -68,6 +68,12 @@ async function holdNextSaveAnswer(page: Page) {
   };
 }
 
+function reviewPanel(page: Page) {
+  return page
+    .getByTestId(/^document-(review-rail|comment-fallback)$/)
+    .filter({ visible: true });
+}
+
 test.describe("stale writes", () => {
   let projectDir: string;
 
@@ -123,6 +129,14 @@ test.describe("stale writes", () => {
       await expect(richTextEditor(page)).toContainText("Then celebrate.");
       await expect(notice).toContainText("older copy");
       expect(read()).toBe(edited);
+      const toggle = page.getByTestId("document-editor-view-toggle");
+      await expect
+        .poll(async () => {
+          const banner = await notice.boundingBox();
+          const button = await toggle.boundingBox();
+          return banner && button && button.y - (banner.y + banner.height);
+        })
+        .toBeGreaterThanOrEqual(0);
 
       await notice.getByRole("button", { name: "Restore feedback" }).click();
       await expect
@@ -133,6 +147,39 @@ test.describe("stale writes", () => {
       await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
     });
   }
+
+  test("restores a saved Code view suggestion alongside the latest prose", async ({
+    page,
+  }) => {
+    const original = "# Draft\n\nShip on Friday.\n\nCall the team.\n";
+    const filePath = writeProjectFile(projectDir, "plan.md", original);
+    const read = () => readProjectFile(projectDir, "plan.md");
+    await openMarkdownFile(page, filePath, "code");
+    const editor = codeEditor(page);
+    await expect(editor).toContainText("Friday");
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    const suggestion =
+      '{~~Friday~>Monday~~}{id="s1" by="user" at="2027-01-01T00:00:00.000Z"}';
+    const saved = original
+      .replace("Friday", suggestion)
+      .replace("Draft", "Later");
+    await page.keyboard.insertText(saved);
+    await expect.poll(read).toBe(saved);
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+
+    const outside = original.replace("Call", "Email");
+    fs.writeFileSync(filePath, outside);
+    const restore = fileConflictNotice(page).getByRole("button", {
+      name: "Restore feedback",
+    });
+    await expect(restore).toBeVisible();
+    await expect(editor).toContainText("Monday");
+    await expect(editor).toContainText("Email");
+    expect(read()).toBe(outside);
+    await restore.click();
+    await expect.poll(read).toBe(outside.replace("Friday", suggestion));
+  });
 
   test("asks before accepting missing feedback when an agent removed it and edited prose", async ({
     page,
@@ -357,47 +404,50 @@ test.describe("stale writes", () => {
     await expect(fileConflictNotice(page)).toHaveCount(0);
   });
 
-  test("keeps a half-written comment and the agent's edit to another paragraph @smoke", async ({
-    page,
-  }) => {
-    const paragraphs = (first: string, third: string) =>
-      `# Plan\n\n${first}\n\nTell the team.\n\n${third}\n`;
-    const filePath = writeProjectFile(
-      projectDir,
-      "both.md",
-      paragraphs("Ship it on Friday.", "Then rest."),
-    );
-    await openMarkdownFile(page, filePath);
-    await selectRichText(page, "Friday");
-    await page.getByTestId("selection-menu-action-comment").click();
-    const box = page.getByTestId("document-review-rail").getByRole("textbox");
-    await box.pressSequentially("Not before");
+  for (const width of [1280, 390]) {
+    test(`keeps a half-written comment and the agent's edit to another paragraph at ${width}px @smoke`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const paragraphs = (first: string, third: string) =>
+        `# Plan\n\n${first}\n\nTell the team.\n\n${third}\n`;
+      const filePath = writeProjectFile(
+        projectDir,
+        "both.md",
+        paragraphs("Ship it on Friday.", "Then rest."),
+      );
+      await openMarkdownFile(page, filePath);
+      await selectRichText(page, "Friday");
+      await page.getByTestId("selection-menu-action-comment").click();
+      const box = reviewPanel(page).getByRole("textbox");
+      await box.pressSequentially("Not before");
 
-    // The agent's comment has the id the page gave to the one being written.
-    const third =
-      'Then {==celebrate==}{>>Or rest?<<}{id="c1" by="AI" at="2027-01-01T00:00:00.000Z"}.';
-    fs.writeFileSync(
-      filePath,
-      paragraphs("Ship it on Friday.", third).replace(
-        "# Plan\n",
-        "# Plan\n\nA new summary.\n",
-      ),
-    );
-    await expect(richTextEditor(page)).toContainText("Then celebrate.");
-    await expect(box).toBeFocused();
-    await page.keyboard.type(" Monday.");
-    await expect(box).toHaveValue("Not before Monday.");
-    await box.press("ControlOrMeta+Enter");
+      // The agent's comment has the id the page gave to the one being written.
+      const third =
+        'Then {==celebrate==}{>>Or rest?<<}{id="c1" by="AI" at="2027-01-01T00:00:00.000Z"}.';
+      fs.writeFileSync(
+        filePath,
+        paragraphs("Ship it on Friday.", third).replace(
+          "# Plan\n",
+          "# Plan\n\nA new summary.\n",
+        ),
+      );
+      await expect(richTextEditor(page)).toContainText("Then celebrate.");
+      await expect(box).toBeFocused();
+      await page.keyboard.type(" Monday.");
+      await expect(box).toHaveValue("Not before Monday.");
+      await box.press("ControlOrMeta+Enter");
 
-    await expect
-      .poll(() => readProjectFile(projectDir, "both.md"))
-      .toContain('{==Friday==}{>>Not before Monday.<<}{id="c2"');
-    const saved = readProjectFile(projectDir, "both.md");
-    expect(saved).toContain("A new summary.");
-    expect(saved).toContain(third);
-    await expect(fileConflictNotice(page)).toHaveCount(0);
-    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
-  });
+      await expect
+        .poll(() => readProjectFile(projectDir, "both.md"))
+        .toContain('{==Friday==}{>>Not before Monday.<<}{id="c2"');
+      const saved = readProjectFile(projectDir, "both.md");
+      expect(saved).toContain("A new summary.");
+      expect(saved).toContain(third);
+      await expect(fileConflictNotice(page)).toHaveCount(0);
+      await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    });
+  }
 
   test("holds the page still when the agent adds text above a comment being written", async ({
     page,
@@ -417,7 +467,7 @@ test.describe("stale writes", () => {
     await paragraph.click();
     await richTextPoint(page, "Paragraph 40", { select: true });
     await page.getByTestId("selection-menu-action-comment").click();
-    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    const box = reviewPanel(page).getByRole("textbox");
     await box.fill("Not yet");
     // Opening the rail moves the page for a moment.
     await page.waitForTimeout(500);
@@ -469,29 +519,142 @@ test.describe("stale writes", () => {
     page,
   }) => {
     await muteLiveEvents(page);
-    const plan = (bullet: string, last: string) =>
-      `# Plan\n\n${bullet} One\n${bullet} Two\n\n${last}\n`;
-    // Without a save in between, the switch is what has to keep the edit.
-    for (const last of ["Rest.", "Celebrate."]) {
-      const name = `source-${last}md`;
-      const filePath = writeProjectFile(projectDir, name, plan("-", "Rest."));
-      await openMarkdownFile(page, filePath, "code");
-      await expect(codeEditor(page)).toContainText("Rest.");
-      fs.writeFileSync(filePath, plan("-", last));
-      await codeEditor(page).getByText("- One").click();
-      for (const key of ["Home", "Delete", "*", "ArrowDown"])
-        await page.keyboard.press(key);
-      for (const key of ["Home", "Delete", "*"]) await page.keyboard.press(key);
-      await page.getByTestId("document-editor-view-toggle").click();
-      await expect(richTextEditor(page)).toContainText("Two");
-      await expect
-        .poll(() => readProjectFile(projectDir, name))
-        .toBe(plan("*", last));
-      await expect(fileConflictNotice(page)).toHaveCount(0);
-      await expect(richTextEditor(page)).toContainText(last);
-      await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
-    }
+    const original = "# Plan\n\n- One\n- Two\n\nRest.\n";
+    const filePath = writeProjectFile(projectDir, "source.md", original);
+    await openMarkdownFile(page, filePath, "code");
+    await codeEditor(page).getByText("- One").click();
+    for (const key of ["Home", "Delete", "*", "ArrowDown"])
+      await page.keyboard.press(key);
+    for (const key of ["Home", "Delete", "*"]) await page.keyboard.press(key);
+    await page.getByTestId("document-editor-view-toggle").click();
+    await expect(richTextEditor(page)).toContainText("Two");
+    await expect(documentSaveStatus(page)).toHaveAccessibleName("Saved");
+    expect(readProjectFile(projectDir, "source.md")).toBe(
+      original.replaceAll("- ", "* "),
+    );
   });
+
+  const inPlan = (passage: string) => `# Plan\n\n${passage}\n\nThen rest.\n`;
+  const codeBlock = (gap: string) =>
+    `\`\`\`text\nheading field${gap}value field\n\`\`\``;
+  const repeated = "# Plan\n\nRepeat.\n\n\nRepeat.\n\nLast.\n";
+  const comment = 'Ship {==Friday==}{>>Please confirm.<<}{id="c1" by="Drew"}.';
+  const dated = comment.replace(
+    'by="Drew"',
+    'by="Drew" at="2027-01-01T00:00:00.000Z"',
+  );
+  const codeChanges = [
+    {
+      edit: "an empty line removed inside a code block",
+      start: inPlan(codeBlock("\n\n\n")),
+      draft: inPlan(codeBlock("\n\n")),
+      copied: `After\n${codeBlock("\n\n")}`,
+    },
+    {
+      edit: "two trailing spaces removed inside a code block",
+      start: inPlan(codeBlock("  \n")),
+      draft: inPlan(codeBlock("\n")),
+      copied: `After\n${codeBlock("\n")}`,
+    },
+    {
+      edit: "an extra blank line removed between paragraphs",
+      start: inPlan("Ship Friday.\n"),
+      draft: inPlan("Ship Friday."),
+      copied: 'Deleted (original line 5)\n"\\n"',
+    },
+    {
+      edit: "a removed final newline",
+      start: inPlan("Ship Friday."),
+      draft: inPlan("Ship Friday.").trimEnd(),
+      copied: 'Deleted (original line 5)\n"\\n"',
+    },
+    {
+      edit: "a deletion when each side deletes a different Repeat paragraph",
+      start: repeated,
+      draft: repeated.replace("Repeat.\n\n\n", ""),
+      disk: repeated.replace("Repeat.\n\nLast", "Last"),
+      copied: /Deleted [^\n]+\n\nRepeat\.\n\n/,
+    },
+    {
+      edit: "a changed list marker after switching views",
+      start: inPlan("- One"),
+      draft: inPlan("* One"),
+      copied: "After\n* One",
+      switchViews: true,
+    },
+    {
+      edit: "a comment's new author after switching views",
+      start: inPlan(dated),
+      draft: inPlan(dated.replace("Drew", "Reviewer")),
+      copied: 'by="Reviewer"',
+      switchViews: true,
+    },
+    {
+      edit: "an added timestamp after switching views",
+      start: inPlan(comment),
+      draft: inPlan(dated),
+      copied: 'at="2027-01-01T00:00:00.000Z"',
+      switchViews: true,
+    },
+  ];
+  for (const { path, isMuted } of [
+    { path: "when the file changes", isMuted: false },
+    { path: "when a save is turned away", isMuted: true },
+  ]) {
+    for (const {
+      edit,
+      start,
+      draft,
+      disk = start.replace("rest", "celebrate"),
+      copied,
+      switchViews,
+    } of codeChanges) {
+      test(`keeps ${edit} in a Code view conflict ${path}`, async ({
+        page,
+        context,
+      }) => {
+        await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+        if (isMuted) await muteLiveEvents(page);
+        const filePath = writeProjectFile(projectDir, "source.md", start);
+        // Stop autosave so the watcher case cannot pass via a rejected save.
+        await page.clock.install();
+        await openMarkdownFile(page, filePath, "code");
+        const editor = codeEditor(page);
+        await expect(editor).toContainText("Plan");
+        await editor.click();
+        await page.clock.pauseAt(new Date(Date.now() + 60_000));
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.insertText(draft);
+        const toggle = page.getByTestId("document-editor-view-toggle");
+        if (switchViews) {
+          await toggle.click();
+          await expect(richTextEditor(page)).toContainText("Then rest.");
+        }
+
+        fs.writeFileSync(filePath, disk);
+        if (isMuted) await page.clock.fastForward(1000);
+        const notice = fileConflictNotice(page);
+        await expect(notice).toBeVisible();
+        await expect(documentSaveStatus(page)).toHaveAccessibleName(
+          isMuted ? "Save conflict" : "File changed on disk",
+        );
+        await page.clock.resume();
+        await notice.getByTestId("file-conflict-action-copy").click();
+        await expect(notice).toContainText("Copied");
+        expect(
+          await page.evaluate(() => navigator.clipboard.readText()),
+        ).toMatch(copied);
+        if (switchViews) await toggle.click();
+        // Preserve every line break and space, including the empty final line.
+        expect(
+          await editor.evaluate((field) =>
+            Array.from(field.children, (line) => line.textContent).join("\n"),
+          ),
+        ).toBe(draft);
+        expect(readProjectFile(projectDir, "source.md")).toBe(disk);
+      });
+    }
+  }
 
   test("copies an edit only the code view shows along with a half-written comment", async ({
     page,
@@ -513,7 +676,7 @@ test.describe("stale writes", () => {
     await page.getByTestId("document-editor-view-toggle").click();
     await selectRichText(page, "Friday");
     await page.getByTestId("selection-menu-action-comment").click();
-    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    const box = reviewPanel(page).getByRole("textbox");
     await box.fill("Not before Monday.");
 
     const notice = fileConflictNotice(page);
@@ -523,7 +686,7 @@ test.describe("stale writes", () => {
     await notice.getByTestId("file-conflict-action-copy").click();
     await expect(notice).toContainText("Copied");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-      "* One\n\nNot before Monday.",
+      "Before (original line 3)\n- One\n\nAfter\n* One\n\nDraft comment\nNot before Monday.",
     );
 
     // The file gets the edit, and the comment stays in its box.
@@ -538,6 +701,96 @@ test.describe("stale writes", () => {
     );
     await expect(box).toHaveValue("Not before Monday.");
   });
+
+  for (const width of [1280, 390]) {
+    test(`copies a deleted paragraph and a replacement from code view at ${width}px`, async ({
+      page,
+      context,
+    }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await muteLiveEvents(page);
+      await page.setViewportSize({ width, height: 844 });
+      const original =
+        "# Plan\n\nBook a room.\n\nTell the team.\n\nShip Friday.\n";
+      const filePath = writeProjectFile(projectDir, "delete.md", original);
+      await openMarkdownFile(page, filePath, "code");
+      await expect(codeEditor(page)).toContainText("Ship Friday.");
+      fs.writeFileSync(filePath, original.replace("Friday", "Tuesday"));
+      await codeEditor(page).click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText(
+        "# Plan\n\nTell the team.\n\nShip Monday.\n",
+      );
+
+      const notice = fileConflictNotice(page);
+      await expect(notice).toContainText("Save conflict");
+      await notice.getByTestId("file-conflict-action-copy").click();
+      await expect(notice).toContainText("Copied");
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      expect(copied).toContain("Book a room.");
+      expect(copied).toMatch(/deleted/i);
+      expect(copied).toContain("Ship Friday.");
+      expect(copied).toContain("Ship Monday.");
+      expect(copied).not.toContain("Ship Tuesday.");
+    });
+
+    test(`copies edits that leave the words alone along with other edits at ${width}px`, async ({
+      page,
+      context,
+    }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await muteLiveEvents(page);
+      await page.setViewportSize({ width, height: 844 });
+      const name = `copy-format-${width}.md`;
+      const plan = (title: string) =>
+        `# ${title}\n\nRead [the notes](https://example.com/old).\n\nShip it on Friday.\n\nTell the team.\n\nThen rest.\n`;
+      const filePath = writeProjectFile(projectDir, name, plan("Plan"));
+      await openMarkdownFile(page, filePath);
+      const editor = richTextEditor(page);
+      await expect(editor).toContainText("Friday");
+      await page.getByTestId("document-mode-trigger").click();
+      await page.getByTestId("document-mode-option-editing").click();
+      fs.writeFileSync(filePath, plan("New plan"));
+
+      // The first save that fails is what reports the change, so this has to
+      // conflict with it.
+      await selectRichText(page, "Plan");
+      await page.keyboard.type("My plan");
+      const notice = fileConflictNotice(page);
+      await expect(notice).toContainText("Save conflict");
+      await editor.getByRole("link", { name: "the notes" }).click();
+      const address = page.getByTestId("link-url-input");
+      await expect(address).toHaveValue("https://example.com/old");
+      await address.fill("https://example.com/new");
+      await address.press("Enter");
+      await selectRichText(page, "Friday");
+      await page.keyboard.press("ControlOrMeta+b");
+      await selectRichText(page, "the team");
+      await page.keyboard.type("everyone");
+      await selectRichText(page, "rest");
+      await page.getByTestId("selection-menu-action-comment").click();
+      await reviewPanel(page).getByRole("textbox").fill("For how long?");
+
+      await expect(notice).toContainText(
+        "your edits and the comment you’re writing",
+      );
+      await notice.getByTestId("file-conflict-action-copy").click();
+      await expect(notice).toContainText("Copied");
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        [
+          "Before (original line 1)\n# Plan",
+          "After\n# My plan",
+          "Before (original line 3)\nRead [the notes](https://example.com/old).",
+          "After\nRead [the notes](https://example.com/new).",
+          "Before (original line 5)\nShip it on Friday.",
+          "After\nShip it on **Friday**.",
+          "Before (original line 7)\nTell the team.",
+          "After\nTell everyone.",
+          "Draft comment\nFor how long?",
+        ].join("\n\n"),
+      );
+    });
+  }
 
   test("offers only copying while the file is gone, and saves once it's back", async ({
     page,
@@ -560,7 +813,7 @@ test.describe("stale writes", () => {
 
     await selectRichText(page, "Friday");
     await page.getByTestId("selection-menu-action-comment").click();
-    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    const box = reviewPanel(page).getByRole("textbox");
     await box.fill("Not before Monday.");
     await expect(notice.getByRole("button")).toHaveText([
       "Back to your comment",
@@ -599,7 +852,7 @@ test.describe("stale writes", () => {
     await openMarkdownFile(page, filePath);
     await selectRichText(page, "Friday");
     await page.getByTestId("selection-menu-action-comment").click();
-    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    const box = reviewPanel(page).getByRole("textbox");
     await box.fill("Not before Monday.");
     fs.writeFileSync(filePath, "# Plan\n\nShip it on Tuesday.\n");
     await box.press("ControlOrMeta+Enter");
@@ -624,9 +877,11 @@ test.describe("stale writes", () => {
         `# Plan\n\n{==Ship it==}{>>Too soon?<<}{#c1} on ${day}.\n`;
       const filePath = writeProjectFile(projectDir, name, plan("Friday"));
       await openMarkdownFile(page, filePath);
-      const rail = page.getByTestId("document-review-rail");
+      const rail = reviewPanel(page);
       await richTextEditor(page).getByText("Ship it").click();
-      await rail.getByTestId(`comment-rail-c1-action-${action}`).click();
+      await rail
+        .getByTestId(new RegExp(`^comment-(rail|banner)-c1-action-${action}$`))
+        .click();
       const box = rail.getByRole("textbox");
       await box.fill("Not before Monday.");
 
@@ -658,11 +913,7 @@ test.describe("stale writes", () => {
       await openMarkdownFile(page, filePath);
       await selectRichText(page, "Friday");
       await page.getByTestId("selection-menu-action-comment").click();
-      const box = page
-        .getByTestId(
-          width === 390 ? "document-comment-fallback" : "document-review-rail",
-        )
-        .getByRole("textbox");
+      const box = reviewPanel(page).getByRole("textbox");
       await box.fill("Not before Monday.");
 
       fs.writeFileSync(filePath, plan("Tuesday"));
@@ -703,7 +954,9 @@ test.describe("stale writes", () => {
 
   test("says a reload also discards edits that couldn't be saved", async ({
     page,
+    context,
   }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await muteLiveEvents(page);
     await page.setViewportSize({ width: 768, height: 844 });
     const filePath = writeProjectFile(
@@ -733,8 +986,12 @@ test.describe("stale writes", () => {
     await expect(notice).toContainText(
       "discards your edits and the suggestion you’re writing, so copy them first.",
     );
-    await expect(notice.getByTestId("file-conflict-action-copy")).toHaveText(
-      "Copy your changes",
+    const copy = notice.getByTestId("file-conflict-action-copy");
+    await expect(copy).toHaveText("Copy your changes");
+    await copy.click();
+    await expect(copy).toHaveText("Copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(
+      "\n\nDraft suggestion\nLaunch plan",
     );
   });
 
@@ -773,6 +1030,21 @@ test.describe("stale writes", () => {
     await page.waitForTimeout(200);
     await expect(status).toHaveAccessibleName("Autosave paused");
     await expect(codeEditor(page)).toContainText("Local.");
+  });
+
+  test("resets Copied when the document changes", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await muteLiveEvents(page);
+    const filePath = writeProjectFile(projectDir, "copied.md", "# Plan\n");
+    await openMarkdownFile(page, filePath, "code");
+    await expect(codeEditor(page)).toContainText("Plan");
+    fs.writeFileSync(filePath, "# Updated plan\n");
+    await appendInCodeEditor(page, "One.");
+    const copy = page.getByTestId("file-conflict-action-copy");
+    await copy.click();
+    await expect(copy).toHaveText("Copied");
+    await appendInCodeEditor(page, "Two.");
+    await expect(copy).toHaveText("Copy your changes", { timeout: 1000 });
   });
 
   test("overwrite after conflict marks the current draft saved", async ({
@@ -927,14 +1199,19 @@ test.describe("stale writes", () => {
 
     const conflictNotice = fileConflictNotice(page);
     await expect(conflictNotice).toBeVisible();
-    await expect(conflictNotice).toHaveCSS("position", "fixed");
+    await codeEditor(page)
+      .getByText("Local draft at the bottom.")
+      .scrollIntoViewIfNeeded();
+    await expect(conflictNotice).toBeInViewport({ ratio: 1 });
     await expect(conflictNotice).toContainText(
       "Roughdraft couldn’t combine your unsaved edits",
     );
     await expect(conflictNotice).toContainText(
-      "Autosave is paused until you choose which to keep.",
+      "Reloading discards them, so copy them first.",
     );
-    await expect(page.getByTestId("file-conflict-action-reload")).toBeVisible();
+    await expect(page.getByTestId("file-conflict-action-reload")).toHaveText(
+      "Discard and reload",
+    );
     await expect(
       page.getByTestId("file-conflict-action-keep-editing"),
     ).toBeVisible();

@@ -1,11 +1,14 @@
+import fs from "node:fs";
+import path from "node:path";
 import { getSchema } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { criticMarkdownToEditorState } from "../src/critic-markup";
 import { createEditorExtensions } from "../src/editor-extensions";
 import {
-  getOwnText,
-  mergeMarkdown,
+  getMarkdownChanges,
+  getOwnMarkdown,
+  keepsBothSides,
   mergeReview,
   updateDocument,
 } from "../src/merge-review";
@@ -35,10 +38,16 @@ function merge(
   updateDocument(tr, merged.doc);
   expect(tr.doc.toJSON()).toEqual(merged.doc.toJSON());
 
-  return createSourcePreservingSerializer(
+  const markdown = createSourcePreservingSerializer(
     theirs,
     criticMarkdownToEditorState(theirs),
   )(merged.doc.toJSON(), merged.comments);
+  return keepsBothSides(
+    { base, ours, theirs, merged: markdown },
+    merged.renamed,
+  )
+    ? markdown
+    : null;
 }
 
 /** The text a comment or suggestion is on, after the file was read again. */
@@ -197,10 +206,54 @@ describe("merging a changed file into a review", () => {
     const merged = merge(
       base,
       own,
-      `{==Ship==}{>>When?<<}${meta("c1", ' resolved="Done"')} it.\n`,
+      `{==Ship==}{>>When?<<}${meta("c1", ' status="resolved" resolved="Done"')} it.\n`,
     );
     expect(merged).toContain("Not yet!");
     expect(merged).not.toContain("resolved");
+  });
+
+  it.each([
+    ["text", "Why?", "Why not?"],
+    ["status", '"}.', '" status="resolved"}.'],
+  ])("keeps either side's change to a comment's %s", (_name, from, to) => {
+    const base = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const changed = base.replace(from, to);
+    const edited = base.replace("Then rest", "Then celebrate");
+    const expected = changed.replace("Then rest", "Then celebrate");
+    expect(merge(base, changed, edited)).toBe(expected);
+    expect(merge(base, edited, changed)).toBe(expected);
+  });
+
+  it.each([
+    ["author", 'by="user"', 'by="Reviewer"'],
+    ["time", "2027-01-01", "2027-01-02"],
+    ["id", 'id="c1"', 'id="c2"'],
+  ])("asks before merging a local change to a comment's %s", (_, from, to) => {
+    const base = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const edited = base.replace("Then rest", "Then celebrate");
+    expect(
+      mergeReview(read(base), read(base.replace(from, to)), read(edited)),
+    ).toBeNull();
+  });
+
+  it("accepts a change of author from the file", () => {
+    const base = plan.replace("Friday", comment("Friday", "Why?", "c1"));
+    const edited = base.replace("Then rest", "Then celebrate");
+    expect(
+      merge(base, edited, base.replace('by="user"', 'by="Reviewer"')),
+    ).toBe(edited.replace('by="user"', 'by="Reviewer"'));
+  });
+
+  it("asks when the time of a comment or suggestion was changed", () => {
+    for (const item of [
+      comment("Friday", "Why?", "c1"),
+      `{~~Friday~>Monday~~}${meta("s1")}`,
+    ]) {
+      const base = plan.replace("Friday", item);
+      const changed = base.replace("2027-01-01", "2027-01-02");
+      const edited = base.replace("Then rest", "Then celebrate");
+      expect(merge(base, changed, edited)).toBeNull();
+    }
   });
 
   it("keeps paragraphs that both added in the same place", () => {
@@ -242,16 +295,6 @@ describe("merging a changed file into a review", () => {
     const own = base.replace("Friday", comment("Friday", "Why?", "c1"));
     expect(merge(base, own, base.replace("title: Plan", "title: New"))).toBe(
       own.replace("title: Plan", "title: New"),
-    );
-  });
-
-  it("collects what the reviewer wrote", () => {
-    const own = plan
-      .replace("Friday", comment("Friday", "Why then?", "c1"))
-      .replace("team", `{~~team~>whole company~~}${meta("s1")}`)
-      .replace("Then rest.", "Then celebrate.");
-    expect(getOwnText(read(plan), read(own))).toBe(
-      "whole company\n\nThen celebrate.\n\nWhy then?",
     );
   });
 });
@@ -329,38 +372,233 @@ describe("writes from an older copy of a saved review", () => {
   });
 });
 
-describe("merging Markdown in the code view", () => {
-  const base = "# Plan\n\nOne\nmore.\n\nTwo.\n";
+describe("copying what the file doesn't have", () => {
+  const plan =
+    "# Plan\n\nRead [the notes](https://old.test).\n\n![Chart](old.png)\n\n## Rollout\n\n```js\nship();\n\nrest();\n```\n\nShip on Friday.\n\nTell the team.\n";
+  const copy = (own: string, base = plan) => getOwnMarkdown(base, own);
 
-  it("keeps changes to different paragraphs", () => {
-    expect(
-      mergeMarkdown(
-        base,
-        base.replace("more", "less"),
-        base.replace("Two.", "Two!\n\nThree."),
-      ),
-    ).toBe("# Plan\n\nOne\nless.\n\nTwo!\n\nThree.\n");
-    expect(mergeMarkdown(base, `${base}\nMine.\n`, `${base}\nFile.\n`)).toBe(
-      `${base}\nMine.\n\nFile.\n`,
+  it("rebuilds the exact draft from the changes to each repository Markdown file", () => {
+    const root = path.resolve(import.meta.dirname, "../../..");
+    const files = fs.globSync(
+      ["*.md", "docs/**/*.md", "packages/**/*.md", ".codex/skills/**/*.md"],
+      {
+        cwd: root,
+        exclude: (name) =>
+          /^(node_modules|dist|test-results)$/.test(path.basename(name)),
+      },
+    );
+    expect(files).toContain("README.md");
+    const edits = {
+      delete: (text: string) => text.replace(/^[\s\S]*?\n\n/, ""),
+      move: (text: string) =>
+        text.replace(/^([\s\S]*?)\n\n([\s\S]*)$/, "$2\n\n$1"),
+      join: (text: string) => text.replace("\n\n", " "),
+      split: (text: string) => text.replace(/(\S) (\S)/, "$1\n\n$2"),
+      replace: (text: string) => text.replace(/\S+(\s*)$/, "Monday.$1"),
+    };
+    const together = (text: string) =>
+      Object.values(edits).reduce((draft, edit) => edit(draft), text);
+    for (const file of files) {
+      const base = fs.readFileSync(path.join(root, file), "utf8");
+      for (const [name, edit] of Object.entries({ ...edits, together })) {
+        const draft = edit(base);
+        const changes = getMarkdownChanges(base, draft);
+        let rebuilt = base;
+        for (const { offset, before, after } of changes.reverse()) {
+          const end = offset + before.length;
+          expect(rebuilt.slice(offset, end), `${file} (${name})`).toBe(before);
+          rebuilt = rebuilt.slice(0, offset) + after + rebuilt.slice(end);
+        }
+        expect(rebuilt, `${file} (${name})`).toBe(draft);
+      }
+    }
+  });
+
+  it("locates an addition by the original words even if the lines have shifted on disk", () => {
+    const base = "# Plan\n\nShip Friday.\n\nTell the team.\n";
+    const own = base.replace("Tell", "Order lunch.\n\nTell");
+    expect(copy(own, base)).toBe(
+      "Added before “Tell the team.” (original line 5)\nOrder lunch.\n\n",
     );
   });
 
-  it("asks when both gave a new comment the same id", () => {
-    const own = base.replace("more", comment("more", "Mine", "c1"));
-    const file = base.replace("Two", comment("Two", "The agent's", "c1"));
-    expect(mergeMarkdown(base, own, file)).toBeNull();
-    expect(mergeMarkdown(base, own, own.replace("Two", "Three"))).toBe(
-      own.replace("Two", "Three"),
+  it("locates an addition with no original words to quote", () => {
+    expect(copy("Start here.", "")).toBe(
+      "Added at the start of the file\nStart here.",
     );
   });
 
-  it("asks about the same paragraph, even for different lines of it", () => {
-    expect(
-      mergeMarkdown(
-        base,
-        base.replace("One", "First"),
-        base.replace("more", "less"),
-      ),
-    ).toBeNull();
+  it.each([
+    ["Intro words.\n\nShip Friday.", "Ship Monday."],
+    ["Ship Friday.", "Order.\n\nShip Monday."],
+  ])("shows adjacent edits to %j together when the paragraph count changes", (before, after) => {
+    const wrap = (text: string) => `# Plan\n\n${text}\n\nTell the team.\n`;
+    expect(copy(wrap(after), wrap(before))).toBe(
+      `Before (original line 3)\n${before}\n\nAfter\n${after}`,
+    );
+  });
+
+  it.each([
+    "One.",
+    "One.\n",
+    "One.\n\n",
+  ])("locates an appended paragraph after the last words of %j", (base) => {
+    expect(copy("One.\n\nTwo.\n", base)).toContain(
+      "Added after “One.” (original line 1)",
+    );
+  });
+
+  it("locates an extra blank line before the following paragraph", () => {
+    const base = "One.\n\nTwo.\n\nThree.\n";
+    expect(copy(base.replace("Three.", "\nThree."), base)).toBe(
+      'Added before “Three.” (original line 5)\n"\\n"',
+    );
+  });
+
+  it("distinguishes additions, deletions and changes to repeated passages", () => {
+    expect(copy("New.\n\nSame.\n", "Same.\n")).toBe(
+      "Added before “Same.” (original line 1)\nNew.\n\n",
+    );
+    expect(copy("", "Gone.\n")).toBe("Deleted (original line 1)\nGone.\n");
+    expect(copy("One.\n", "One.\n\nGone.\n")).toContain(
+      "Deleted (original line 3)",
+    );
+    expect(copy("Same.\n\nNow.\n", "Same.\n\nSame.\n")).toBe(
+      "Before (original line 3)\nSame.\n\nAfter\nNow.",
+    );
+    expect(copy("Same.\r\n", "Same.\n")).toContain('"\\r\\n"');
+  });
+
+  it.each([
+    [
+      "a link's address",
+      "https://old.test",
+      "https://new.test",
+      "Read [the notes](https://new.test).",
+    ],
+    ["an image's address", "old.png", "new.png", "![Chart](new.png)"],
+    ["a heading's level", "## Rollout", "### Rollout", "### Rollout"],
+    [
+      "a code block's language",
+      "```js",
+      "```ts",
+      "```ts\nship();\n\nrest();\n```",
+    ],
+    ["bold", "Friday", "**Friday**", "Ship on **Friday**."],
+  ])("copies %s, alone and beside other edits", (_name, from, to, expected) => {
+    const own = plan.replace(from, to);
+    const before = expected.replace(to, from);
+    const alone = copy(own);
+    expect(alone).toContain(before);
+    expect(alone).toContain(expected);
+    const edited = copy(own.replace("the team", "everyone"));
+    expect(edited).toContain(alone);
+    expect(edited).toContain("Tell everyone.");
+    const commented = copy(
+      own.replace("team", comment("team", "All of it?", "c1")),
+    );
+    expect(commented).toContain(alone);
+    expect(commented).toContain("All of it?");
+  });
+
+  it("copies a new comment or reply as its text", () => {
+    const own = plan.replace("team", comment("team", "All of it?", "c1"));
+    expect(copy(own)).toBe("All of it?");
+    const reply = `{>>Yes.<<}${meta("c2", ' re="c1"')}`;
+    expect(copy(own.replace(".\n\nTell", `.\n\n${reply}Tell`), own)).toContain(
+      "Yes.",
+    );
+    expect(copy(own.replace("All of it?", "Who?"), own)).toBe("Who?");
+  });
+
+  it("keeps a source-only edit alongside a submitted comment", () => {
+    const base = "- One\n\nShip Friday.\n";
+    const draft = `* One\n\nShip ${comment("Friday", "Why?", "c1")}.\n`;
+    const copied = copy(draft, base);
+    expect(copied).toContain("- One");
+    expect(copied).toContain("* One");
+    expect(copied).toContain("Why?");
+  });
+
+  it("keeps the original words and the full suggested edits", () => {
+    const own = plan
+      .replace("team", `{~~team~>**whole** company~~}${meta("s1")}`)
+      .replace(
+        "Friday.",
+        `Friday.{++ Or [later](https://new.test).++}${meta("s2")}`,
+      );
+    const copied = copy(own);
+    expect(copied).toContain("Ship on Friday.");
+    expect(copied).toContain("Tell the team.");
+    expect(copied).toContain("{++ Or [later](https://new.test).++}");
+    expect(copied).toContain("{~~team~>**whole** company~~}");
+  });
+
+  it("shows what's struck out, and what was decided about it", () => {
+    const own = plan
+      .replace(" on Friday", `{-- on Friday--}${meta("s1")}`)
+      .replace("team", comment("team", "All of it?", "c1"));
+    expect(copy(own)).toContain("{-- on Friday--}");
+    expect(copy(own)).toContain("All of it?");
+    const decided = copy(plan.replace("the team", "everyone"), own);
+    expect(decided).toContain("Ship on Friday.");
+    expect(decided).toContain("Tell everyone.");
+  });
+});
+
+describe("checking a merge against both versions", () => {
+  const base = "# Plan\n\nRepeat.\n\nRepeat.\n\n- One\n- Two\n\nLast words.\n";
+  const texts = (merged: string) => ({
+    base,
+    ours: base.replace("One", "Uno"),
+    theirs: base.replace("Last", "Final"),
+    merged,
+  });
+  const both = base.replace("One", "Uno").replace("Last", "Final");
+
+  it("accepts a merge with each change in its place", () => {
+    expect(keepsBothSides(texts(both))).toBe(true);
+  });
+
+  it.each([
+    ["the reviewer's change", base.replace("Last", "Final")],
+    ["the agent's change", base.replace("One", "Uno")],
+    ["a paragraph nobody removed", both.replace("Repeat.\n\n", "")],
+    ["a blank line", both.replace("Two\n\n", "Two\n")],
+    ["the final newline", both.trimEnd()],
+    ["the order", both.replace("- Uno\n- Two", "- Two\n- Uno")],
+  ])("turns down a merge that loses %s", (_name, merged) => {
+    expect(keepsBothSides(texts(merged))).toBe(false);
+  });
+
+  it("turns down a merge that loses one of two comments with the same id", () => {
+    const ours = base
+      .replace("Plan", comment("Plan", "First?", "c1"))
+      .replace("One", comment("One", "Second?", "c1"));
+    const theirs = base.replace("Last", "Final");
+    const merged = ours.replace("Last", "Final");
+    expect(keepsBothSides({ base, ours, theirs, merged })).toBe(true);
+    const without = merged.replace("{>>First?<<}", "");
+    expect(keepsBothSides({ base, ours, theirs, merged: without })).toBe(false);
+  });
+
+  it("turns down a merge that loses what a comment or its details say", () => {
+    const reply = `{>>Soon.<<}${meta("c2", ' re="c1"')}`;
+    const start = `Ship ${comment("it", "Why?", "c1")}.\n\nRest.\n`;
+    const ours = start.replace("}.", `}${reply}.`);
+    const theirs = start.replace("Rest", "Sleep");
+    const merged = ours.replace("Rest", "Sleep");
+    const isKept = (text: string) =>
+      keepsBothSides({ base: start, ours, theirs, merged: text });
+    expect(isKept(merged)).toBe(true);
+    for (const [from, to] of [
+      [reply, ""],
+      ["Soon.", "Later."],
+      [' re="c1"', ""],
+      ["2027-01-01", "2027-01-02"],
+      ['by="user"', 'by="AI"'],
+    ]) {
+      expect(isKept(merged.replace(from, to)), from).toBe(false);
+    }
   });
 });
