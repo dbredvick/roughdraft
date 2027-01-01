@@ -98,12 +98,12 @@ const conflictNoticeCopy: Record<
     body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Reloading discards them, so copy them first.",
   },
   "missing-feedback": {
-    title: "The updated file is missing a comment or suggestion you saved",
-    body: "Someone may have saved an older copy or removed it on purpose. Autosave is paused. “Restore feedback” puts it back and keeps the other changes.",
+    title: "The updated file differs from your saved review",
+    body: "Autosave is paused. “Restore feedback” keeps your feedback where you saved it and includes the file’s other changes.",
   },
   "feedback-conflict": {
-    title: "The updated file no longer shows a comment or suggestion you saved",
-    body: "Someone may have applied a suggestion, removed feedback or saved an older copy. Roughdraft couldn’t merge your draft with the file, so autosave is paused.",
+    title: "Roughdraft couldn’t match your saved feedback to the updated file",
+    body: "Autosave is paused. Your draft is still here.",
   },
   paused: {
     title: "Autosave paused",
@@ -810,10 +810,10 @@ export function DocumentWorkspace({
                     ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
                     : conflictNotice.body}
                 {preview && !unsavedText
-                  ? " “Use disk version” discards that feedback and any unsaved edits."
+                  ? " “Use disk version” keeps the file as it is and discards this draft."
                   : null}
                 {preview && unsavedText
-                  ? ` Reloading discards that feedback, any unsaved edits and the ${unsavedText.kind} you’re writing. Copy them first.`
+                  ? ` Reloading discards this draft and the ${unsavedText.kind} you’re writing. Copy them first.`
                   : null}
                 {copyDraft ? (
                   <>

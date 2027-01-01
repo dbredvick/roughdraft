@@ -84,12 +84,15 @@ export function mergeReview(
     unfinished = nothingUnfinished,
     reservedIds = [],
     reattachId,
+    diskSource,
   }: {
     unfinished?: UnfinishedReview;
     /** Ids in the new file that its document doesn't show. */
     reservedIds?: Iterable<string>;
     /** Explicitly move this draft onto the paragraph shown in the notice. */
     reattachId?: string;
+    /** Quote the written Markdown when matching saved feedback for Restore. */
+    diskSource?: { markdown: string; content: FileContent };
   } = {},
 ): MergedReview | PassageConflict | null {
   const renamed = findNewNames(base, ours, theirs, reservedIds);
@@ -148,15 +151,18 @@ export function mergeReview(
     if (!(error instanceof SamePassageError)) throw error;
     const block = error.file;
     if (block === null) return { passage: null };
+    if (!block) return null;
+    const quote = (blocks: Passage[]) =>
+      diskSource
+        ? quoteDiskPassages(theirs.doc, blocks, diskSource)
+        : blocks.map((item) => passageText(item, theirs.comments)).join("\n\n");
     if (Array.isArray(block)) {
-      const passage = block
-        .map((item) => passageText(item, theirs.comments))
-        .join("\n\n");
-      return passage.trim() ? { passage } : null;
+      const passage = quote(block);
+      return passage?.trim() ? { passage } : null;
     }
-    if (!block || typeof block === "string" || !block.isTextblock) return null;
-    const passage = passageText(block, theirs.comments);
-    if (!passage.trim()) return null;
+    if (typeof block === "string" || !block.isTextblock) return null;
+    const passage = quote([block]);
+    if (!passage?.trim()) return null;
 
     const draft = movableDraft(base, own, unfinished, block, rename);
     if (!draft || draft.id !== reattachId)
@@ -177,6 +183,42 @@ export function mergeReview(
     comments.set(draft.comment.id, draft.comment);
     return finish(tr.doc, comments);
   }
+}
+
+function quoteDiskPassages(
+  doc: ProseMirrorNode,
+  passages: Passage[],
+  {
+    markdown,
+    content: { blocks, frontmatter },
+  }: {
+    markdown: string;
+    content: FileContent;
+  },
+) {
+  if (!blocks) return null;
+  const remaining = new Set(passages);
+  const roots: number[] = [];
+  doc.descendants((node, pos) => {
+    if (remaining.delete(node)) roots.push(doc.resolve(pos).index(0));
+  });
+  if (remaining.size || !roots.length) return null;
+
+  const first = blocks.find(({ toNode }) => toNode > roots[0]);
+  const last = blocks.find(({ toNode }) => toNode > roots[roots.length - 1]);
+  if (!first || !last) return null;
+
+  // Block offsets are in the body with LF line endings. Slice the original
+  // so the excerpt preserves everything the writer typed.
+  const body = markdown.slice(frontmatter?.length ?? 0);
+  const sourceOffset = (offset: number) => {
+    for (const { index } of body.matchAll(/\r\n/g)) {
+      if (index >= offset) break;
+      offset++;
+    }
+    return offset;
+  };
+  return body.slice(sourceOffset(first.start), sourceOffset(last.end));
 }
 
 function passageText(
@@ -1351,6 +1393,7 @@ export function previewSavedFeedback(
   const own = read(ours);
   const review = mergeReview(before, own, file, {
     reservedIds: findCommentsInCode(theirs).flatMap(({ ids }) => ids),
+    diskSource: { markdown: theirs, content: file.content },
   });
   if (!review || "passage" in review) return review;
   return serializeMergedReview(

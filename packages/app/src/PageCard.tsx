@@ -2064,6 +2064,9 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
     const merged = mergeReview(before, live, file, {
       reattachId: own === null ? reattachId : undefined,
+      diskSource: restoring
+        ? { markdown: source, content: file.content }
+        : undefined,
       unfinished: {
         commentDrafts,
         suggestionRanges: draftSuggestion?.ranges ?? [],

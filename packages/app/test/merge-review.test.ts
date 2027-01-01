@@ -426,6 +426,24 @@ describe("writes from an older copy of a saved review", () => {
     );
   });
 
+  it("quotes the written passage when the prose around saved feedback changes", () => {
+    const heading = "---\r\ntitle: Plan\r\n---\r\n\r\n# Plan\r\n\r\n";
+    const original = `${heading}Ship on Friday.\r\nNotify the team.\r\n`;
+    const saved = original.replace("Friday", "Friday{++ at noon++}");
+    const passage =
+      "Ship the **release** on Friday{++ at noon++}.\r\nNotify the team.";
+    const incoming = `${heading}${passage}\r\n`;
+    const review = new SavedReview();
+    review.record(original, saved);
+
+    const base = review.previewBase(page(saved), page(incoming));
+
+    expect(base).toBeDefined();
+    expect(previewSavedFeedback(base ?? saved, saved, incoming)).toEqual({
+      passage,
+    });
+  });
+
   it("keeps a hand-written suggestion when only the preceding text shifts", () => {
     const saved = plan.replace("Friday", "Friday{++ at noon++}");
     const review = new SavedReview();
