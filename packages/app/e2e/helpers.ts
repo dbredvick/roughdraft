@@ -54,6 +54,11 @@ export function fileConflictNotice(page: Page) {
   return page.getByTestId("file-conflict-notice");
 }
 
+export async function overwriteDiskFile(page: Page) {
+  await page.getByTestId("file-conflict-action-overwrite").click();
+  await page.getByTestId("overwrite-confirm-overwrite").click();
+}
+
 export async function appendInCodeEditor(page: Page, text: string) {
   const editor = codeEditor(page);
   await expect(editor).toBeVisible();

@@ -6,7 +6,16 @@ import type {
 import { TextSelection } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { CommentDock } from "./CommentDock";
@@ -51,6 +60,16 @@ import {
 import { getScrollParent, keepInPlace } from "./lib/keep-in-place";
 import { cn } from "./lib/utils";
 import { MarkdownCodeEditor } from "./MarkdownCodeEditor";
+import {
+  getOwnMarkdown,
+  getOwnText,
+  mergeMarkdown,
+  type MergedReview,
+  mergeReview,
+  reopenThread,
+  updateDocument,
+  withoutUnsubmitted,
+} from "./merge-review";
 import { buildLocationForLinkedMarkdownDocument } from "./app-navigation";
 import { toHtml } from "./markdown";
 import { CommentsInCodeNotice } from "./CommentsInCodeNotice";
@@ -98,6 +117,31 @@ export type ManualSaveResult =
 export interface DocumentSaveController {
   getMarkdown: () => string;
   flushSave: () => Promise<ManualSaveResult>;
+  /**
+   * Takes in a newer version of the file and keeps what's unsaved here. Returns
+   * the document with both, or null if both changed the same passage.
+   */
+  mergeFile: (content: string) => string | null;
+  /** What the reviewer wrote that isn't in the file, for copying. */
+  getUnsavedEdits: () => string;
+}
+
+/** What the rich text editor can do that its Markdown alone can't. */
+interface RichTextMerger {
+  /**
+   * Merges `next` into the open document. `own` is the unsaved Markdown, or
+   * null if only boxes hold unsaved text. Resolves with the Markdown that the
+   * document now starts from, and with what it is once the edits are written.
+   */
+  merge: (
+    base: string,
+    next: string,
+    own: string | null,
+  ) => { source: string; markdown: string } | null;
+  /** The edits in `own`, or nothing if the document doesn't show them all. */
+  getOwnText: (base: string, own: string) => string;
+  /** What's still in a box. */
+  getUnsavedText: () => string;
 }
 
 type EditorViewMode = "rich-text" | "code";
@@ -109,7 +153,8 @@ interface PageCardProps {
   selected?: boolean;
   layout?: "default" | "embedded-demo";
   focusRequestKey?: string | null;
-  onSave: (id: string, content: string) => Promise<void>;
+  /** Resolves with what was saved, if that's more than what was asked. */
+  onSave: (id: string, content: string) => Promise<string | undefined>;
   onSaveStateChange?: (state: DocumentSaveState) => void;
   editorViewMode?: EditorViewMode;
   interactionMode?: DocumentInteractionMode;
@@ -132,7 +177,7 @@ interface PageCardEditorSurfaceProps {
   selected: boolean;
   layout: "default" | "embedded-demo";
   focusRequestKey: string | null;
-  onSave: (id: string, content: string) => Promise<void>;
+  onSave: (id: string, content: string) => Promise<string | undefined>;
   onSaveStateChange: (state: DocumentSaveState) => void;
   editorViewMode: EditorViewMode;
   interactionMode: DocumentInteractionMode;
@@ -166,6 +211,7 @@ interface RichTextEditorSurfaceProps {
   showCommentsInCode: boolean;
   onMoveCommentOutOfCode: (commentId: string) => void;
   onDismissCommentsInCode: () => void;
+  mergerRef: RefObject<RichTextMerger | null>;
 }
 
 interface CodeEditorSurfaceProps {
@@ -568,6 +614,26 @@ function scrollIntoReach(
   scrollParent.scrollTop += textTop - top - (bottom - top) / 3;
 }
 
+/** Where the reader is: at the text they're writing about, or the first line. */
+function getReadingPosition(editor: Editor, preferred?: number) {
+  const scrollParent = getScrollParent(editor.view.dom);
+  if (!scrollParent) return null;
+  const { top, bottom } = scrollParent.getBoundingClientRect();
+  if (preferred !== undefined) {
+    const place = editor.view.coordsAtPos(preferred).top;
+    if (place >= top && place <= bottom) {
+      return { position: preferred, top: place };
+    }
+  }
+  const { left, top: editorTop } = editor.view.dom.getBoundingClientRect();
+  // With the start of the document in view, there's nothing above to hold.
+  if (editorTop >= top) return null;
+  const position = editor.view.posAtCoords({ left: left + 1, top })?.pos;
+  return position === undefined
+    ? null
+    : { position, top: editor.view.coordsAtPos(position).top };
+}
+
 /**
  * What a slice cut or copied from the editor adds to a line. Links, formatting
  * and images come along, but not the comments and suggestions on the original.
@@ -707,6 +773,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   showCommentsInCode,
   onMoveCommentOutOfCode,
   onDismissCommentsInCode,
+  mergerRef,
 }: RichTextEditorSurfaceProps) {
   const editorRef = useRef<Editor | null>(null);
   const criticChangeFrameRef = useRef<number | null>(null);
@@ -770,13 +837,22 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     [activeDocumentPath, backend],
   );
 
+  const readMarkdown = useCallback(
+    (markdown: string) =>
+      criticMarkdownToEditorState(markdown, { resolveFileUrl, resolveLinkUrl }),
+    [resolveFileUrl, resolveLinkUrl],
+  );
+  // A file that was merged into the open document, which already shows it.
+  const mergedFileRef = useRef<{
+    source: string;
+    content: ReturnType<typeof readMarkdown>;
+  } | null>(null);
   const parsedContent = useMemo(
     () =>
-      criticMarkdownToEditorState(sourceMarkdown, {
-        resolveFileUrl,
-        resolveLinkUrl,
-      }),
-    [resolveFileUrl, resolveLinkUrl, sourceMarkdown],
+      mergedFileRef.current?.source === sourceMarkdown
+        ? mergedFileRef.current.content
+        : readMarkdown(sourceMarkdown),
+    [readMarkdown, sourceMarkdown],
   );
   const [comments, setComments] = useState<Map<string, CriticComment>>(
     () => parsedContent.comments,
@@ -1333,6 +1409,7 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
   useEffect(() => {
     if (!editor) return;
+    if (mergedFileRef.current?.content === parsedContent) return;
 
     commentsRef.current = parsedContent.comments;
     setComments(parsedContent.comments);
@@ -1630,6 +1707,10 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
 
       const nextComments = new Map(commentsRef.current);
       nextComments.set(commentId, updater(existingComment));
+      // The agent can resolve the thread while a reply to it is being written.
+      if (!existingComment.content.trim()) {
+        reopenThread(commentId, nextComments);
+      }
       commentsRef.current = nextComments;
       setComments(nextComments);
       setNewCommentDraftIds((current) =>
@@ -1919,6 +2000,147 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
       ),
     );
   }, []);
+
+  const readReview = (markdown: string, currentEditor: Editor) => {
+    const content = readMarkdown(markdown);
+    return {
+      content,
+      doc: currentEditor.schema.nodeFromJSON(content.doc),
+      comments: content.comments,
+    };
+  };
+
+  /**
+   * Whether the document shows every edit in `own`. The code view can change
+   * what it doesn't show, such as a list's bullets.
+   */
+  const showsEdits = (
+    base: string,
+    before: ReturnType<typeof readReview>,
+    live: Pick<MergedReview, "doc" | "comments">,
+    own: string,
+  ) => {
+    const serialize = createSourcePreservingSerializer(base, before.content);
+    return [withoutUnsubmitted(live, (id) => commentDrafts.has(id)), live].some(
+      ({ doc, comments }) => serialize(doc.toJSON(), comments) === own,
+    );
+  };
+
+  const mergeFile: RichTextMerger["merge"] = (base, next, own) => {
+    const currentEditor = editorRef.current;
+    if (!currentEditor) return null;
+
+    const live = {
+      doc: currentEditor.state.doc,
+      comments: commentsRef.current,
+    };
+    let before = readReview(base, currentEditor);
+    let source = next;
+    if (own !== null && !showsEdits(base, before, live, own)) {
+      // Those edits are merged as text before the rest.
+      const merged = mergeMarkdown(base, own, next);
+      if (merged === null) return null;
+      before = readReview(own, currentEditor);
+      source = merged;
+    }
+    const file = readReview(source, currentEditor);
+
+    const merged = mergeReview(before, live, file, {
+      unfinished: {
+        commentDrafts,
+        suggestionRanges: draftSuggestion?.ranges ?? [],
+      },
+      reservedIds: findCommentsInCode(source).flatMap(({ ids }) => ids),
+    });
+    if (!merged) return null;
+
+    const { tr } = currentEditor.state;
+    updateDocument(tr, merged.doc);
+    if (!tr.doc.eq(merged.doc)) return null;
+    // Undo is for the reviewer's own edits.
+    tr.setMeta("addToHistory", false).setMeta("preventUpdate", true);
+
+    const rename = (id: string) => merged.renamed.get(id) ?? id;
+    const renameOrNull = (id: string | null) => id && rename(id);
+    const box = document.activeElement;
+    const caret =
+      box instanceof HTMLTextAreaElement
+        ? ([box.selectionStart, box.selectionEnd] as const)
+        : null;
+    const openIds = [...commentDrafts.keys()].map(rename);
+    const focusedId =
+      caret && merged.renamed.size > 0
+        ? openIds.find((id) => id === renameOrNull(selectedCommentId))
+        : undefined;
+    const update = () => {
+      mergedFileRef.current = { source, content: file.content };
+      currentEditor.view.dispatch(tr);
+      commentsRef.current = merged.comments;
+      setComments(merged.comments);
+      if (merged.renamed.size > 0) {
+        setCommentDrafts(
+          (drafts) =>
+            new Map([...drafts].map(([id, text]) => [rename(id), text])),
+        );
+        setNewCommentDraftIds((ids) => ids.map(rename));
+        setSelectedCommentId(renameOrNull);
+        setHoveredCommentId(renameOrNull);
+        setSelectedChangeId(renameOrNull);
+        setHoveredChangeId(renameOrNull);
+        setDockedChangeId(renameOrNull);
+        // A box with another id is a new one, so it has to take focus again.
+        if (focusedId) setPendingFocusCommentId(focusedId);
+      }
+      refreshCriticChangesNow();
+      measureLayoutNow();
+    };
+    // Text added above what the reviewer is reading would push it away.
+    const scrollParent = getScrollParent(currentEditor.view.dom);
+    const place = getReadingPosition(
+      currentEditor,
+      draftSuggestion?.ranges[0].from ??
+        (selectedCommentId
+          ? findCommentRange(currentEditor, selectedCommentId)?.from
+          : undefined),
+    );
+    flushSync(update);
+    if (scrollParent && place) {
+      const { top } = currentEditor.view.coordsAtPos(
+        tr.mapping.map(place.position),
+      );
+      scrollParent.scrollTop += top - place.top;
+    }
+    const nextBox = document.activeElement;
+    if (caret && nextBox !== box && nextBox instanceof HTMLTextAreaElement) {
+      nextBox.setSelectionRange(...caret);
+    }
+
+    if (own === null) return { source, markdown: source };
+    const review = withoutUnsubmitted(merged, (id) => openIds.includes(id));
+    return {
+      source,
+      markdown: createSourcePreservingSerializer(source, file.content)(
+        review.doc.toJSON(),
+        review.comments,
+      ),
+    };
+  };
+  useImperativeHandle(mergerRef, () => ({
+    merge: mergeFile,
+    getOwnText: (base, own) => {
+      const currentEditor = editorRef.current;
+      if (!currentEditor) return "";
+      const before = readReview(base, currentEditor);
+      const live = {
+        doc: currentEditor.state.doc,
+        comments: commentsRef.current,
+      };
+      return showsEdits(base, before, live, own)
+        ? getOwnText(before, live)
+        : "";
+    },
+    getUnsavedText: () => unsavedTextRef.current.text,
+  }));
 
   const documentShellRef =
     useReviewLayoutShiftAnimation<HTMLDivElement>(hasReviewRail);
@@ -2349,6 +2571,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
   const lastAcceptedMarkdownRef = useRef(page.content);
   const localDirtyRef = useRef(false);
   const forceResetKeyRef = useRef(forceResetKey);
+  const mergerRef = useRef<RichTextMerger | null>(null);
   const [markdown, setMarkdown] = useState(page.content);
   const [richTextSourceMarkdown, setRichTextSourceMarkdown] = useState(
     page.content,
@@ -2413,12 +2636,15 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       onSaveStateChange("saving");
 
       try {
-        await onSave(page.id, nextMarkdown);
+        // The file may have changed first, and then both are saved.
+        const savedMarkdown =
+          (await onSave(page.id, nextMarkdown)) ?? nextMarkdown;
         recovery?.clear(nextMarkdown);
-        lastAcceptedMarkdownRef.current = nextMarkdown;
-        reportDirtyState(pendingMarkdownRef.current !== nextMarkdown);
+        recovery?.clear(savedMarkdown);
+        lastAcceptedMarkdownRef.current = savedMarkdown;
+        reportDirtyState(pendingMarkdownRef.current !== savedMarkdown);
         onSaveStateChange(
-          pendingMarkdownRef.current === nextMarkdown ? "saved" : "saving",
+          pendingMarkdownRef.current === savedMarkdown ? "saved" : "saving",
         );
         return { status: "saved" };
       } catch (error) {
@@ -2487,11 +2713,6 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
     return result;
   }, [getMarkdown, onSaveStateChange, performSave, recovery]);
 
-  useEffect(() => {
-    onSaveControllerChange?.({ flushSave, getMarkdown });
-    return () => onSaveControllerChange?.(null);
-  }, [flushSave, getMarkdown, onSaveControllerChange]);
-
   const handleMarkdownChange = useCallback(
     (change: string | (() => string), paused = saveBlocked) => {
       if (saveTimer.current) {
@@ -2536,6 +2757,61 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
       saveBlocked,
     ],
   );
+
+  const mergeFile = useCallback(
+    (content: string) => {
+      const base = lastAcceptedMarkdownRef.current;
+      const own = getMarkdown();
+      let merged: string | null;
+      if (mergerRef.current) {
+        const review = mergerRef.current.merge(
+          base,
+          content,
+          own === base ? null : own,
+        );
+        if (!review) return null;
+        merged = review.markdown;
+        setRichTextSourceMarkdown(review.source);
+      } else {
+        merged = mergeMarkdown(base, own, content);
+        if (merged === null) return null;
+      }
+
+      lastAcceptedMarkdownRef.current = content;
+      handleMarkdownChange(merged, false);
+      return merged;
+    },
+    [getMarkdown, handleMarkdownChange],
+  );
+
+  const getUnsavedEdits = useCallback(() => {
+    const base = lastAcceptedMarkdownRef.current;
+    const own = getMarkdown();
+    // Something can be all but invisible, like a comment that was deleted.
+    const edits =
+      mergerRef.current?.getOwnText(base, own) ||
+      getOwnMarkdown(base, own) ||
+      own;
+    return [edits, mergerRef.current?.getUnsavedText()]
+      .filter(Boolean)
+      .join("\n\n");
+  }, [getMarkdown]);
+
+  useEffect(() => {
+    onSaveControllerChange?.({
+      flushSave,
+      getMarkdown,
+      mergeFile,
+      getUnsavedEdits,
+    });
+    return () => onSaveControllerChange?.(null);
+  }, [
+    flushSave,
+    getMarkdown,
+    getUnsavedEdits,
+    mergeFile,
+    onSaveControllerChange,
+  ]);
 
   const handleMoveCommentOutOfCode = useCallback(
     (commentId: string) => {
@@ -2700,6 +2976,7 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
         }
         onMoveCommentOutOfCode={handleMoveCommentOutOfCode}
         onDismissCommentsInCode={dismissCommentsInCode}
+        mergerRef={mergerRef}
       />
     );
   return (
