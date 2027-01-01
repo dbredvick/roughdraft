@@ -72,7 +72,8 @@ export type DocumentDiskChangeState =
   | "clean"
   | "changed"
   | "conflict"
-  | "paused";
+  | "paused"
+  | "deleted";
 
 export function shouldWarnBeforeUnload({
   activeDocumentPath,
@@ -1961,7 +1962,9 @@ export function App() {
         // The file watcher can report a save before the save itself answers.
         await latestSaveRef.current;
         if (disposed || event.path !== activeDocumentPath) return;
+        // A file that was moved away and back has a version this page knows.
         if (
+          documentDiskChangeStateRef.current !== "deleted" &&
           event.version &&
           (documentPageRef.current?.version === event.version ||
             savedVersionsRef.current.has(event.version))
@@ -1970,7 +1973,7 @@ export function App() {
         }
 
         if (!event.exists) {
-          markChanged();
+          setDocumentDiskChangeState("deleted");
           return;
         }
 

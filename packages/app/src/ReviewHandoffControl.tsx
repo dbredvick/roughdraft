@@ -21,7 +21,12 @@ import type { UnfinishedText } from "./unsaved-text";
 // reviewer is finished, with an optional overall comment, and the status
 // popover afterwards. Shared by Markdown documents and HTML artifacts.
 
-export type DiskChangeState = "clean" | "changed" | "conflict" | "paused";
+export type DiskChangeState =
+  | "clean"
+  | "changed"
+  | "conflict"
+  | "paused"
+  | "deleted";
 type ReviewHandoffState =
   | "idle"
   | "notifying"

@@ -64,6 +64,7 @@ import {
   getOwnMarkdown,
   getOwnText,
   mergeMarkdown,
+  type MergedReview,
   mergeReview,
   reopenThread,
   updateDocument,
@@ -137,7 +138,10 @@ interface RichTextMerger {
     next: string,
     own: string | null,
   ) => { source: string; markdown: string } | null;
-  getOwnText: (base: string) => string;
+  /** The edits in `own`, or nothing if the document doesn't show them all. */
+  getOwnText: (base: string, own: string) => string;
+  /** What's still in a box. */
+  getUnsavedText: () => string;
 }
 
 type EditorViewMode = "rich-text" | "code";
@@ -2006,30 +2010,38 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
     };
   };
 
+  /**
+   * Whether the document shows every edit in `own`. The code view can change
+   * what it doesn't show, such as a list's bullets.
+   */
+  const showsEdits = (
+    base: string,
+    before: ReturnType<typeof readReview>,
+    live: Pick<MergedReview, "doc" | "comments">,
+    own: string,
+  ) => {
+    const serialize = createSourcePreservingSerializer(base, before.content);
+    return [withoutUnsubmitted(live, (id) => commentDrafts.has(id)), live].some(
+      ({ doc, comments }) => serialize(doc.toJSON(), comments) === own,
+    );
+  };
+
   const mergeFile: RichTextMerger["merge"] = (base, next, own) => {
     const currentEditor = editorRef.current;
     if (!currentEditor) return null;
 
-    const isOpen = (id: string) => commentDrafts.has(id);
     const live = {
       doc: currentEditor.state.doc,
       comments: commentsRef.current,
     };
     let before = readReview(base, currentEditor);
     let source = next;
-    if (own !== null) {
-      const serialize = createSourcePreservingSerializer(base, before.content);
-      const isShown = [withoutUnsubmitted(live, isOpen), live].some(
-        ({ doc, comments }) => serialize(doc.toJSON(), comments) === own,
-      );
-      if (!isShown) {
-        // The code view can change what the document doesn't show, such as a
-        // list's bullets. Those edits are merged as text before the rest.
-        const merged = mergeMarkdown(base, own, next);
-        if (merged === null) return null;
-        before = readReview(own, currentEditor);
-        source = merged;
-      }
+    if (own !== null && !showsEdits(base, before, live, own)) {
+      // Those edits are merged as text before the rest.
+      const merged = mergeMarkdown(base, own, next);
+      if (merged === null) return null;
+      before = readReview(own, currentEditor);
+      source = merged;
     }
     const file = readReview(source, currentEditor);
 
@@ -2115,15 +2127,19 @@ const RichTextEditorSurface = memo(function RichTextEditorSurface({
   };
   useImperativeHandle(mergerRef, () => ({
     merge: mergeFile,
-    getOwnText: (base) => {
+    getOwnText: (base, own) => {
       const currentEditor = editorRef.current;
       if (!currentEditor) return "";
-      const edits = getOwnText(readReview(base, currentEditor), {
+      const before = readReview(base, currentEditor);
+      const live = {
         doc: currentEditor.state.doc,
         comments: commentsRef.current,
-      });
-      return [edits, unsavedTextRef.current.text].filter(Boolean).join("\n\n");
+      };
+      return showsEdits(base, before, live, own)
+        ? getOwnText(before, live)
+        : "";
     },
+    getUnsavedText: () => unsavedTextRef.current.text,
   }));
 
   const documentShellRef =
@@ -2770,12 +2786,15 @@ const PageCardEditorSurface = memo(function PageCardEditorSurface({
 
   const getUnsavedEdits = useCallback(() => {
     const base = lastAcceptedMarkdownRef.current;
+    const own = getMarkdown();
     // Something can be all but invisible, like a comment that was deleted.
-    return (
-      mergerRef.current?.getOwnText(base) ||
-      getOwnMarkdown(base, getMarkdown()) ||
-      getMarkdown()
-    );
+    const edits =
+      mergerRef.current?.getOwnText(base, own) ||
+      getOwnMarkdown(base, own) ||
+      own;
+    return [edits, mergerRef.current?.getUnsavedText()]
+      .filter(Boolean)
+      .join("\n\n");
   }, [getMarkdown]);
 
   useEffect(() => {

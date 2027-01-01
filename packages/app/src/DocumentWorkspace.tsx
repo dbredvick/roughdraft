@@ -89,11 +89,15 @@ const conflictNoticeCopy: Record<
   },
   conflict: {
     title: "Save conflict",
-    body: "The file changed in the same place as your unsaved edits. Autosave is paused until you choose which version to keep.",
+    body: "Roughdraft couldn’t combine your unsaved edits with the newer version on disk. Autosave is paused until you choose which to keep.",
   },
   paused: {
     title: "Autosave paused",
     body: "Keep editing locally, then reload from disk to discard your draft or overwrite the disk file when you are ready.",
+  },
+  deleted: {
+    title: "File moved or deleted",
+    body: "Roughdraft can’t save until the file is back.",
   },
 };
 
@@ -107,9 +111,11 @@ const conflictLeadActionClass =
 /** Overwriting loses what someone else wrote, so it takes a second step. */
 function OverwriteFileAction({
   filename,
+  unsavedKind,
   onOverwrite,
 }: {
   filename: string;
+  unsavedKind?: UnsavedText["kind"];
   onOverwrite: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -142,6 +148,9 @@ function OverwriteFileAction({
             <strong>{filename}</strong> has changes that aren’t in your version.
             Overwriting replaces the whole file with yours, and those changes
             are lost.
+            {unsavedKind
+              ? ` The ${unsavedKind} you’re writing isn’t included. It stays open, so you can finish it afterwards.`
+              : null}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -273,6 +282,15 @@ function getSaveStatusViewModel(
     return {
       label: "File changed on disk",
       ariaLabel: "File changed on disk",
+      tone: "warning" as const,
+      Icon: AlertTriangle,
+    };
+  }
+
+  if (diskChangeState === "deleted") {
+    return {
+      label: "File moved or deleted",
+      ariaLabel: "File moved or deleted",
       tone: "warning" as const,
       Icon: AlertTriangle,
     };
@@ -617,6 +635,14 @@ export function DocumentWorkspace({
   const unsavedLabel = hasUnsavedEdits
     ? "changes"
     : (unsavedText?.kind ?? "changes");
+  const isFileGone = documentDiskChangeState === "deleted";
+  const unsavedWork = [
+    hasUnsavedEdits && "your edits",
+    unsavedText && `the ${unsavedText.kind} you’re writing`,
+  ]
+    .filter(Boolean)
+    .join(" and ");
+  const unsavedPronoun = hasUnsavedEdits ? "them" : "it";
   const conflictNotice =
     documentDiskChangeState === "clean"
       ? null
@@ -686,15 +712,16 @@ export function DocumentWorkspace({
                 {conflictNotice.title}
               </div>
               <div className="mt-0.5 text-xs leading-5 text-amber-900 dark:text-amber-200">
-                {unsavedText
-                  ? hasUnsavedEdits
-                    ? `Reloading uses the newer version and discards your edits and the ${unsavedText.kind} you’re writing, so copy them first.`
-                    : `Reloading uses the newer version and discards the ${unsavedText.kind} you’re writing, so copy it first.`
+                {unsavedText && !isFileGone
+                  ? `Reloading uses the newer version and discards ${unsavedWork}, so copy ${unsavedPronoun} first.`
                   : conflictNotice.body}
+                {unsavedWork && isFileGone
+                  ? ` Copy ${unsavedWork} so you don’t lose ${unsavedPronoun}.`
+                  : null}
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 empty:hidden sm:justify-end">
             {unsavedText ? (
               <Button
                 type="button"
@@ -738,37 +765,42 @@ export function DocumentWorkspace({
                 {unsavedTextCopied ? "Copied" : `Copy your ${unsavedLabel}`}
               </Button>
             ) : null}
-            <Button
-              type="button"
-              data-testid="file-conflict-action-reload"
-              variant="ghost"
-              size="sm"
-              className={conflictActionClass}
-              onClick={() => void onReloadDocumentFromDisk()}
-            >
-              <RefreshCcw className="size-3.5" />
-              {unsavedText ? "Discard and reload" : "Reload from disk"}
-            </Button>
-            {documentDiskChangeState !== "paused" && !unsavedText ? (
-              <Button
-                type="button"
-                data-testid="file-conflict-action-keep-editing"
-                variant="ghost"
-                size="sm"
-                className={conflictActionClass}
-                onClick={onKeepEditingWithoutAutosave}
-              >
-                <PencilLine className="size-3.5" />
-                Keep editing with autosave paused
-              </Button>
-            ) : null}
-            <OverwriteFileAction
-              filename={documentFilenameLabel}
-              onOverwrite={() => {
-                saveControllerRef.current?.getMarkdown();
-                void onOverwriteDocumentOnDisk();
-              }}
-            />
+            {isFileGone ? null : (
+              <>
+                <Button
+                  type="button"
+                  data-testid="file-conflict-action-reload"
+                  variant="ghost"
+                  size="sm"
+                  className={conflictActionClass}
+                  onClick={() => void onReloadDocumentFromDisk()}
+                >
+                  <RefreshCcw className="size-3.5" />
+                  {unsavedText ? "Discard and reload" : "Reload from disk"}
+                </Button>
+                {documentDiskChangeState !== "paused" && !unsavedText ? (
+                  <Button
+                    type="button"
+                    data-testid="file-conflict-action-keep-editing"
+                    variant="ghost"
+                    size="sm"
+                    className={conflictActionClass}
+                    onClick={onKeepEditingWithoutAutosave}
+                  >
+                    <PencilLine className="size-3.5" />
+                    Keep editing with autosave paused
+                  </Button>
+                ) : null}
+                <OverwriteFileAction
+                  filename={documentFilenameLabel}
+                  unsavedKind={unsavedText?.kind}
+                  onOverwrite={() => {
+                    saveControllerRef.current?.getMarkdown();
+                    void onOverwriteDocumentOnDisk();
+                  }}
+                />
+              </>
+            )}
           </div>
         </div>
       ) : null}

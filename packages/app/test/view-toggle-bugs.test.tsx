@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DocumentDiskChangeState } from "../src/App";
 import {
   buildLocationForDocumentEditorViewMode,
   type DocumentEditorViewMode,
@@ -274,7 +275,7 @@ describe("saving/saved status indicator (issue 2 fix)", () => {
     documentDiskChangeState = "clean",
   }: {
     saveState?: DocumentSaveState;
-    documentDiskChangeState?: "clean" | "changed" | "conflict" | "paused";
+    documentDiskChangeState?: DocumentDiskChangeState;
   } = {}) {
     await act(async () => {
       root.render(
@@ -294,7 +295,7 @@ describe("saving/saved status indicator (issue 2 fix)", () => {
     watcherCount = 0,
     onSaveDocument = async () => {},
   }: {
-    documentDiskChangeState?: "clean" | "changed" | "conflict" | "paused";
+    documentDiskChangeState?: DocumentDiskChangeState;
     documentContent?: string;
     documentCopyPath?: string | null;
     watcherCount?: number;
@@ -358,6 +359,7 @@ describe("saving/saved status indicator (issue 2 fix)", () => {
     ["changed", "File changed on disk"],
     ["conflict", "Save conflict"],
     ["paused", "Autosave paused"],
+    ["deleted", "File moved or deleted"],
   ] as const)("shows disk-blocked %s save status", async (state, label) => {
     await renderSaveStatus({ documentDiskChangeState: state });
 
@@ -631,7 +633,9 @@ describe("saving/saved status indicator (issue 2 fix)", () => {
     await renderWorkspace({ documentDiskChangeState: "conflict" });
 
     expect(container.textContent).toContain("Save conflict");
-    expect(container.textContent).toContain("in the same place");
+    expect(container.textContent).toContain(
+      "couldn’t combine your unsaved edits",
+    );
     expect(
       getByTestId(container, "document-save-status").getAttribute("aria-label"),
     ).toBe("Save conflict");

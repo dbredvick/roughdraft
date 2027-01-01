@@ -296,6 +296,98 @@ test.describe("stale writes", () => {
     }
   });
 
+  test("copies an edit only the code view shows along with a half-written comment", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await muteLiveEvents(page);
+    const name = "copy-source.md";
+    const filePath = writeProjectFile(
+      projectDir,
+      name,
+      "# Plan\n\n- One\n\nShip it on Friday.\n",
+    );
+    await openMarkdownFile(page, filePath, "code");
+    await expect(codeEditor(page)).toContainText("Friday");
+    fs.writeFileSync(filePath, "# Plan\n\n- Uno\n\nShip it on Friday.\n");
+    await codeEditor(page).getByText("- One").click();
+    for (const key of ["Home", "Delete", "*"]) await page.keyboard.press(key);
+    await page.getByTestId("document-editor-view-toggle").click();
+    await selectRichText(page, "Friday");
+    await page.getByTestId("selection-menu-action-comment").click();
+    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    await box.fill("Not before Monday.");
+
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText(
+      "your edits and the comment you’re writing",
+    );
+    await notice.getByTestId("file-conflict-action-copy").click();
+    await expect(notice).toContainText("Copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "* One\n\nNot before Monday.",
+    );
+
+    // The file gets the edit, and the comment stays in its box.
+    await notice.getByTestId("file-conflict-action-overwrite").click();
+    await expect(page.getByTestId("overwrite-confirm")).toContainText(
+      "The comment you’re writing isn’t included.",
+    );
+    await page.getByTestId("overwrite-confirm-overwrite").click();
+    await expect(notice).toHaveCount(0);
+    expect(readProjectFile(projectDir, name)).toBe(
+      "# Plan\n\n* One\n\nShip it on Friday.\n",
+    );
+    await expect(box).toHaveValue("Not before Monday.");
+  });
+
+  test("offers only copying while the file is gone, and saves once it's back", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const name = "moved.md";
+    const filePath = writeProjectFile(
+      projectDir,
+      name,
+      "# Plan\n\nShip it on Friday.\n",
+    );
+    await openMarkdownFile(page, filePath);
+    await expect(richTextEditor(page)).toContainText("Friday");
+    fs.renameSync(filePath, `${filePath}.away`);
+
+    const notice = fileConflictNotice(page);
+    await expect(notice).toContainText("File moved or deleted");
+    await expect(notice.getByRole("button")).toHaveCount(0);
+
+    await selectRichText(page, "Friday");
+    await page.getByTestId("selection-menu-action-comment").click();
+    const box = page.getByTestId("document-review-rail").getByRole("textbox");
+    await box.fill("Not before Monday.");
+    await expect(notice.getByRole("button")).toHaveText([
+      "Back to your comment",
+      "Copy your comment",
+    ]);
+    await box.press("ControlOrMeta+Enter");
+    await expect(notice).toContainText(
+      "Copy your edits so you don’t lose them.",
+    );
+    await expect(notice.getByRole("button")).toHaveText(["Copy your changes"]);
+    await notice.getByTestId("file-conflict-action-copy").click();
+    await expect(notice).toContainText("Copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "Not before Monday.",
+    );
+
+    // Moved back unchanged, it has the version this page already knows.
+    fs.renameSync(`${filePath}.away`, filePath);
+    await expect(notice).toHaveCount(0);
+    await expect
+      .poll(() => readProjectFile(projectDir, name))
+      .toContain("Not before Monday.");
+  });
+
   test("copies a submitted comment that conflicts with the agent's edit", async ({
     page,
     context,
@@ -316,7 +408,7 @@ test.describe("stale writes", () => {
     await box.press("ControlOrMeta+Enter");
 
     const notice = fileConflictNotice(page);
-    await expect(notice).toContainText("in the same place");
+    await expect(notice).toContainText("couldn’t combine your unsaved edits");
     const copy = notice.getByTestId("file-conflict-action-copy");
     await expect(copy).toHaveText("Copy your changes");
     await copy.click();
@@ -564,7 +656,7 @@ test.describe("stale writes", () => {
       "Save conflict",
     );
     await expect(fileConflictNotice(page)).toContainText(
-      "The file changed in the same place as your unsaved edits.",
+      "Roughdraft couldn’t combine your unsaved edits",
     );
     expect(readProjectFile(projectDir, "manual-conflict.md")).toBe(
       "# Manual Conflict\n\nExternal body.\n",
@@ -640,10 +732,10 @@ test.describe("stale writes", () => {
     await expect(conflictNotice).toBeVisible();
     await expect(conflictNotice).toHaveCSS("position", "fixed");
     await expect(conflictNotice).toContainText(
-      "The file changed in the same place as your unsaved edits.",
+      "Roughdraft couldn’t combine your unsaved edits",
     );
     await expect(conflictNotice).toContainText(
-      "Autosave is paused until you choose which version to keep.",
+      "Autosave is paused until you choose which to keep.",
     );
     await expect(page.getByTestId("file-conflict-action-reload")).toBeVisible();
     await expect(
