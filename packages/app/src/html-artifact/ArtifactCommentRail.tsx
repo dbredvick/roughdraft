@@ -58,6 +58,7 @@ interface ArtifactCommentRailProps {
   replyFocusKey: number;
   onReply: (threadId: string, body: string) => Promise<void>;
   onSetResolved: (threadId: string, resolved: boolean) => Promise<void>;
+  onEdit?: (thread: HtmlReviewThread) => void;
   onDelete: (threadId: string) => Promise<void>;
   /** The round the reviewer last finished, if any. */
   lastReview: HtmlReviewRound | undefined;
@@ -88,6 +89,7 @@ export function ArtifactCommentRail({
   replyFocusKey,
   onReply,
   onSetResolved,
+  onEdit,
   onDelete,
   lastReview,
   roundStatuses,
@@ -192,6 +194,14 @@ export function ArtifactCommentRail({
         focusKey={thread.id === selectedThreadId ? replyFocusKey : 0}
         onReply={(body) => onReply(thread.id, body)}
         onSetResolved={(resolved) => onSetResolved(thread.id, resolved)}
+        onEdit={
+          onEdit &&
+          thread.by === "user" &&
+          thread.anchor &&
+          thread.status === "open"
+            ? () => onEdit(thread)
+            : undefined
+        }
         onDelete={() => onDelete(thread.id)}
       />
     );
@@ -276,6 +286,7 @@ function ThreadCard({
   focusKey,
   onReply,
   onSetResolved,
+  onEdit,
   onDelete,
 }: {
   thread: HtmlReviewThread;
@@ -306,6 +317,7 @@ function ThreadCard({
   focusKey: number;
   onReply: (body: string) => Promise<void>;
   onSetResolved: (resolved: boolean) => Promise<void>;
+  onEdit?: () => void;
   onDelete: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -494,7 +506,7 @@ function ThreadCard({
               rows={1}
               maxLength={4000}
               placeholder="Reply"
-              className="min-h-10 resize-none px-2.5 py-2 text-[13px] leading-5 shadow-none md:text-[13px]"
+              className="min-h-10 resize-none px-2.5 py-2 text-base leading-5 shadow-none md:text-[13px]"
               onChange={(event) => onReplyChange(event.currentTarget.value)}
               onBlur={() => {
                 if (!hasReplyText) onReplyChange(null);
@@ -502,7 +514,7 @@ function ThreadCard({
               onKeyDown={handleReplyKeyDown}
             />
           )}
-          <div className="mt-2 flex items-center gap-1">
+          <div className="mt-2 flex flex-wrap items-center gap-1 max-md:[&_button]:h-10">
             {resolved ? (
               <Button
                 type="button"
@@ -540,6 +552,18 @@ function ThreadCard({
                 </Button>
               </>
             )}
+            {onEdit && !hasReplyText ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid={`html-artifact-thread-${thread.id}-edit`}
+                disabled={busy}
+                onClick={onEdit}
+              >
+                Edit
+              </Button>
+            ) : null}
             {hasReplyText ? (
               <Button
                 type="button"
@@ -559,7 +583,7 @@ function ThreadCard({
               aria-label="Delete thread"
               data-testid={`html-artifact-thread-${thread.id}-delete`}
               disabled={busy}
-              className="ml-auto text-stone-400 hover:text-red-600 dark:text-slate-500"
+              className="ml-auto max-md:w-10 text-stone-400 hover:text-red-600 dark:text-slate-500"
               onClick={() => void run(onDelete)}
             >
               <Trash2 className="size-3.5" />

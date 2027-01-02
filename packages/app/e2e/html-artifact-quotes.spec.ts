@@ -449,6 +449,47 @@ test.describe("HTML artifact review, comments on selected words", () => {
       viewport: { width: 390, height: 844 },
     });
 
+    test("swiping a paragraph in pin mode scrolls without starting a comment", async ({
+      page,
+      context,
+    }) => {
+      const file = writeProjectFile(
+        projectDir,
+        "scroll.html",
+        proseFixture.replace(
+          "</main>",
+          '<div style="height:150vh"></div></main>',
+        ),
+      );
+      await openArtifact(page, file);
+      const paragraph = artifactFrame(page).getByTestId("option-server");
+      await expect(paragraph).toBeInViewport();
+      await page.getByTestId("html-artifact-comment-toggle").tap();
+      const box = await paragraph.boundingBox();
+      if (!box) throw new Error("Expected a visible paragraph");
+      const touch = await context.newCDPSession(page);
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y }],
+      });
+      for (const dy of [5, 25, 55, 90, 125]) {
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y - dy }],
+        });
+      }
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await expect
+        .poll(() => paragraph.evaluate(() => window.scrollY))
+        .toBeGreaterThan(0);
+      await expect(page.getByTestId("html-artifact-composer")).toBeHidden();
+    });
+
     for (const target of [
       {
         fixture: proseFixture,

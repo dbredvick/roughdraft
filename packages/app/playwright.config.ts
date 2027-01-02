@@ -4,6 +4,7 @@ const appPort = Number(process.env.PLAYWRIGHT_APP_PORT ?? 4318);
 const apiPort = Number(process.env.API_PORT ?? 4317);
 const built = process.env.ROUGHDRAFT_TEST_BUILD === "1";
 const appUrl = `http://127.0.0.1:${built ? apiPort : appPort}`;
+const touchReview = "**/html-artifact-touch.spec.ts";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -21,6 +22,17 @@ export default defineConfig({
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
+      testIgnore: touchReview,
+    },
+    {
+      name: "iphone",
+      use: { ...devices["iPhone 13"] },
+      testMatch: touchReview,
+    },
+    {
+      name: "android",
+      use: { ...devices["Pixel 7"] },
+      testMatch: touchReview,
     },
   ],
   webServer: built

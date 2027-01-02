@@ -105,6 +105,15 @@ export function createHtmlArtifactClient(
         { method: "POST", body: JSON.stringify({ body, anchor }) },
       ),
 
+    editThread: (threadId: string, previousBody: string, body: string) =>
+      send<{ thread: HtmlReviewThread; review: HtmlReview }>(
+        threadRoute(threadId),
+        {
+          method: "PATCH",
+          body: JSON.stringify({ previousBody, body }),
+        },
+      ),
+
     reply: (threadId: string, body: string) =>
       send<{ review: HtmlReview }>(threadRoute(threadId, "/replies"), {
         method: "POST",

@@ -156,7 +156,7 @@ export function HtmlArtifactWorkspace({
   // What the frame was asked to locate; positions for anything else are noise.
   const trackedIds = useRef(new Set<string>());
   const [draft, setDraft] = useState<CommentDraft | null>(null);
-  // Words selected in the artifact outside comment mode, offered a Comment
+  // Native selections (including touch in pin mode) get a Comment
   // button. Dropped when the frame leaves the artifact, when comment mode
   // turns on and when a draft opens.
   const [pendingSelection, setPendingSelection] =
@@ -191,6 +191,7 @@ export function HtmlArtifactWorkspace({
   // file may already hold a newer one that the reviewer hasn't seen.
   const draftShown = frameReady && !!snapshot?.version;
   const [slowLoad, setSlowLoad] = useState(false);
+  const nextPartsRequest = useRef(0);
   const partsRequests = useRef(
     new Map<string, (snapshot: ArtifactSnapshot) => void>(),
   );
@@ -461,7 +462,7 @@ export function HtmlArtifactWorkspace({
             // The second press of a double-click narrows a composer that
             // was just opened to the word under it. Once the reviewer has
             // typed, the target stays put, as for any other click.
-            if (message.refine && !draftBody.trim()) {
+            if (message.refine && !draft.edit && !draftBody.trim()) {
               openDraft(message.anchor, message);
               return;
             }
@@ -473,7 +474,9 @@ export function HtmlArtifactWorkspace({
         case "selection":
           // While a comment is being written, selecting is for copying.
           setPendingSelection(
-            draft || commenting || submission ? null : message.selection,
+            draft || submission || (commenting && !message.selection?.touch)
+              ? null
+              : message.selection,
           );
           return;
         case "comment-selection":
@@ -604,7 +607,7 @@ export function HtmlArtifactWorkspace({
           ]
         : [],
     );
-    if (draft) {
+    if (draft && !draft.edit) {
       tracked.push({
         id: DRAFT_TRACKING_ID,
         anchor: draft.anchor,
@@ -708,7 +711,7 @@ export function HtmlArtifactWorkspace({
   const unsentReply =
     unsentReplies.find((thread) => thread.id === selectedThreadId) ??
     unsentReplies[0];
-  const isWritingComment = !!draft && !!draftBody.trim();
+  const isWritingComment = !!draft && (!!draft.edit || !!draftBody.trim());
   const unsavedText: UnfinishedText | null = isWritingComment
     ? {
         kind: "comment",
@@ -717,7 +720,7 @@ export function HtmlArtifactWorkspace({
           setDraftNudge((count) => count + 1);
           postToFrame(frameRef.current, {
             type: "reveal",
-            id: DRAFT_TRACKING_ID,
+            id: draft?.edit?.id ?? DRAFT_TRACKING_ID,
           });
         },
       }
@@ -746,7 +749,8 @@ export function HtmlArtifactWorkspace({
   // The page as the reviewer sees it right now, straight from the frame.
   const requestSnapshot = useCallback((): Promise<ArtifactSnapshot | null> => {
     if (frameLocationRef.current !== "artifact") return Promise.resolve(null);
-    const request = crypto.randomUUID();
+    // Correlation only, including phones on HTTP where randomUUID is unavailable.
+    const request = String(++nextPartsRequest.current);
     return new Promise((resolve) => {
       const finish = (value: ArtifactSnapshot | null) => {
         window.clearTimeout(timer);
@@ -838,6 +842,21 @@ export function HtmlArtifactWorkspace({
       }
       onSetResolved={(threadId, resolved) =>
         runAction(() => client.setResolved(threadId, resolved))
+      }
+      onEdit={
+        draft
+          ? undefined
+          : (thread) => {
+              if (!thread.anchor) return;
+              setRailSheetOpen(false);
+              setPendingSelection(null);
+              setDraft({
+                anchor: thread.anchor,
+                edit: { id: thread.id, previousBody: thread.body },
+              });
+              setDraftBody(thread.body);
+              postToFrame(frameRef.current, { type: "reveal", id: thread.id });
+            }
       }
       onDelete={(threadId) => runAction(() => client.deleteThread(threadId))}
       readOnly={!!submission}
@@ -1124,6 +1143,7 @@ export function HtmlArtifactWorkspace({
               frameKey={frameKey}
               title={artifact.title}
               frameRef={frameRef}
+              narrow={!isWide}
               layoutWidth={frameWidth}
               scale={frameScale}
               commenting={commenting}
@@ -1144,20 +1164,24 @@ export function HtmlArtifactWorkspace({
                   : []
               }
               draft={draft}
-              selection={draft || commenting ? null : pendingSelection}
+              selection={draft ? null : pendingSelection}
               onCommentOnSelection={commentOnSelection}
               draftBody={draftBody}
               onDraftBodyChange={setDraftBody}
-              draftPosition={positions.get(DRAFT_TRACKING_ID)}
+              draftPosition={positions.get(
+                draft?.edit?.id ?? DRAFT_TRACKING_ID,
+              )}
               draftNudge={draftNudge}
               onFrameLoad={handleFrameLoad}
               onSelectThread={handleSelectPin}
               onHoverThread={setHoveredThreadId}
               onSubmitDraft={async (body) => {
                 if (!draft) return;
-                const anchor = draft.anchor;
+                const { anchor, edit } = draft;
                 await runAction(async () => {
-                  const result = await client.addThread(body, anchor);
+                  const result = edit
+                    ? await client.editThread(edit.id, edit.previousBody, body)
+                    : await client.addThread(body, anchor);
                   setDraft(null);
                   setDraftBody("");
                   setSelectedThreadId(result.thread.id);

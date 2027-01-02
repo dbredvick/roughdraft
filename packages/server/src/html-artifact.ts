@@ -10,6 +10,7 @@ import {
   addHtmlReviewReply,
   addHtmlReviewThread,
   deleteHtmlReviewThread,
+  editHtmlReviewThread,
   type HtmlReviewFile,
   HtmlReviewFileError,
   htmlReviewForReader,
@@ -299,6 +300,26 @@ export function registerHtmlArtifactRoutes(
           targetId: req.params.id,
           resolved: req.body?.resolved === true,
           by: "user",
+        }),
+      );
+      res.json({
+        thread,
+        review: htmlReviewForReader(readHtmlReview(target.absolutePath)),
+      });
+    } catch (error) {
+      sendReviewError(res, error);
+    }
+  });
+
+  app.patch("/api/html-artifact/threads/:id", (req, res) => {
+    const target = artifactTarget(req, res);
+    if (!target) return;
+    try {
+      const thread = updateReviewerReview(target.absolutePath, (review) =>
+        editHtmlReviewThread(review, {
+          id: req.params.id,
+          body: req.body?.body,
+          previousBody: req.body?.previousBody,
         }),
       );
       res.json({
