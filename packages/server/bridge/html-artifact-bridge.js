@@ -1473,19 +1473,17 @@ function installArtifactBridge(sourceSnapshot) {
 
   // WebKit can end a tap on prose without ever dispatching click. Use the
   // touch pointer pair, leaving native panning and selection handles alone.
-  // In reading mode only plain content is a shortcut. The artifact still
-  // owns its links and controls until the reviewer switches on pin mode.
+  // A paragraph inside a row, item or figure describes that whole block.
+  // Use one element for both the draft outline and the saved anchor.
   function touchTarget(target) {
     const element = pickableElement(target);
     if (!element) return null;
-    const interactive = element.closest(
-      "a[href], button, input, textarea, select, label, summary, [contenteditable], [onclick], [tabindex], [role=button], [role=link], video, audio",
-    );
-    if (interactive || getComputedStyle(element).cursor === "pointer") {
-      return commenting ? element : null;
-    }
     return (
-      element.closest("p, li, tr, figure") ?? (commenting ? element : null)
+      element.closest(
+        "li, tr, figure, a[href], button, input, textarea, select",
+      ) ??
+      element.closest("p") ??
+      element
     );
   }
 
@@ -1549,7 +1547,7 @@ function installArtifactBridge(sourceSnapshot) {
       (event) => {
         lastPointerType = event.pointerType || "mouse";
         pointerDown = type === "pointerdown";
-        if (lastPointerType === "touch") handleTouch(type, event);
+        if (commenting && lastPointerType === "touch") handleTouch(type, event);
         if (
           type !== "pointerdown" &&
           (!commenting || lastPointerType === "touch")

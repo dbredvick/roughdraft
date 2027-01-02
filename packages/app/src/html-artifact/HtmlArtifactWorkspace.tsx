@@ -7,6 +7,7 @@ import {
   Monitor,
   Smartphone,
   Tablet,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
@@ -885,22 +886,38 @@ export function HtmlArtifactWorkspace({
     );
   }
 
+  const PinIcon = commenting && !isWide ? X : MessageSquarePlus;
+  const pinLabel = commenting
+    ? isWide
+      ? "Commenting"
+      : "Exit pin mode"
+    : "Pin a comment";
   return (
     <div
       data-testid="html-artifact-workspace"
       className="flex h-full min-h-0 flex-col gap-3 px-4 pt-3 pb-4 sm:px-6"
     >
-      <header className="flex min-h-9 items-center gap-3">
-        {/* The filename gives way on a narrow screen; the round number
-            doesn't, since it is how the reviewer knows the page came back. */}
-        <div className="flex min-w-0 flex-1 items-baseline gap-2 text-[0.8rem] font-medium tracking-[0.01em]">
-          <div
-            data-testid="html-artifact-filename"
-            className="min-w-0 truncate text-stone-400 dark:text-slate-400"
-            title={artifact.reviewPath}
-          >
-            {filenameLabel}
-          </div>
+      <header className="flex min-h-9 flex-wrap items-center gap-1.5 md:flex-nowrap md:gap-3">
+        {/* Keep a line above the phone controls so toggling pin mode
+            doesn't move the page out from under the reader's finger. */}
+        <div className="flex min-w-0 basis-full items-baseline gap-2 text-[0.8rem] font-medium tracking-[0.01em] md:flex-1">
+          {!isWide && commenting && !draft && !pendingSelection ? (
+            <span
+              data-testid="html-artifact-pin-hint"
+              role="status"
+              className="text-stone-700 dark:text-slate-200"
+            >
+              Tap a paragraph, list item, row or figure.
+            </span>
+          ) : (
+            <div
+              data-testid="html-artifact-filename"
+              className="min-w-0 truncate text-stone-400 dark:text-slate-400"
+              title={artifact.reviewPath}
+            >
+              {filenameLabel}
+            </div>
+          )}
           {isWide && roundNumber ? (
             <span
               data-testid="html-artifact-round"
@@ -966,20 +983,23 @@ export function HtmlArtifactWorkspace({
             data-testid="html-artifact-comment-toggle"
             aria-pressed={commenting}
             aria-keyshortcuts="C"
-            aria-label={commenting ? "Commenting" : "Pin a comment"}
+            aria-label={pinLabel}
             disabled={frameLocation === "elsewhere"}
             className={cn(
-              "h-9 gap-1.5 rounded-[7px] px-2.5 text-sm font-semibold md:px-3",
+              "h-9 gap-1.5 rounded-[7px] px-1.5 text-[13px] font-semibold max-md:mr-auto md:px-3 md:text-sm",
               commenting
                 ? "bg-[#2B2420] text-white hover:bg-[#3a322b] hover:text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
                 : "bg-[#E8E3DB] text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700",
             )}
             onClick={() => setCommenting((current) => !current)}
           >
-            <MessageSquarePlus className="size-4" />
-            <span className="hidden md:inline">
-              {commenting ? "Commenting" : "Pin a comment"}
-            </span>
+            <PinIcon
+              className={cn(
+                "size-4 max-[390px]:hidden",
+                roundNumber && "max-md:hidden",
+              )}
+            />
+            {pinLabel}
             <kbd className="ml-0.5 hidden rounded-[4px] border border-current/25 px-1 font-sans text-[10px] font-medium opacity-70 md:inline">
               C
             </kbd>
@@ -996,13 +1016,15 @@ export function HtmlArtifactWorkspace({
                 ? `Round ${roundNumber} review`
                 : `Comments (${openThreads.length})`
             }
-            className="h-9 gap-1.5 rounded-[7px] bg-[#E8E3DB] px-2.5 text-sm font-semibold text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            className="h-9 gap-1.5 rounded-[7px] bg-[#E8E3DB] px-1.5 text-[13px] font-semibold text-stone-800 hover:bg-[#DED8CE] dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
             onClick={() => {
               setSelectedThreadId(null);
               setRailSheetOpen(true);
             }}
           >
-            <MessagesSquare className="size-4" />
+            <MessagesSquare
+              className={cn("size-4", roundNumber && "max-[390px]:hidden")}
+            />
             {roundNumber ? (
               <span data-testid="html-artifact-round">Round {roundNumber}</span>
             ) : (

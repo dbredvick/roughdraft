@@ -31,10 +31,15 @@ test("pins, edits and sends a paragraph comment by touch", async ({
   const paragraph = frame.getByTestId("option-server");
   await expect(paragraph).toBeInViewport();
 
-  await page.getByTestId("html-artifact-comment-toggle").tap();
+  const toggle = page.getByTestId("html-artifact-comment-toggle");
+  await expect(toggle).toHaveText("Pin a comment", { useInnerText: true });
+  await toggle.tap();
+  const hint = page.getByTestId("html-artifact-pin-hint");
+  await expect(hint).toBeInViewport();
   await paragraph.tap();
   const input = page.getByTestId("html-artifact-composer-input");
   await expect(input).toBeInViewport();
+  await expect(hint).toBeHidden();
   await expect(
     page.getByTestId("html-artifact-draft-highlight"),
   ).toBeInViewport();
@@ -100,18 +105,19 @@ test("pins, edits and sends a paragraph comment by touch", async ({
   ]);
 });
 
-test("taps plain content directly, leaving controls to the page", async ({
+test("reading taps belong to the artifact, including scripted paragraphs", async ({
   page,
 }) => {
   const file = writeProjectFile(
     projectDir,
     "plan.html",
     `<!doctype html>
-      <p data-testid="paragraph">Download the report</p>
-      <ul><li>Check <strong data-testid="item">totals</strong></li></ul>
-      <table><tr><td data-testid="cell">CSV</td><td>Daily</td></tr></table>
-      <figure><figcaption data-testid="caption">File sizes</figcaption></figure>
-      <p><button data-testid="refresh" onclick="this.textContent='Updated'">Refresh</button></p>`,
+      <p id="details" data-testid="details">Show details</p>
+      <p><button data-testid="refresh" onclick="this.textContent='Updated'">Refresh</button></p>
+      <script>
+        const details = document.getElementById("details");
+        details.addEventListener("click", () => { details.textContent = "Daily CSV"; });
+      </script>`,
   );
   await page.goto(`/?${new URLSearchParams({ path: file })}`);
   const frame = page.frameLocator('[data-testid="html-artifact-frame"]');
@@ -119,21 +125,52 @@ test("taps plain content directly, leaving controls to the page", async ({
   await frame.getByTestId("refresh").tap();
   await expect(frame.getByTestId("refresh")).toHaveText("Updated");
   await expect(composer).toBeHidden();
+  await frame.getByTestId("details").tap();
+  await expect(frame.getByTestId("details")).toHaveText("Daily CSV");
+  await expect(composer).toBeHidden();
+});
+
+test("pin mode picks the whole item, row or figure around a paragraph", async ({
+  page,
+}) => {
+  const file = writeProjectFile(
+    projectDir,
+    "plan.html",
+    `<!doctype html>
+      <p data-testid="paragraph">Download the report</p>
+      <ul><li><p>Check <strong data-testid="item">totals</strong></p></li></ul>
+      <table><tr id="daily" data-testid="row"><td><p data-testid="cell">CSV</p></td><td>Daily</td></tr></table>
+      <figure><figcaption><p data-testid="caption">File sizes</p></figcaption></figure>`,
+  );
+  await page.goto(`/?${new URLSearchParams({ path: file })}`);
+  const frame = page.frameLocator('[data-testid="html-artifact-frame"]');
+  const composer = page.getByTestId("html-artifact-composer");
+  await page.getByTestId("html-artifact-comment-toggle").tap();
   for (const [target, tag] of [
     ["paragraph", "p"],
     ["item", "li"],
-    ["cell", "tr"],
     ["caption", "figure"],
   ] as const) {
     await frame.getByTestId(target).tap();
     await expect(composer).toContainText(`<${tag}>`);
-    if (tag !== "figure")
-      await page.getByTestId("html-artifact-composer-cancel").tap();
+    await page.getByTestId("html-artifact-composer-cancel").tap();
   }
-  await page.getByTestId("html-artifact-composer-input").fill("Use megabytes.");
+  await frame.getByTestId("cell").tap();
+  await expect(composer).toContainText("<tr>");
+  const row = await frame.getByTestId("row").boundingBox();
+  const outline = page.getByTestId("html-artifact-draft-highlight");
+  await expect(outline).toBeVisible();
+  expect(await outline.boundingBox()).toEqual(row);
+  await page
+    .getByTestId("html-artifact-composer-input")
+    .fill("Can we run hourly?");
   await page.getByTestId("html-artifact-composer-submit").tap();
   const pin = page.getByTestId("html-artifact-pin-c1");
   await pin.tap();
+  const saved = JSON.parse(
+    readProjectFile(projectDir, "plan.html.roughdraft.json"),
+  );
+  expect(saved.threads[0].anchor).toMatchObject({ tag: "tr", id: "daily" });
   await page.getByTestId("html-artifact-thread-c1-delete").tap();
   await expect(pin).toBeHidden();
   expect(
