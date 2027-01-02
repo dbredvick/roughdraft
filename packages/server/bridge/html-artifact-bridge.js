@@ -1262,6 +1262,7 @@ function installArtifactBridge(sourceSnapshot) {
 
   function setCommenting(next) {
     commenting = next;
+    tap = null;
     drag = null;
     if (commenting) {
       (document.head || document.documentElement).appendChild(cursorStyle);
@@ -1277,7 +1278,8 @@ function installArtifactBridge(sourceSnapshot) {
   window.addEventListener(
     "pointermove",
     (event) => {
-      if (!commenting || drag?.selecting) return;
+      if (!commenting || event.pointerType === "touch" || drag?.selecting)
+        return;
       const element = pickableElement(event.target);
       if (element === hovered) return;
       hovered = element;
@@ -1295,7 +1297,7 @@ function installArtifactBridge(sourceSnapshot) {
   // ---------------------------------------------------------------------
   // Selecting words.
   //
-  // In comment mode every press is swallowed (below), which also stops the
+  // In comment mode mouse presses are swallowed (below), which stops the
   // browser from starting a selection. So the bridge builds the selection
   // itself from the caret under the pointer: a drag across words quotes
   // them, a second press quotes the word under it, and a press that doesn't
@@ -1417,7 +1419,10 @@ function installArtifactBridge(sourceSnapshot) {
   // What Roughdraft needs to offer a Comment button beside a selection.
   function reportSelection() {
     if (pointerDown) return;
-    const selection = !commenting ? selectionForRange(currentRange()) : null;
+    const selection =
+      !commenting || lastPointerType === "touch"
+        ? selectionForRange(currentRange())
+        : null;
     const anchor = selection?.anchor;
     if (!anchor || selectionKey(anchor) === copiedSelectionKey) {
       if (reportedSelection) {
@@ -1439,7 +1444,7 @@ function installArtifactBridge(sourceSnapshot) {
   // Report once the selection has settled: the pointer was released, or a
   // moment after the last key, not on every frame of a drag.
   document.addEventListener("selectionchange", () => {
-    if (commenting) return;
+    if (commenting && lastPointerType !== "touch") return;
     window.clearTimeout(settleTimer);
     if (pointerDown) return;
     settleTimer = window.setTimeout(reportSelection, SELECTION_SETTLE_MS);
@@ -1458,6 +1463,83 @@ function installArtifactBridge(sourceSnapshot) {
     true,
   );
 
+  function pickElement(element, event) {
+    post({
+      type: "pick",
+      anchor: describeElement(element, event.clientX, event.clientY),
+      rect: viewportRect(element),
+    });
+  }
+
+  // WebKit can end a tap on prose without ever dispatching click. Use the
+  // touch pointer pair, leaving native panning and selection handles alone.
+  // A paragraph inside a row, item or figure describes that whole block.
+  // Use one element for both the draft outline and the saved anchor.
+  function touchTarget(target) {
+    const element = pickableElement(target);
+    if (!element) return null;
+    return (
+      element.closest(
+        "li, tr, figure, a[href], button, input, textarea, select",
+      ) ??
+      element.closest("p") ??
+      element
+    );
+  }
+
+  let tap = null;
+  const TAP_SLOP_PX = 10;
+  const LONG_PRESS_MS = 500;
+  function movedBeyondTap(start, event) {
+    return (
+      Math.hypot(event.clientX - start.x, event.clientY - start.y) > TAP_SLOP_PX
+    );
+  }
+
+  window.addEventListener(
+    "pointermove",
+    (event) => {
+      if (tap && tap.id === event.pointerId && movedBeyondTap(tap, event))
+        tap = null;
+    },
+    true,
+  );
+  function cancelTap() {
+    tap = null;
+  }
+  window.addEventListener("scroll", cancelTap, true);
+  window.addEventListener("contextmenu", cancelTap, true);
+
+  function handleTouch(type, event) {
+    if (type === "pointerdown") {
+      const target =
+        event.isPrimary && !currentRange() && touchTarget(event.target);
+      tap = target
+        ? {
+            target,
+            id: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            at: event.timeStamp,
+          }
+        : null;
+      return;
+    }
+    const start = tap;
+    tap = null;
+    if (
+      !start ||
+      type !== "pointerup" ||
+      start.id !== event.pointerId ||
+      event.timeStamp - start.at >= LONG_PRESS_MS ||
+      movedBeyondTap(start, event) ||
+      currentRange() ||
+      !start.target.isConnected
+    )
+      return;
+    pickElement(start.target, event);
+  }
+
   // Touch handles can adjust the native selection after the finger lifts.
   for (const type of ["pointerdown", "pointerup", "pointercancel"]) {
     window.addEventListener(
@@ -1465,7 +1547,11 @@ function installArtifactBridge(sourceSnapshot) {
       (event) => {
         lastPointerType = event.pointerType || "mouse";
         pointerDown = type === "pointerdown";
-        if (type !== "pointerdown" && !commenting) {
+        if (commenting && lastPointerType === "touch") handleTouch(type, event);
+        if (
+          type !== "pointerdown" &&
+          (!commenting || lastPointerType === "touch")
+        ) {
           window.clearTimeout(settleTimer);
           settleTimer = window.setTimeout(
             reportSelection,
@@ -1529,7 +1615,7 @@ function installArtifactBridge(sourceSnapshot) {
     if (type === "pointerdown") {
       suppressClick = false;
       drag = null;
-      if (event.button !== 0 || event.pointerType === "touch") return;
+      if (event.button !== 0) return;
       const now = event.timeStamp;
       const second =
         lastPress &&
@@ -1586,8 +1672,19 @@ function installArtifactBridge(sourceSnapshot) {
       type,
       (event) => {
         if (!commenting) return;
-        event.preventDefault();
         event.stopImmediatePropagation();
+        // Canceling touch presses or their context menu can prevent the
+        // browser from selecting words on a long press.
+        if (type.startsWith("pointer") && event.pointerType === "touch") return;
+        if (type === "contextmenu" && lastPointerType === "touch") return;
+        event.preventDefault();
+        // Chromium follows a touch release with a compatibility click.
+        if (
+          type === "click" &&
+          lastPointerType === "touch" &&
+          event.detail !== 0
+        )
+          return;
         handleCommentPress(type, event);
         if (type !== "click") return;
         // A drag that quoted words, or the second click of a double-click,
@@ -1597,12 +1694,7 @@ function installArtifactBridge(sourceSnapshot) {
           return;
         }
         const element = pickableElement(event.target);
-        if (!element) return;
-        post({
-          type: "pick",
-          anchor: describeElement(element, event.clientX, event.clientY),
-          rect: viewportRect(element),
-        });
+        if (element) pickElement(element, event);
       },
       true,
     );

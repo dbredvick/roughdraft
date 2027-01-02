@@ -778,6 +778,27 @@ function replaceThread(
   return { ...review, threads };
 }
 
+/** Keep the pin and any replies that arrived while the reviewer typed. */
+export function editHtmlReviewThread(
+  review: HtmlReviewFile,
+  input: { id: string; body: unknown; previousBody: unknown },
+): { review: HtmlReviewFile; result: HtmlReviewThread } {
+  const index = review.threads.findIndex((item) => item.id === input.id);
+  const current = review.threads[index];
+  if (!current || current.by !== "user" || current.status !== "open") {
+    throw new HtmlReviewFileError(
+      "This comment is no longer available to edit.",
+    );
+  }
+  if (current.body !== input.previousBody) {
+    throw new HtmlReviewFileError(
+      "This comment changed while you were editing. Copy your changes and reopen it.",
+    );
+  }
+  const thread = { ...current, body: normalizeCommentBody(input.body) };
+  return { review: replaceThread(review, index, thread), result: thread };
+}
+
 export function addHtmlReviewReply(
   review: HtmlReviewFile,
   input: { parentId: string; body: unknown; by?: unknown; at?: string },

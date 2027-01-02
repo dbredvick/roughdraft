@@ -1,5 +1,11 @@
 import { EyeOff, MessageSquarePlus } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
@@ -57,22 +63,22 @@ function composerPlacement(
 }
 
 /**
- * For quoted words: just below their last line, so the words and the text
+ * Just below the quote or tapped block, so the words and the text
  * before them stay readable while the comment is written. Above the first
  * line instead when there is no room below.
  */
-function quoteComposerPlacement(
+function blockComposerPlacement(
   lines: FrameRect[],
   frame: { width: number; height: number },
+  narrow: boolean,
 ) {
   const width = Math.min(COMPOSER_MAX_WIDTH, Math.max(0, frame.width - 16));
   const first = lines[0] as FrameRect;
   const last = lines[lines.length - 1] as FrameRect;
   const end = last.x + last.width;
-  const left = Math.min(
-    Math.max(8, end - 24),
-    Math.max(8, frame.width - width - 8),
-  );
+  const left = narrow
+    ? (frame.width - width) / 2
+    : Math.min(Math.max(8, end - 24), Math.max(8, frame.width - width - 8));
   const below = last.y + last.height + 8;
   const top =
     below + COMPOSER_HEIGHT <= frame.height
@@ -89,6 +95,7 @@ function topCenterPlacement(frame: { width: number }) {
 
 export interface CommentDraft {
   anchor: ElementAnchor;
+  edit?: { id: string; previousBody: string };
 }
 
 // How long a selection sits before its Comment button fades in, so select
@@ -119,6 +126,8 @@ interface ArtifactFrameProps {
   frameRef: React.RefObject<HTMLIFrameElement | null>;
   /** The width the artifact is laid out at, once the stage is measured. */
   layoutWidth: number | null;
+  /** A phone-sized workspace, distinct from a mobile preview on desktop. */
+  narrow: boolean;
   /**
    * Screen pixels per artifact pixel. Below 1 the frame is drawn smaller than
    * its layout width; rects from the bridge are in artifact pixels and are
@@ -132,7 +141,7 @@ interface ArtifactFrameProps {
   selectedThreadId: string | null;
   highlightedThreadId: string | null;
   draft: CommentDraft | null;
-  /** Words selected outside comment mode, offered a Comment button. */
+  /** Native selections, including touch handles in pin mode. */
   selection: FrameSelection | null;
   onCommentOnSelection: () => void;
   draftBody: string;
@@ -189,6 +198,7 @@ function threadPinPoint(
   anchor: ElementAnchor,
   toScreen: (rect: FrameRect) => FrameRect,
   scale: number,
+  narrow: boolean,
 ) {
   const firstLine = position.quoteRects?.[0];
   if (firstLine) {
@@ -197,7 +207,18 @@ function threadPinPoint(
       position.gutterX === undefined ? undefined : position.gutterX * scale,
     );
   }
-  return pinPoint(toScreen(position.rect), anchor.point);
+  const rect = toScreen(position.rect);
+  const point = pinPoint(rect, anchor.point);
+  // On phones keep the pin off the line being discussed when there's
+  // space in the margin. Preserve the actual tap in the saved anchor.
+  if (
+    narrow &&
+    rect.x >= PIN_SIZE + 8 &&
+    ["p", "li", "tr", "figure"].includes(anchor.tag)
+  ) {
+    return { x: rect.x - PIN_SIZE - 6, y: point.y + PIN_SIZE / 2 };
+  }
+  return point;
 }
 
 export function ArtifactFrame({
@@ -206,6 +227,7 @@ export function ArtifactFrame({
   title,
   frameRef,
   layoutWidth,
+  narrow,
   scale,
   commenting,
   hoverRect,
@@ -253,13 +275,21 @@ export function ArtifactFrame({
     width: rect.width * scale,
     height: rect.height * scale,
   });
-  const hoverBox = hoverRect ? toScreen(hoverRect) : null;
+  // A finger leaves no hover. Keep the actual target outlined as the
+  // reviewer types, even when the page scrolls under the composer.
+  const draftBox =
+    draft && !draft.anchor.quote && draftPosition?.status === "anchored"
+      ? toScreen(draftPosition.rect)
+      : null;
+  const hoverBox =
+    !draft && commenting && hoverRect ? toScreen(hoverRect) : null;
+  const targetBox = draftBox ?? hoverBox;
   const highlightedPosition = highlightedThreadId
     ? positions.get(highlightedThreadId)
     : undefined;
   const draftPoint =
     draft && draftPosition?.status === "anchored"
-      ? threadPinPoint(draftPosition, draft.anchor, toScreen, scale)
+      ? threadPinPoint(draftPosition, draft.anchor, toScreen, scale, narrow)
       : null;
   const draftQuoteRects =
     draft?.anchor.quote && draftPosition?.status === "anchored"
@@ -273,10 +303,11 @@ export function ArtifactFrame({
     draftPosition?.status === "anchored" && draftPosition.quoteRects
       ? draftPosition.quoteRects.map(toScreen)
       : null;
+  const block = draftLines ?? (narrow && draftBox ? [draftBox] : null);
   const basePlacement = !draftPoint
     ? null
-    : draftLines
-      ? quoteComposerPlacement(draftLines, overlaySize)
+    : block
+      ? blockComposerPlacement(block, overlaySize, narrow)
       : composerPlacement(draftPoint, overlaySize);
   const composerShift = useRef({ x: 0, y: 0 });
   const lastDraft = useRef<{
@@ -313,15 +344,19 @@ export function ArtifactFrame({
   const pins = openThreads.flatMap((thread) => {
     const position = positions.get(thread.id);
     if (!thread.anchor || position?.status !== "anchored") return [];
-    const point = threadPinPoint(position, thread.anchor, toScreen, scale);
+    const point = threadPinPoint(
+      position,
+      thread.anchor,
+      toScreen,
+      scale,
+      narrow,
+    );
     return insideFrame(point.x, point.y) ? [{ thread, point }] : [];
   });
   const revisionRects =
     highlightedPosition?.status === "anchored"
       ? highlightedPosition.revision?.quoteRects
       : undefined;
-  // While words are being quoted, they are the only thing marked.
-  const showHoverBox = commenting && hoverBox && !draft?.anchor.quote;
 
   return (
     <div
@@ -398,7 +433,11 @@ export function ArtifactFrame({
           // A quote keeps a faint wash over its words, stronger while its
           // card or pin is hovered or selected.
           const position = positions.get(thread.id);
-          if (position?.status !== "anchored" || !position.quoteRects) {
+          if (
+            thread.id === draft?.edit?.id ||
+            position?.status !== "anchored" ||
+            !position.quoteRects
+          ) {
             return null;
           }
           const strong = thread.id === highlightedThreadId;
@@ -421,19 +460,24 @@ export function ArtifactFrame({
             strong
           />
         ))}
-        {showHoverBox && hoverBox ? (
+        {targetBox ? (
           <div
-            data-testid="html-artifact-hover-highlight"
+            data-testid={
+              draftBox
+                ? "html-artifact-draft-highlight"
+                : "html-artifact-hover-highlight"
+            }
             className={highlightStyle}
             style={{
-              left: hoverBox.x,
-              top: hoverBox.y,
-              width: hoverBox.width,
-              height: hoverBox.height,
+              left: targetBox.x,
+              top: targetBox.y,
+              width: targetBox.width,
+              height: targetBox.height,
             }}
           />
         ) : null}
-        {highlightedPosition?.status === "anchored" &&
+        {!draft &&
+        highlightedPosition?.status === "anchored" &&
         !highlightedPosition.quoteRects &&
         !revisionRects ? (
           <div
@@ -460,7 +504,7 @@ export function ArtifactFrame({
                 data-testid={`html-artifact-pin-${thread.id}`}
                 aria-label={`Comment ${threadNumber(thread)}`}
                 className={cn(
-                  "pointer-events-auto absolute flex size-6 -translate-y-full items-center justify-center rounded-full rounded-bl-[3px] border-2 border-white bg-[#ffd000] text-[11px] font-bold text-[#2B2420] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)] transition-transform duration-150 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
+                  "pointer-events-auto absolute flex size-6 -translate-y-full max-md:after:absolute max-md:after:-inset-2 items-center justify-center rounded-full rounded-bl-[3px] border-2 border-white bg-[#ffd000] text-[11px] font-bold text-[#2B2420] shadow-[0_0_0_1px_rgba(43,36,32,0.35),0_6px_16px_rgba(0,0,0,0.28)] transition-transform duration-150 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2B2420]",
                   isSelected &&
                     "scale-110 shadow-[0_0_0_2px_#2B2420,0_6px_16px_rgba(0,0,0,0.3)]",
                 )}
@@ -520,7 +564,7 @@ export function ArtifactFrame({
             </div>
           );
         })}
-        {draft && draftPoint ? (
+        {draft && !draft.edit && draftPoint ? (
           <div
             aria-hidden="true"
             className="absolute size-6 -translate-y-full rounded-full rounded-bl-[3px] border-2 border-white bg-[#2B2420] shadow-[0_6px_16px_rgba(0,0,0,0.28)]"
@@ -538,6 +582,7 @@ export function ArtifactFrame({
         {draft ? (
           <CommentComposer
             anchor={draft.anchor}
+            editing={!!draft.edit}
             // The element can drop out of the layout (a width change hid it);
             // keep the composer up at the top so the comment can still be
             // finished or cancelled.
@@ -650,8 +695,11 @@ function SelectionCommentButton({
       data-visible={visible || undefined}
       aria-keyshortcuts="C"
       tabIndex={-1}
-      // Keep the press from clearing the selection it is about.
-      onPointerDown={(event) => event.preventDefault()}
+      // Preserve mouse selection. Canceling a touch pointerdown in
+      // WebKit would also suppress the button's click.
+      onPointerDown={(event) => {
+        if (event.pointerType !== "touch") event.preventDefault();
+      }}
       onClick={onComment}
       className={cn(
         "pointer-events-auto absolute gap-1.5 rounded-[7px] bg-[#2B2420] px-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_rgba(0,0,0,0.25)] transition-opacity duration-150 hover:bg-[#3a322b] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white",
@@ -672,6 +720,7 @@ function SelectionCommentButton({
 
 function CommentComposer({
   anchor,
+  editing,
   placement,
   elementShown,
   body,
@@ -681,6 +730,7 @@ function CommentComposer({
   onCancel,
 }: {
   anchor: ElementAnchor;
+  editing: boolean;
   placement: { left: number; top: number; width: number };
   elementShown: boolean;
   body: string;
@@ -693,6 +743,38 @@ function CommentComposer({
   const [nudged, setNudged] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const trimmed = body.trim();
+  const formRef = useRef<HTMLFormElement>(null);
+
+  // The keyboard can shrink and pan the visual viewport without resizing
+  // the stage. Keep the entire form, including the save button, in reach.
+  useLayoutEffect(() => {
+    const form = formRef.current;
+    const overlay = form?.parentElement;
+    const viewport = window.visualViewport;
+    if (!form || !overlay || !viewport) return;
+    const position = () => {
+      const frame = overlay.getBoundingClientRect();
+      const visibleTop = Math.max(0, viewport.offsetTop - frame.top) + 8;
+      const visibleBottom =
+        Math.min(
+          frame.height,
+          viewport.offsetTop + viewport.height - frame.top,
+        ) - 8;
+      form.style.maxHeight = `${Math.max(0, visibleBottom - visibleTop)}px`;
+      form.style.top = `${Math.max(visibleTop, Math.min(placement.top, visibleBottom - form.offsetHeight))}px`;
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(form);
+    observer.observe(overlay);
+    viewport.addEventListener("resize", position);
+    viewport.addEventListener("scroll", position);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener("resize", position);
+      viewport.removeEventListener("scroll", position);
+    };
+  }, [placement.top]);
 
   // The target stays fixed while a comment is being written. A click on
   // another element brings the reviewer back here to finish or cancel.
@@ -720,7 +802,7 @@ function CommentComposer({
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       void submit();
-    } else if (event.key === "Escape") {
+    } else if (event.key === "Escape" && !submitting) {
       event.preventDefault();
       event.stopPropagation();
       onCancel();
@@ -729,10 +811,11 @@ function CommentComposer({
 
   return (
     <form
+      ref={formRef}
       data-testid="html-artifact-composer"
       data-nudged={nudged || undefined}
       className={cn(
-        "pointer-events-auto absolute animate-in fade-in-0 rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] transition-shadow duration-200 dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]",
+        "pointer-events-auto absolute animate-in fade-in-0 overflow-y-auto rounded-xl border border-[#DFDFDC] bg-white p-2.5 shadow-[0_20px_48px_rgba(57,47,38,0.22)] transition-shadow duration-200 dark:border-slate-600 dark:bg-slate-800 dark:shadow-[0_20px_48px_rgba(0,0,0,0.5)]",
         nudged &&
           "shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(57,47,38,0.22)] dark:shadow-[0_0_0_3px_#ffd000,0_20px_48px_rgba(0,0,0,0.5)]",
       )}
@@ -753,14 +836,16 @@ function CommentComposer({
         </div>
       )}
       <Textarea
+        readOnly={submitting}
         data-testid="html-artifact-composer-input"
         ref={inputRef}
         autoFocus
         value={body}
         rows={3}
         maxLength={4000}
+        aria-label={editing ? "Edit comment" : "Leave a comment"}
         placeholder="Leave a comment"
-        className="min-h-16 resize-none px-2.5 py-2 text-[13px] leading-5 md:text-[13px]"
+        className="min-h-16 max-h-32 resize-none px-2.5 py-2 text-base leading-5 md:text-[13px]"
         onChange={(event) => onBodyChange(event.currentTarget.value)}
         onKeyDown={handleKeyDown}
       />
@@ -769,6 +854,8 @@ function CommentComposer({
           type="button"
           variant="ghost"
           size="sm"
+          className="max-md:h-10"
+          disabled={submitting}
           data-testid="html-artifact-composer-cancel"
           onClick={onCancel}
         >
@@ -779,9 +866,9 @@ function CommentComposer({
           size="sm"
           data-testid="html-artifact-composer-submit"
           disabled={!trimmed || submitting}
-          className="bg-[#2B2420] text-white hover:bg-[#3a322b] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+          className="max-md:h-10 bg-[#2B2420] text-white hover:bg-[#3a322b] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
         >
-          Comment
+          {editing ? "Save changes" : "Comment"}
         </Button>
       </div>
     </form>

@@ -188,7 +188,7 @@ describe("HTML artifact routes", () => {
     expect(escaped.status).toBe(404);
   });
 
-  it("creates, replies to, resolves and deletes threads in the sidecar", async () => {
+  it("creates, replies to, edits, resolves and deletes threads in the sidecar", async () => {
     const query = { projectPath: projectDir, path: "dashboard.html" };
     const created = await request(app())
       .post("/api/html-artifact/threads")
@@ -203,6 +203,14 @@ describe("HTML artifact routes", () => {
       .send({ body: "On it" });
     expect(replied.status).toBe(201);
 
+    const edit = (body: string) =>
+      request(app())
+        .patch("/api/html-artifact/threads/c1")
+        .query(query)
+        .send({ body, previousBody: "Make this primary" });
+    await edit("Make this the primary action").expect(200);
+    await edit("Stale edit from another tab").expect(422);
+
     const resolved = await request(app())
       .post("/api/html-artifact/threads/c1/status")
       .query(query)
@@ -214,6 +222,8 @@ describe("HTML artifact routes", () => {
     );
     expect(onDisk.threads[0]).toMatchObject({
       id: "c1",
+      body: "Make this the primary action",
+      anchor,
       status: "resolved",
       replies: [{ id: "r1", body: "On it" }],
     });
@@ -230,6 +240,11 @@ describe("HTML artifact routes", () => {
     ["post", "/api/html-artifact/threads", { body: "Late comment", anchor }],
     ["post", "/api/html-artifact/threads/c1/replies", { body: "Late reply" }],
     ["post", "/api/html-artifact/threads/c1/status", { resolved: true }],
+    [
+      "patch",
+      "/api/html-artifact/threads/c1",
+      { body: "Late edit", previousBody: "Make this primary" },
+    ],
     ["delete", "/api/html-artifact/threads/c1", {}],
   ] as const)("rejects a stale reviewer mutation after submission (%s %s)", async (method, route, body) => {
     const server = app();
